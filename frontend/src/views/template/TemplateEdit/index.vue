@@ -53,6 +53,31 @@
         @publishTemplate="onPublishTemplate"
         @editTemplate="onEditTemplate" />
       <template v-if="isEditProcessPage">
+        <FlowEditBridge
+          v-if="useCanvasEditor && !isViewMode"
+          ref="flowEditRef"
+          :flow-id="String(templateId)"
+          :api-config="tplCanvasEditorApiConfig"
+          :permissions="{ canSave: true }"
+          :enable-debug="true"
+          :enable-version="isEnableVersionManage"
+          :flow-version="compVersion"
+          :on-before-leave="handleBeforeLeave"
+          @save="onSaveFlowTemplate"
+          @subflow-view="onViewSubflow"
+          @back="handleFlowBack"
+          @exit-edit="handleFlowBack" />
+        <FlowViewBridge
+          v-if="useCanvasEditor && isViewMode"
+          ref="flowViewRef"
+          :flow-id="String(templateId)"
+          :api-config="tplCanvasEditorApiConfig"
+          :thumbnail="false"
+          :enable-version="isEnableVersionManage"
+          :flow-version="compVersion"
+          :on-execute-success="onFlowExecuteSuccess"
+          @edit="onEditFlowTemplate"
+          @back="handleFlowBack" />
         <!-- 子流程更新提示 -->
         <SubflowUpdateTips
           v-if="subflowShouldUpdated.length > 0"
@@ -2069,17 +2094,18 @@
             }
           }
         }
-
-        this.$refs.processCanvas.onUpdateNodeInfo(id, {
-          ...data,
-          name,
-          stage_name: stageName,
-          group: displayGroup,
-          icon: displayIcon,
-          code: displayCode,
-          type: displayType,
-          mode: displayType === 'subflow' ? 'subflow' : (location.type || this.type),
-        });
+        if (this.$refs.processCanvas) {
+          this.$refs.processCanvas.onUpdateNodeInfo(id, {
+            ...data,
+            name,
+            stage_name: stageName,
+            group: displayGroup,
+            icon: displayIcon,
+            code: displayCode,
+            type: displayType,
+            mode: displayType === 'subflow' ? 'subflow' : (location.type || this.type),
+          });
+        }
       },
       async jumpToTemplateMock() {
         if (this.isTemplateDataChanged) {
@@ -2739,6 +2765,104 @@
         if (this.isEnableVersionManage) {
           await this.getDraftPipelineTree(true);
         }
+      },
+      async onEditFlowTemplate() {
+        const { params, query, name } = this.$route;
+        this.$router.push({
+          name,
+          params: { ...params, type: 'edit' },
+          query: Object.assign({}, query),
+        });
+      },
+      goBackViewMode() {
+        this.isBackViewMode = true;
+        this.$bkInfo({
+          ...this.infoBasicConfig,
+          confirmFn: () => {
+            // 返回查看模式时初始化数据
+            this.isTemplateDataChanged = false;
+            this.isGlobalVariableUpdate = false;
+            this.$router.back();
+            this.initData();
+          },
+        });
+      },
+      onSaveFlowTemplate(flowData) {
+        // 未开启版本管理，保存后回到查看模式
+        if (this.isEnableVersionManage) {
+          this.getDraftPipelineTree();
+          return;
+        }
+        // 从编辑模式保存，跳转到查看模式
+        this.$router.replace({
+          name: 'templatePanel',
+          params: { type: 'view' },
+          query: Object.assign({ templateId: flowData.id }, this.$route.query),
+        });
+      },
+      // SDK 执行流程成功回调
+      onFlowExecuteSuccess({ createResult, executeResult }) {
+        // 使用 result.executeResult.data.url 跳转任务详情
+        const executeUrl = executeResult?.data?.url;
+        if (executeUrl) {
+          window.open(executeUrl, '_blank');
+          return;
+        }
+        const taskId = createResult?.data?.id;
+        const { href } = this.$router.resolve({
+          name: 'taskExecute',
+          params: { spaceId: this.spaceId },
+          query: { instanceId: taskId },
+        });
+        window.open(href, '_blank');
+      },
+      onViewSubflow(template) {
+        const { name } = this.$route;
+        const pathData = {
+          name,
+          params: {
+            type: 'view',
+            templateId: template.id,
+          },
+        };
+        const { href } = this.$router.resolve(pathData);
+        window.open(href, '_blank');
+      },
+      handleFlowBack() {
+        // isEditProcessPage是为了区别执行方案页面(bkflow无执行方案)
+        const edited = this.$refs.flowEditRef?.isFlowEdited;
+        if (this.type === 'edit' && edited) {
+          // 编辑态下返回上一个路由时先保存再back
+          this.$bkInfo({
+            ...this.infoBasicConfig,
+            confirmFn: () => {
+              // 返回查看模式时初始化数据
+              this.$router.back();
+              this.initData();
+            },
+          });
+        } else {
+          this.$router.push({
+            name: 'spaceAdmin',
+            query: {
+              space_id: this.spaceId,
+              activeTab: 'template',
+            },
+          });
+        }
+      },
+      // 新版画布 - 离开前确认
+      handleBeforeLeave(isEdited) {
+        console.log('离开前确认-isEdited', isEdited);
+        if (!isEdited) return Promise.resolve(true);
+        // return new Promise((resolve) => {
+        //   this.$bkInfo({
+        //     title: this.$t('确认离开？'),
+        //     subtitle: this.$t('当前流程未保存，离开将丢失修改'),
+        //     confirmFn: () => resolve(true),
+        //     cancelFn: () => resolve(false),
+        //   });
+        // });
       },
       // 关闭版本列表侧滑
       onCloseVersionListPanel() {
