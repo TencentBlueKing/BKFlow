@@ -1013,6 +1013,7 @@
       }
       .task-btn {
           margin-left: 10px;
+          border-radius: 4px;
           .send-btn{
             padding: 0 7px !important;
           }
