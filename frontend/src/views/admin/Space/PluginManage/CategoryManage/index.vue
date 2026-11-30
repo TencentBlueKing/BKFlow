@@ -1875,7 +1875,6 @@ export default {
       }
       .btn-move-icon {
         font-size: 15px;
-        color: #fff;
         transform: rotate(90deg);
         top: 0px !important;
         margin-right: 4px;
