@@ -27,6 +27,9 @@
                   <div class="item-status-inner" />
                 </div>
                 <span class="item-label">{{ item.desc }}</span>
+                <span
+                  v-if="isDeprecatedItem(item)"
+                  class="item-migrated-tag">{{ $t('已迁移') }}</span>
               </div>
             </div>
           </bk-collapse-item>
@@ -39,6 +42,7 @@
         :config="selectedConfig"
         :space-id="spaceId"
         :saving="saving"
+        :migration-info="pluginCatalogMigration"
         :save-error="!!errorConfigs[selectedName]"
         @save="handleSave"
         @reset="handleReset" />
@@ -112,6 +116,7 @@
         resetDialogVisible: false,
         resetLoading: false,
         pendingResetRow: null,
+        pluginCatalogMigration: null,
       };
     },
     computed: {
@@ -163,9 +168,21 @@
         'updateSpaceConfig',
         'deleteSpaceConfig',
         'getSpaceConfigMeta',
+        'getPluginCatalogMigration',
       ]),
+      // 查询空间插件目录迁移状态
+      async loadPluginCatalogMigration() {
+        if (!this.spaceId) return;
+        try {
+          this.pluginCatalogMigration = await this.getPluginCatalogMigration(this.spaceId);
+        } catch (error) {
+          console.warn(error);
+          this.pluginCatalogMigration = null;
+        }
+      },
       async loadConfigs() {
         if (!this.spaceId) return;
+        this.loadPluginCatalogMigration();
         try {
           this.listLoading = true;
           const [dataResp, metaResp] = await Promise.all([
@@ -206,8 +223,14 @@
       },
       itemStatus(item) {
         if (!item) return 'default';
+        if (this.isDeprecatedItem(item)) return 'migrated';
         if (this.errorConfigs[item.name]) return 'error';
         return item.isDefault ? 'default' : 'configured';
+      },
+      isDeprecatedItem(item) {
+        return !!item
+          && item.name === 'space_plugin_config'
+          && !!(this.pluginCatalogMigration && this.pluginCatalogMigration.ready);
       },
       async handleSave(payload) {
         try {
@@ -332,6 +355,10 @@
           background: #fce6e6;
           .item-status-inner { background: #ea3636; }
         }
+        &.is-migrated {
+          background: #e5edff;
+          .item-status-inner { background: #3069f0; }
+        }
       }
       .item-status-inner {
         width: 5px;
@@ -361,6 +388,22 @@
         &.is-error {
           color: #ea3636;
         }
+        &.is-migrated {
+          color: #3069f0;
+        }
+      }
+      .item-migrated-tag {
+        flex-shrink: 0;
+        margin-left: 8px;
+        padding: 0 6px;
+        border-radius: 8px;
+        background: var(--Brand-6, #E5EDFF);
+        font-family: "PingFang SC";
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 20px;
+        color: var(--Brand-1, #3069F0);
+        white-space: nowrap;
       }
     }
   }
