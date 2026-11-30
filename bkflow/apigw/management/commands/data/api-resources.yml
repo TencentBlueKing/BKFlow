@@ -350,6 +350,238 @@ paths:
                           - MOCK
                           description: 不新增资源与操作组合限制；FLOW_* 仅为展示标记，不接受签发
                 title: grants申请（不得含旧顶层字段）
+  /space/{space_id}/apply_token_by_username/:
+    post:
+      operationId: apply_token_by_username
+      description: 接入应用为指定用户申请token。
+      tags: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: username 为票据被授权用户，操作人仍取网关认证用户。调用方必须先完成自身业务权限校验。旧单项格式与 grants 组合格式只能选择一种。
+              properties:
+                username:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
+                  pattern: '^[A-Za-z0-9_.@+\-]+$'
+                  description: 票据被授权用户名，不是调用操作人。
+                resource_type:
+                  type: string
+                  enum:
+                  - TEMPLATE
+                  - TASK
+                  - SCOPE
+                resource_id:
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 32
+                  - type: number
+                permission_type:
+                  type: string
+                  enum:
+                  - VIEW
+                  - EDIT
+                  - OPERATE
+                  - MOCK
+                grants:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  items:
+                    type: object
+                    required:
+                    - resource_type
+                    - resource_id
+                    - permission_type
+                    properties:
+                      resource_type:
+                        type: string
+                        enum:
+                        - TEMPLATE
+                        - TASK
+                        - SCOPE
+                      resource_id:
+                        anyOf:
+                        - type: string
+                          minLength: 1
+                          maxLength: 32
+                        - type: number
+                      permission_type:
+                        type: string
+                        enum:
+                        - VIEW
+                        - EDIT
+                        - OPERATE
+                        - MOCK
+              oneOf:
+              - required:
+                - username
+                - resource_type
+                - resource_id
+                - permission_type
+                title: 指定用户的旧单项申请
+              - required:
+                - username
+                - grants
+                not:
+                  anyOf:
+                  - required:
+                    - resource_type
+                  - required:
+                    - resource_id
+                  - required:
+                    - permission_type
+                title: 指定用户的grants申请
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      - in: path
+        name: space_id
+        schema:
+          type: string
+        required: true
+        description: BKFlow空间ID
+      responses:
+        '200':
+          description: 成功；返回单票据或组合票据。认证、资源权限或空间校验失败时返回403。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required:
+                  - result
+                  - data
+                  - code
+                  properties:
+                    result:
+                      type: boolean
+                      enum:
+                      - true
+                    code:
+                      type: integer
+                      enum:
+                      - 0
+                    data:
+                      oneOf:
+                      - type: object
+                        required:
+                        - space_id
+                        - user
+                        - token
+                        - expired_time
+                        - resource_type
+                        - resource_id
+                        properties:
+                          space_id:
+                            type: integer
+                          user:
+                            type: string
+                          token:
+                            type: string
+                            minLength: 32
+                            maxLength: 32
+                          expired_time:
+                            type: string
+                            format: date-time
+                          resource_type:
+                            type: string
+                          resource_id:
+                            type: string
+                      - type: object
+                        required:
+                        - space_id
+                        - user
+                        - token
+                        - expired_time
+                        - grants
+                        properties:
+                          space_id:
+                            type: integer
+                          user:
+                            type: string
+                          token:
+                            type: string
+                            minLength: 32
+                            maxLength: 32
+                          expired_time:
+                            type: string
+                            format: date-time
+                          grants:
+                            type: array
+                            items:
+                              type: object
+                - type: object
+                  required:
+                  - result
+                  - data
+                  - message
+                  - code
+                  properties:
+                    result:
+                      type: boolean
+                      enum:
+                      - false
+                    data:
+                      nullable: true
+                    message:
+                      type: string
+                    code:
+                      type: integer
+                      enum:
+                      - 400
+                      - 500
+        '403':
+          description: 应用认证、用户认证、资源权限或目标空间绑定校验失败。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - result
+                - message
+                properties:
+                  result:
+                    type: boolean
+                    enum:
+                    - false
+                  message:
+                    type: string
+                  code:
+                    type: integer
+                    enum:
+                    - 403
+                  data:
+                    nullable: true
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          method: post
+          path: /{env.api_sub_path}apigw/space/{space_id}/apply_token_by_username/
+          matchSubpath: false
+          timeout: 0
+          name: default
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: Apply a token on behalf of a specified user
+        enableWebsocket: false
+        pluginConfigs: []
   /space/{space_id}/revoke_token/:
     post:
       operationId: revoke_token
