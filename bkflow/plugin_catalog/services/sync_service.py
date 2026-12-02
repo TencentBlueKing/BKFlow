@@ -99,7 +99,7 @@ class PluginCatalogSyncService:
         - 取消授权 → 目录里已有的条目改为 DISABLED + 固定原因；不再保留 DISABLED 条目的
           初始化口径是"未授权不入库"，但已存在的条目要留痕（管理员能看到"已停用"）
         """
-        authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(space_id))
+        authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id)))
         # 元信息跟数据一次取回：code / name / introduction 一次查询
         metadata = SourceGroupService.collect_bk_plugin_metadata(space_id)
         # 授权的插件：元信息取不到时用 code 兜底，与初始化 _seed_bk_plugin 口径一致
