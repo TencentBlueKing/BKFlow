@@ -30,8 +30,27 @@ from bkflow.plugin_catalog.models import (
 )
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
 from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
+from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
 
 logger = logging.getLogger("celery")
+
+
+@shared_task(ignore_result=True, max_retries=0)
+def sync_bk_plugin_catalog_task(space_id, trigger="auth_change"):
+    """只同步蓝鲸插件的目录条目（授权变更时由插件负责人管理页触发）。
+
+    与全量 `sync_space_plugin_catalog_task` 分开：蓝鲸授权只影响这一来源，
+    没必要连内置/API 一起同步。失败只记日志，等周期全量同步兜底。
+    """
+    try:
+        ai_scoped_keys = {}
+        result = PluginCatalogSyncService.sync_bk_plugin(space_id, ai_collector=ai_scoped_keys)
+        PluginCatalogSyncService._dispatch_auto_classify(space_id, ai_scoped_keys)
+        logger.info("蓝鲸插件目录同步完成: space_id=%s, trigger=%s, result=%s", space_id, trigger, result)
+        return result
+    except Exception:
+        logger.exception("蓝鲸插件目录同步失败: space_id=%s, trigger=%s", space_id, trigger)
+        raise
 
 
 @shared_task(ignore_result=True, max_retries=0)
@@ -53,10 +72,6 @@ def sync_space_plugin_catalog_task(space_id, trigger="schedule", source_keys=Non
     快速重试的判定状态**持久化在 `SourceSyncState` 表里**（不是队列消息），
     进程重启不丢；耗尽后同一故障不重新开启快速重试，等下一轮周期调度自然重试。
     """
-    # 延迟 import，避免在 Celery worker 启动阶段过早触发 bkflow.plugin_catalog.services 的
-    # 模块级依赖加载顺序问题。
-    from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
-
     try:
         result = PluginCatalogSyncService.sync_space_catalog(
             space_id=space_id, source_keys=source_keys
@@ -67,8 +82,9 @@ def sync_space_plugin_catalog_task(space_id, trigger="schedule", source_keys=Non
         raise
 
     # 采集失败的来源：未耗尽且有下次重试时间 -> 延迟投递自己（同一个 task，trigger=retry）
-    if trigger != "retry":
-        _dispatch_fast_retry(space_id)
+    # retry 任务本身也要调用：失败后由 mark_failure 更新 next_retry_at，链式投递下一次，
+    # 直到 3 次耗尽（pending_retry_sources 为空）才停止。
+    _dispatch_fast_retry(space_id)
     return result
 
 

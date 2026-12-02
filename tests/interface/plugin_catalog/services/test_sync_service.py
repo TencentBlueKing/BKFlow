@@ -17,6 +17,7 @@ from bkflow.plugin_catalog.models import (
     SourceSyncState,
     SpacePluginCatalogEntry,
 )
+from bkflow.plugin_catalog.services.source_sync_state_service import SourceSyncStateService
 from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
 
 
@@ -151,8 +152,9 @@ class TestSyncApi:
         assert not SpacePluginCatalogEntry.objects.filter(space_id=1).exists()
 
     @patch("bkflow.plugin_catalog.services.sync_service.OpenPluginCatalogService")
-    def test_sync_api_invalidates_source_on_auth_failure(self, mock_service):
-        """鉴权失败（该来源整体挂了）-> 按覆盖范围失效，把该来源下的插件全部标记失效。"""
+    def test_sync_api_invalidates_source_on_retry_exhausted(self, mock_service):
+        """任意错误（含鉴权）重试耗尽 -> 按覆盖范围失效，把该来源下的插件全部标记失效。"""
+        SourceSyncState.objects.filter(space_id=1, source_key="sops").delete()
         SpacePluginCatalogEntry.objects.create(
             space_id=1,
             plugin_type=PluginType.API,
@@ -168,16 +170,24 @@ class TestSyncApi:
             "failures": {"sops": ("auth", "status_code: 401")},
             "generations": {},
         }
-
+        # 未耗尽：不失效
         stat = PluginCatalogSyncService.sync_api(space_id=1)
+        assert stat["invalidated"] == 0
+        assert SpacePluginCatalogEntry.objects.get(space_id=1, plugin_code="v4_plugin").status == PluginCatalogStatus.ENABLE
 
+        # 耗尽：3 次失败后失效（带 pre_invalid_status 供恢复）
+        for i in range(3):
+            SourceSyncStateService.mark_failure(1, "sops", "status_code: 401", "auth")
+        stat = PluginCatalogSyncService.sync_api(space_id=1)
         assert stat["invalidated"] == 1
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_code="v4_plugin")
         assert entry.status == PluginCatalogStatus.EXPIRED
+        assert entry.pre_invalid_status == PluginCatalogStatus.ENABLE
 
     @patch("bkflow.plugin_catalog.services.sync_service.OpenPluginCatalogService")
     def test_sync_api_keeps_entries_on_timeout_failure(self, mock_service):
-        """超时（覆盖范围不明）-> 不判定失效，保留现状。"""
+        """超时失败但重试未耗尽 -> 不判定失效，保留现状（等重试）。"""
+        SourceSyncState.objects.filter(space_id=1, source_key="sops").delete()
         entry = SpacePluginCatalogEntry.objects.create(
             space_id=1,
             plugin_type=PluginType.API,

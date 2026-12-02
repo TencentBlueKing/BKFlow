@@ -253,6 +253,12 @@ class PluginCatalogMigrationService:
 
     @classmethod
     def _seed_bk_plugin(cls, space_id):
+        """只把**已授权**的蓝鲸插件写入目录，且一律为启用态。
+
+        未授权的插件不再生成 DISABLED 条目——目录表只承载"这个空间能用的插件"，
+        没有授权就没有存量身份可保留。授权记录里若出现元数据取不到的 code（插件已
+        下架/不在本租户可见范围），仍按 code 兜底建条目，避免初始化时漏项。
+        """
         authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(space_id))
         # 元信息与插件清单一次取回（code / name / introduction 同一次查询）
         metadata = SourceGroupService.collect_bk_plugin_metadata(space_id)
@@ -261,11 +267,11 @@ class PluginCatalogMigrationService:
                 "plugin_type": PluginType.BK_PLUGIN,
                 "source_key": "",
                 "plugin_code": code,
-                "plugin_name": metadata[code][0],
-                "plugin_desc": metadata[code][1],
-                "status": PluginCatalogStatus.ENABLE if code in authorized_codes else PluginCatalogStatus.DISABLED,
+                "plugin_name": metadata.get(code, (code, ""))[0],
+                "plugin_desc": metadata.get(code, (code, ""))[1],
+                "status": PluginCatalogStatus.ENABLE,
             }
-            for code in metadata
+            for code in authorized_codes
         ]
 
     @classmethod

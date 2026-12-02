@@ -97,7 +97,10 @@ class OpenPluginCatalogService:
         }
         """
         source_plugins, failures, generations = cls._collect_source_plugins(
-            space_id=space_id, source_key=source_key, username=username, collect_errors=True
+            space_id=space_id,
+            source_key=source_key,
+            username=username,
+            for_plugin_catalog=True,
         )
 
         for current_source_key, plugins_by_id in source_plugins.items():
@@ -120,28 +123,30 @@ class OpenPluginCatalogService:
         }
 
     @classmethod
-    def _collect_source_plugins(cls, space_id, source_key=None, username="admin", collect_errors=False):
+    def _collect_source_plugins(cls, space_id, source_key=None, username="admin", for_plugin_catalog=False):
         """实际发请求拉取每个已配置来源的完整插件清单，按"执行来源"聚合去重。
 
         `sync_space_plugins`（只服务 V4 缓存）与 `sync_space_plugins_with_meta`（服务统一插件目录，
         全版本不过滤并直接带回元信息）共用这一个方法，避免同一个来源在一次同步周期里被重复请求两次。
 
-        采集期间登记**采集代次**与**配置代次**（见 `SourceSyncStateService`）：
-        采集发起时 +1 一次采集代次并记下当时的配置代次，提交方拿这个代次来判定
-        "结果是否已过期"——配置在采集期间被改/删时，旧结果会被丢弃而不是当成当前结果
-        使用（避免误判插件失效）。
+        `for_plugin_catalog=True` 表示本次采集服务于**插件目录管理**，此时：
+        - 按来源隔离失败（一个来源挂了不影响其它来源），失败信息返回给调用方决定
+          "是否按覆盖范围失效"；
+        - 登记 `SourceSyncState`（采集代次 +1、配置代次、失败原因），供目录同步判定
+          "结果是否过期"与有限重试。
 
-        `collect_errors=True` 时按**来源**隔离失败：一个来源挂了不影响其它来源，
-        失败信息与采集代次一起返回给调用方（统一插件目录要按来源决定
-        "是否按覆盖范围失效"）。
+        老路径（只刷 V4 缓存表）不传这个参数：失败照旧直接抛、且**完全不碰
+        `SourceSyncState`**——这张表只服务插件目录管理，避免老路径的采集代次抢跑、
+        把目录同步的合法结果误判成过期而丢弃。
         """
         source_plugins = {}
         failures = {}
         generations = {}
         for api_key, api_entry in cls._get_sources(space_id=space_id, source_key=source_key).items():
             current_source_key = cls._effective_source_key(api_key=api_key, api_entry=api_entry)
-            generation = cls._begin_source_collect(space_id, current_source_key)
-            generations[current_source_key] = generation
+            if for_plugin_catalog:
+                generation = cls._begin_source_collect(space_id, current_source_key)
+                generations[current_source_key] = generation
             try:
                 api_list = cls._fetch_api_list(
                     space_id=space_id,
@@ -149,7 +154,7 @@ class OpenPluginCatalogService:
                     username=username,
                 )
             except Exception as exc:  # noqa: BLE001 按来源隔离，一个来源失败不影响其它来源
-                if not collect_errors:
+                if not for_plugin_catalog:
                     raise
                 error_type = SourceSyncStateService.classify_error(exc)
                 SourceSyncStateService.mark_failure(
@@ -165,7 +170,7 @@ class OpenPluginCatalogService:
                 continue
             plugins_by_id = source_plugins.setdefault(current_source_key, {})
             plugins_by_id.update({api_item["id"]: api_item for api_item in api_list})
-        if collect_errors:
+        if for_plugin_catalog:
             return source_plugins, failures, generations
         return source_plugins
 
