@@ -259,7 +259,7 @@ class PluginCatalogMigrationService:
         没有授权就没有存量身份可保留。授权记录里若出现元数据取不到的 code（插件已
         下架/不在本租户可见范围），仍按 code 兜底建条目，避免初始化时漏项。
         """
-        authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(space_id))
+        authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id)))
         # 元信息与插件清单一次取回（code / name / introduction 同一次查询）
         metadata = SourceGroupService.collect_bk_plugin_metadata(space_id)
         return [

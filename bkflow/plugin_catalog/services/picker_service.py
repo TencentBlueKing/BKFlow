@@ -122,7 +122,7 @@ class PluginPickerService:
         # 蓝鲸插件除目录 visible 外，还需与平台侧授权白名单取交集
         # （Authorization 是平台侧控制，目录 status 是空间管理员的决定，两者语义不同都要满足）
         if any(entry.plugin_type == PluginType.BK_PLUGIN for entry in entries):
-            authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(space_id))
+            authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id)))
             entries = [
                 entry
                 for entry in entries
