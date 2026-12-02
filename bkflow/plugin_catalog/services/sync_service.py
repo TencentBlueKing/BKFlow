@@ -86,8 +86,7 @@ class PluginCatalogSyncService:
             ai_collector=ai_collector,
         )
 
-    # 蓝鲸插件被开发人员下架（取消授权）时写入的停用原因，固定文案便于列表页排查。
-    # 用 str 而非 gettext_lazy：原因要写进 change record 的 JSON 快照，lazy proxy 不可序列化。
+    # 蓝鲸插件取消授权（来源侧下架）时变更记录的固定原因文案
     BK_PLUGIN_REVOKED_REASON = "蓝鲸插件开发人员下架"
 
     @classmethod
@@ -95,9 +94,9 @@ class PluginCatalogSyncService:
         """同步蓝鲸插件（授权状态为准）。
 
         与内置/API 插件不同，蓝鲸插件的"来源事实"就是**授权状态**：
-        - 已授权且空间可见 → 目录里必须有（新建 / 从 DISABLED 恢复启用 / 失效唤醒）
-        - 取消授权 → 目录里已有的条目改为 DISABLED + 固定原因；不再保留 DISABLED 条目的
-          初始化口径是"未授权不入库"，但已存在的条目要留痕（管理员能看到"已停用"）
+        - 已授权且空间可见 → 目录里必须有（新建 / 失效唤醒）
+        - 取消授权 → 目录里已有的条目按来源失效处理（EXPIRED + 记 pre_invalid_status），
+          重新授权时按已有的唤醒机制恢复；初始化口径仍是"未授权不入库"
         """
         authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id)))
         # 元信息跟数据一次取回：code / name / introduction 一次查询
@@ -115,8 +114,8 @@ class PluginCatalogSyncService:
     def _sync_bk_plugin_entries(cls, space_id, plugins, revoked_codes, ai_collector=None):
         """蓝鲸插件专用同步：处理"授权/取消授权"的两态流转，不共用通用 _sync_plugin_type。
 
-        通用方法只能做「新建 / 失效(EXPIRED) / 唤醒」，而蓝鲸授权取消要走「停用(DISABLED)」，
-        且重新授权时要从 DISABLED 恢复启用——语义不同，单独实现便于维护。
+        授权集合是本地授权表（无并发采集体），所以不走代次判断；取消授权按来源失效
+        （EXPIRED + `pre_invalid_status`）处理，重新授权时唤醒——与 API 来源下架口径一致。
         """
         existing = {
             entry.plugin_code: entry
@@ -127,9 +126,9 @@ class PluginCatalogSyncService:
         now = timezone.now()
         current_codes = set(plugins.keys())
         created = 0
-        disabled = 0
+        invalidated = 0
 
-        # 1. 新授权：建条目（走新插件策略）或从 DISABLED 恢复启用 / 失效唤醒
+        # 1. 新授权：建条目（走新插件策略）或唤醒此前失效的条目
         for code in current_codes:
             entry = existing.get(code)
             if entry is None:
@@ -137,41 +136,16 @@ class PluginCatalogSyncService:
                     space_id, PluginType.BK_PLUGIN, "", code, now, plugins[code], ai_collector=ai_collector
                 )
                 created += 1
-            elif entry.status == PluginCatalogStatus.DISABLED:
-                before_value = CatalogChangeRecordService.entry_snapshot(entry)
-                entry.status = PluginCatalogStatus.ENABLE
-                entry.disable_reason = ""
-                entry.last_synced_at = now
-                entry.updated_by = "system"
-                entry.save(
-                    update_fields=["status", "disable_reason", "last_synced_at", "updated_by", "update_at"]
-                )
-                CatalogChangeRecordService.record_entry_change(
-                    space_id=space_id,
-                    entry=entry,
-                    before_value=before_value,
-                    operate_type=CatalogChangeType.TRANSITION_STATUS,
-                    operator="system",
-                    method="sync_bk_plugin",
-                    reason="蓝鲸插件重新授权",
-                    operate_source=CatalogChangeSource.COMMAND,
-                )
             elif entry.status == PluginCatalogStatus.EXPIRED:
                 cls._revive_entry(entry, now)
 
-        # 2. 取消授权（空间可见但不在授权集合）：已有的启用条目改停用 + 固定原因
+        # 2. 取消授权（空间可见但不在授权集合）：按来源失效处理（同 API 来源下架）
         for code in revoked_codes:
             entry = existing.get(code)
-            if entry is None or entry.status != PluginCatalogStatus.ENABLE:
+            if entry is None or entry.status == PluginCatalogStatus.EXPIRED:
                 continue
             before_value = CatalogChangeRecordService.entry_snapshot(entry)
-            entry.status = PluginCatalogStatus.DISABLED
-            entry.disable_reason = cls.BK_PLUGIN_REVOKED_REASON
-            entry.last_synced_at = now
-            entry.updated_by = "system"
-            entry.save(
-                update_fields=["status", "disable_reason", "last_synced_at", "updated_by", "update_at"]
-            )
+            cls._mark_invalid(entry, now)
             CatalogChangeRecordService.record_entry_change(
                 space_id=space_id,
                 entry=entry,
@@ -182,12 +156,12 @@ class PluginCatalogSyncService:
                 reason=cls.BK_PLUGIN_REVOKED_REASON,
                 operate_source=CatalogChangeSource.COMMAND,
             )
-            disabled += 1
+            invalidated += 1
 
         # 3. 仍授权且非失效的条目：刷新同步水位 + 元信息
         still_present = [
             existing[code] for code in current_codes & set(existing.keys())
-            if existing[code].status not in (PluginCatalogStatus.EXPIRED, PluginCatalogStatus.DISABLED)
+            if existing[code].status != PluginCatalogStatus.EXPIRED
         ]
         if still_present:
             SpacePluginCatalogEntry.objects.filter(id__in=[e.id for e in still_present]).update(
@@ -195,7 +169,7 @@ class PluginCatalogSyncService:
             )
             cls._refresh_metadata(still_present, plugins)
 
-        return {"created": created, "invalidated": disabled}
+        return {"created": created, "invalidated": invalidated}
 
     @classmethod
     def sync_api(cls, space_id, username="admin", source_keys=None, ai_collector=None):
