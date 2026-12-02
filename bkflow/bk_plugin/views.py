@@ -44,6 +44,8 @@ from bkflow.bk_plugin.serializer import (
 )
 from bkflow.constants import ALL_SPACE, WHITE_LIST
 from bkflow.exceptions import ValidationError
+from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
+from bkflow.plugin_catalog.tasks import sync_bk_plugin_catalog_task
 from bkflow.space.models import Space
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.mixins import BKFLOWCommonMixin, BKFLOWDefaultPagination
@@ -174,6 +176,33 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
             {"result": True, "message": None, "data": {"count": len(serializer.validated_data), "plugins": paged_data}}
         )
 
+    def _trigger_catalog_sync_after_auth_change(self, code, old_white_list, new_white_list):
+        """蓝鲸插件授权变更后，异步同步受影响空间的插件目录（只同步蓝鲸一类）。
+
+        授权变更影响的是白名单里的所有空间，且"取消授权"涉及旧白名单里的空间，
+        所以取新旧并集。ALL_SPACE 展开为所有**已完成插件管理初始化**的空间
+        （非 ready 空间没有目录条目，不做插件管理相关同步）。
+        投递失败只记日志，授权保存本身不受影响，等周期同步兜底。
+        """
+        def _space_ids(white_list):
+            return {sid for sid in (white_list or []) if sid and sid != ALL_SPACE}
+
+        try:
+            space_ids = _space_ids(old_white_list) | _space_ids(new_white_list)
+            if ALL_SPACE in (old_white_list or []) or ALL_SPACE in (new_white_list or []):
+                # ALL_SPACE 变更影响所有空间：只对已完成目录初始化的空间同步
+                space_ids |= {str(sid) for sid in PluginCatalogSyncService.iter_ready_spaces()}
+
+            for sid in sorted(space_ids, key=lambda x: int(x)):
+                try:
+                    sync_bk_plugin_catalog_task.delay(space_id=int(sid), trigger="auth_change")
+                except Exception:
+                    logger.exception(
+                        "[插件目录同步] 蓝鲸授权变更后触发同步失败: code=%s, space_id=%s", code, sid
+                    )
+        except Exception:
+            logger.exception("[插件目录同步] 蓝鲸授权变更后触发同步异常: code=%s", code)
+
     def update(self, request, *args, **kwargs):
         code = kwargs["code"]
         if self._tenant_enabled():
@@ -183,6 +212,8 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
             if not plugin or request.user.username not in plugin.managers:
                 raise PermissionDenied("只有插件负责人可以修改共享插件授权，租户管理员不能代管其他身份的插件")
         authorization, _ = BKPluginAuthorization.objects.get_or_create(code=code)
+        # 保存前记录旧白名单（ser.save() 会改写 authorization.config）
+        old_white_list = list(authorization.config.get(WHITE_LIST, []))
         ser = self.get_serializer(authorization, data=request.data, partial=True)
         ser.is_valid(raise_exception=True)
         if "status" in ser.validated_data:
@@ -191,6 +222,8 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
             ser.save()
         except ValidationError as e:
             return Response({"result": False, "data": None, "message": e.message})
+        new_white_list = ser.instance.config.get(WHITE_LIST, [])
+        self._trigger_catalog_sync_after_auth_change(code, old_white_list, new_white_list)
         return Response({"result": True, "message": None, "data": ser.data})
 
 

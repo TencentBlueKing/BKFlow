@@ -23,12 +23,16 @@ import logging
 from django.db import transaction
 from django.utils import timezone
 
+from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.plugin.services.open_plugin_catalog import OpenPluginCatalogService
 from bkflow.plugin_catalog.models import (
+    CatalogChangeSource,
+    CatalogChangeType,
     PluginCatalogStatus,
     PluginType,
     SpacePluginCatalogEntry,
 )
+from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.plugin_catalog.services.source_sync_state_service import SourceSyncStateService
 from bkflow.plugin_catalog.services.strategy_service import PluginAdmissionStrategyService
@@ -82,17 +86,116 @@ class PluginCatalogSyncService:
             ai_collector=ai_collector,
         )
 
+    # 蓝鲸插件被开发人员下架（取消授权）时写入的停用原因，固定文案便于列表页排查。
+    # 用 str 而非 gettext_lazy：原因要写进 change record 的 JSON 快照，lazy proxy 不可序列化。
+    BK_PLUGIN_REVOKED_REASON = "蓝鲸插件开发人员下架"
+
     @classmethod
     def sync_bk_plugin(cls, space_id, ai_collector=None):
+        """同步蓝鲸插件（授权状态为准）。
+
+        与内置/API 插件不同，蓝鲸插件的"来源事实"就是**授权状态**：
+        - 已授权且空间可见 → 目录里必须有（新建 / 从 DISABLED 恢复启用 / 失效唤醒）
+        - 取消授权 → 目录里已有的条目改为 DISABLED + 固定原因；不再保留 DISABLED 条目的
+          初始化口径是"未授权不入库"，但已存在的条目要留痕（管理员能看到"已停用"）
+        """
+        authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(space_id))
         # 元信息跟数据一次取回：code / name / introduction 一次查询
-        plugins = SourceGroupService.collect_bk_plugin_metadata(space_id)
-        return cls._sync_plugin_type(
+        metadata = SourceGroupService.collect_bk_plugin_metadata(space_id)
+        # 授权的插件：元信息取不到时用 code 兜底，与初始化 _seed_bk_plugin 口径一致
+        plugins = {code: metadata.get(code, (code, "")) for code in authorized_codes}
+        return cls._sync_bk_plugin_entries(
             space_id=space_id,
-            plugin_type=PluginType.BK_PLUGIN,
-            source_key="",
             plugins=plugins,
+            revoked_codes=set(metadata) - authorized_codes,
             ai_collector=ai_collector,
         )
+
+    @classmethod
+    def _sync_bk_plugin_entries(cls, space_id, plugins, revoked_codes, ai_collector=None):
+        """蓝鲸插件专用同步：处理"授权/取消授权"的两态流转，不共用通用 _sync_plugin_type。
+
+        通用方法只能做「新建 / 失效(EXPIRED) / 唤醒」，而蓝鲸授权取消要走「停用(DISABLED)」，
+        且重新授权时要从 DISABLED 恢复启用——语义不同，单独实现便于维护。
+        """
+        existing = {
+            entry.plugin_code: entry
+            for entry in SpacePluginCatalogEntry.objects.filter(
+                space_id=space_id, plugin_type=PluginType.BK_PLUGIN, source_key=""
+            )
+        }
+        now = timezone.now()
+        current_codes = set(plugins.keys())
+        created = 0
+        disabled = 0
+
+        # 1. 新授权：建条目（走新插件策略）或从 DISABLED 恢复启用 / 失效唤醒
+        for code in current_codes:
+            entry = existing.get(code)
+            if entry is None:
+                cls._create_entry(
+                    space_id, PluginType.BK_PLUGIN, "", code, now, plugins[code], ai_collector=ai_collector
+                )
+                created += 1
+            elif entry.status == PluginCatalogStatus.DISABLED:
+                before_value = CatalogChangeRecordService.entry_snapshot(entry)
+                entry.status = PluginCatalogStatus.ENABLE
+                entry.disable_reason = ""
+                entry.last_synced_at = now
+                entry.updated_by = "system"
+                entry.save(
+                    update_fields=["status", "disable_reason", "last_synced_at", "updated_by", "update_at"]
+                )
+                CatalogChangeRecordService.record_entry_change(
+                    space_id=space_id,
+                    entry=entry,
+                    before_value=before_value,
+                    operate_type=CatalogChangeType.TRANSITION_STATUS,
+                    operator="system",
+                    method="sync_bk_plugin",
+                    reason="蓝鲸插件重新授权",
+                    operate_source=CatalogChangeSource.COMMAND,
+                )
+            elif entry.status == PluginCatalogStatus.EXPIRED:
+                cls._revive_entry(entry, now)
+
+        # 2. 取消授权（空间可见但不在授权集合）：已有的启用条目改停用 + 固定原因
+        for code in revoked_codes:
+            entry = existing.get(code)
+            if entry is None or entry.status != PluginCatalogStatus.ENABLE:
+                continue
+            before_value = CatalogChangeRecordService.entry_snapshot(entry)
+            entry.status = PluginCatalogStatus.DISABLED
+            entry.disable_reason = cls.BK_PLUGIN_REVOKED_REASON
+            entry.last_synced_at = now
+            entry.updated_by = "system"
+            entry.save(
+                update_fields=["status", "disable_reason", "last_synced_at", "updated_by", "update_at"]
+            )
+            CatalogChangeRecordService.record_entry_change(
+                space_id=space_id,
+                entry=entry,
+                before_value=before_value,
+                operate_type=CatalogChangeType.TRANSITION_STATUS,
+                operator="system",
+                method="sync_bk_plugin",
+                reason=cls.BK_PLUGIN_REVOKED_REASON,
+                operate_source=CatalogChangeSource.COMMAND,
+            )
+            disabled += 1
+
+        # 3. 仍授权且非失效的条目：刷新同步水位 + 元信息
+        still_present = [
+            existing[code] for code in current_codes & set(existing.keys())
+            if existing[code].status not in (PluginCatalogStatus.EXPIRED, PluginCatalogStatus.DISABLED)
+        ]
+        if still_present:
+            SpacePluginCatalogEntry.objects.filter(id__in=[e.id for e in still_present]).update(
+                last_synced_at=now
+            )
+            cls._refresh_metadata(still_present, plugins)
+
+        return {"created": created, "invalidated": disabled}
 
     @classmethod
     def sync_api(cls, space_id, username="admin", source_keys=None, ai_collector=None):
@@ -122,10 +225,10 @@ class PluginCatalogSyncService:
 
         1. **代次判断**：采集期间来源配置被改/删时，旧结果会被丢弃（既不提交、
            也不判定失效），避免误判插件失效。
-        2. **按覆盖范围失效**：只有**鉴权失败**（该来源整体挂了）才按覆盖范围把该来源
-           下的插件标记失效；超时/其它错误覆盖范围不明，**不判定失效**。
-        3. **有限重试**：采集失败已记进 `SourceSyncState`（失败次数 / 下次重试时间 /
-           耗尽标记），由调度侧决定是否快速重试。
+        2. **有限重试**：任何采集失败统一记进 `SourceSyncState`（失败次数 / 下次重试时间 /
+           耗尽标记），按 1/2/4 分钟退避重试，最多 3 次。
+        3. **按覆盖范围失效**：重试耗尽（3 次全失败）后，该来源下的插件统一按覆盖范围
+           标记失效（带 `pre_invalid_status` 供来源恢复时唤醒）；任何错误类型一视同仁。
         """
         try:
             collect_result = OpenPluginCatalogService.sync_space_plugins_with_meta(
@@ -162,28 +265,29 @@ class PluginCatalogSyncService:
             ):
                 continue
 
-            # ---- 采集失败：按错误类型决定「跳过」还是「按覆盖范围失效」----
+            # ---- 采集失败：统一重试，耗尽后按覆盖范围失效 ----
             if source_key in failures:
                 error_type, error_message = failures[source_key]
-                if SourceSyncStateService.invalidates_by_scope(error_type):
-                    # 鉴权失败：该来源整体挂了，它下面的插件确实都不可用 -> 按覆盖范围失效
+                if SourceSyncStateService.is_retry_exhausted(space_id, source_key):
+                    # 3 次重试全失败：该来源整体不可用 -> 按覆盖范围失效（记 pre_invalid_status 供恢复）
                     logger.warning(
-                        "[来源同步] 来源鉴权失败，按覆盖范围失效: space_id=%s, source_key=%s, error=%s",
+                        "[来源同步] 来源重试耗尽，按覆盖范围失效: space_id=%s, source_key=%s, "
+                        "error_type=%s, error=%s",
                         space_id,
                         source_key,
+                        error_type,
                         error_message,
                     )
                     total_invalidated += cls._invalidate_source_entries(space_id, source_key)
-                    continue
-                # 超时/其它：覆盖范围不明，不判定失效，保留现状
-                logger.warning(
-                    "[来源同步] 来源采集失败但覆盖范围不明，不判定失效: space_id=%s, source_key=%s, "
-                    "error_type=%s, error=%s",
-                    space_id,
-                    source_key,
-                    error_type,
-                    error_message,
-                )
+                else:
+                    logger.warning(
+                        "[来源同步] 来源采集失败，等待重试: space_id=%s, source_key=%s, "
+                        "error_type=%s, error=%s",
+                        space_id,
+                        source_key,
+                        error_type,
+                        error_message,
+                    )
                 continue
 
             plugins = plugins_by_source.get(source_key, {})
