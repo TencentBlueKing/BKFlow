@@ -130,7 +130,6 @@ class SourceSyncStateService:
         它们要留给 `is_stale` 判定晚到的旧采集结果，清空会破坏并发保护。
         """
         SourceSyncState.objects.filter(space_id=space_id, source_key=source_key or "").update(
-            failure_round=0,
             retry_count=0,
             next_retry_at=None,
             exhausted=False,
@@ -141,12 +140,11 @@ class SourceSyncStateService:
 
     @classmethod
     def mark_failure(cls, space_id, source_key, error_message, error_type=ERROR_TYPE_OTHER):
-        """采集失败：记录故障轮次与下次快速重试时间；耗尽后不再重开快速重试。"""
+        """采集失败：记录重试次数与下次快速重试时间；耗尽后不再重开快速重试。"""
         with transaction.atomic():
             state, _ = SourceSyncState.objects.select_for_update().get_or_create(
                 space_id=space_id, source_key=source_key or ""
             )
-            state.failure_round += 1
             state.retry_count += 1
             state.last_error = (error_message or "")[:2000]
             state.last_error_type = error_type
@@ -161,7 +159,6 @@ class SourceSyncStateService:
                 )
             state.save(
                 update_fields=[
-                    "failure_round",
                     "retry_count",
                     "next_retry_at",
                     "exhausted",

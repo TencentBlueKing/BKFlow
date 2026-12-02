@@ -400,7 +400,6 @@ class SourceSyncState(models.Model):
     collect_generation = models.BigIntegerField(_("采集代次"), default=0)
 
     # -------------------------------------------------------------- 故障与重试 ----
-    failure_round = models.IntegerField(_("故障轮次"), default=0)
     retry_count = models.IntegerField(_("已重试次数"), default=0)
     next_retry_at = models.DateTimeField(_("下次快速重试时间"), null=True, blank=True)
     exhausted = models.BooleanField(_("快速重试是否已耗尽"), default=False)
