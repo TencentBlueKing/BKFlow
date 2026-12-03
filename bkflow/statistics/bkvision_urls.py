@@ -1,8 +1,4 @@
-"""Django 4.2 routes for django-bkvision.
-
-The SDK still imports the removed django.conf.urls.url. Keep its public paths
-and original decorated views here, without patching Django globally.
-"""
+"""Expose BKVision SDK views under BKFlow's existing routes."""
 
 from django.urls import re_path
 from django_bkvision import views

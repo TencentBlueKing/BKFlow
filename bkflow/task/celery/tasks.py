@@ -149,7 +149,8 @@ def auto_retry_node(taskflow_id, root_pipeline_id, node_id, retry_times):
 
 
 @current_app.task
-def send_task_message(task_id, node_id, msg_type):
+def send_task_message(task_id, msg_type, node_id=None):
+    """发送任务通知和 Webhook，兼容升级前未携带节点 ID 的队列消息。"""
     try:
         task_instance = TaskInstance.objects.get(instance_id=task_id)
         send_task_instance_message(task_instance, msg_type)
