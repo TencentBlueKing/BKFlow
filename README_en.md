@@ -38,7 +38,7 @@ New platforms use APIGW for language preferences, member selection, notification
 
 ## Development
 
-Python dependencies are in `requirements.txt`; frontend dependencies and scripts are in `frontend/package.json`. Test entry points are `scripts/run_interface_unit_test.sh`, `scripts/run_engine_unit_test.sh`, and the frontend `test:plugin-form` script. Configure isolated test databases and caches before running backend tests. The internal-only `django-bkvision` dependency requires the internal package index; public CI explicitly omits it.
+Python dependencies are in `requirements.txt`; frontend dependencies and scripts are in `frontend/package.json`. Test entry points are `scripts/run_interface_unit_test.sh`, `scripts/run_engine_unit_test.sh`, and the frontend `test:plugin-form` script. Configure isolated test databases and caches before running backend tests. The `django-bkvision-sdk` dependency is available on PyPI and installed by public CI.
 
 ## Support and contributing
 

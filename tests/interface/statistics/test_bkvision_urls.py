@@ -1,9 +1,8 @@
-"""The pinned internal SDK must remain reachable after the Django upgrade."""
+"""Verify that BKFlow exposes the installed BKVision SDK."""
 
 import pytest
 from django.urls import resolve
-
-views = pytest.importorskip("django_bkvision.views")
+from django_bkvision import views
 
 
 @pytest.mark.parametrize(

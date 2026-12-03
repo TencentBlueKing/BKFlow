@@ -465,7 +465,7 @@ CORS_ALLOW_METHODS = ["GET", "OPTIONS"]
 # 允许 static、openapi 路径跨域访问
 CORS_URLS_REGEX = r"^/(static\/components|openapi)/.*$"
 
-# BK-Vision 仪表盘嵌入 SDK (仅腾讯内部 PyPI 源提供，未安装时自动跳过)
+# BK-Vision 仪表盘嵌入 SDK（未安装时跳过）
 try:
     import django_bkvision  # noqa: F401
 
