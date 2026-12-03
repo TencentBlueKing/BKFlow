@@ -44,7 +44,6 @@ class OpenPluginCatalogService:
     # 单页请求条数；FETCH_MAX_PAGES 是安全上限（200*50=1万条），防止来源分页协议异常时死循环，
     # 不是业务容量承诺，纯粹是兜底保护。
     FETCH_PAGE_SIZE = 200
-    FETCH_MAX_PAGES = 50
 
     @classmethod
     def is_catalog_initialized(cls, space_id, source_key, plugin_source=None):
@@ -296,12 +295,11 @@ class OpenPluginCatalogService:
 
     @classmethod
     def _fetch_api_list(cls, space_id, api_entry, username):
-        """
-        请求某个来源的完整插件清单，内部做真正的分页循环（此前只请求第一页、最多 200 条，
-        超过 200 条的来源会被误判为"后面的都已下架"，这里一并修复）。
+        """请求某个来源的完整插件清单。
 
-        终止分页的依据是"本页返回条数 < 请求的 limit"（标准分页语义，不依赖来源是否准确填写
-        `total` 字段）；额外加 FETCH_MAX_PAGES 安全上限兜底，防止来源分页协议异常时死循环。
+        单次请求拿全量：目标 APIGW（如 bk-sops）的列表接口**忽略 limit/offset**，无论传什么
+        都返回全部插件（实测 limit=30/200、offset=0/200/3402 均返回同一份 208 条）。所以这里
+        不能做分页循环——按 `len(apis) >= limit` 判断"还有下一页"会无限累加 offset 直到超时。
         """
         credential = cls._get_apigw_credential(space_id=space_id)
         if not credential:
@@ -316,45 +314,24 @@ class OpenPluginCatalogService:
         )
         url = api_entry.meta_apis if hasattr(api_entry, "meta_apis") else api_entry.get("meta_apis")
 
-        page_size = cls.FETCH_PAGE_SIZE
-        all_apis = []
-        offset = 0
-        for _ in range(cls.FETCH_MAX_PAGES):
-            list_result = client.request(
-                url=url,
-                method="GET",
-                data={"limit": page_size, "offset": offset},
-                headers=headers,
-                username=username,
-                timeout=settings.OPEN_PLUGIN_CATALOG_SYNC_REQUEST_TIMEOUT,
-            )
-            if not list_result.result:
-                raise APIResponseError("请求开放插件目录失败: {}".format(list_result.message))
-            if not isinstance(list_result.json_resp, dict):
-                raise APIResponseError("请求开放插件目录失败: 响应体不是 JSON 对象")
+        list_result = client.request(
+            url=url,
+            method="GET",
+            data={"limit": cls.FETCH_PAGE_SIZE, "offset": 0},
+            headers=headers,
+            username=username,
+            timeout=settings.OPEN_PLUGIN_CATALOG_SYNC_REQUEST_TIMEOUT,
+        )
+        if not list_result.result:
+            raise APIResponseError("请求开放插件目录失败: {}".format(list_result.message))
+        if not isinstance(list_result.json_resp, dict):
+            raise APIResponseError("请求开放插件目录失败: 响应体不是 JSON 对象")
 
-            response_data = list_result.json_resp.get("data")
-            if not isinstance(response_data, dict):
-                raise APIResponseError("请求开放插件目录失败: 响应体缺少 data 对象")
-            client.validate_response_data(response_data, client.UNIFORM_API_LIST_RESPONSE_DATA_SCHEMA)
-
-            page_apis = response_data["apis"]
-            all_apis.extend(page_apis)
-
-            if len(page_apis) < page_size:
-                # 返回条数不足一页，说明已经是最后一页
-                break
-            offset += len(page_apis)
-        else:
-            logger.warning(
-                "开放插件目录分页达到安全上限(%s页)，可能未拉取完整结果: space_id=%s, url=%s, fetched=%s",
-                cls.FETCH_MAX_PAGES,
-                space_id,
-                url,
-                len(all_apis),
-            )
-
-        return all_apis
+        response_data = list_result.json_resp.get("data")
+        if not isinstance(response_data, dict):
+            raise APIResponseError("请求开放插件目录失败: 响应体缺少 data 对象")
+        client.validate_response_data(response_data, client.UNIFORM_API_LIST_RESPONSE_DATA_SCHEMA)
+        return response_data["apis"]
 
     @classmethod
     def _refresh_catalog_index(cls, space_id, source_key, api_list):
