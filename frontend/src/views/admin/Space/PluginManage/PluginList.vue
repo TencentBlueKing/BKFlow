@@ -886,7 +886,6 @@ export default {
     },
     queryParams() {
       const search = this.searchParams;
-      console.log('search', search);
       // 「未启用」Tab 聚合 disabled + expired 两态
       const statusMap = { not_enable: ['disabled', 'expired'] };
       const status = statusMap[this.activeTab] || (this.activeTab ? [this.activeTab] : []);

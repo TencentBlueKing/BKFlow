@@ -143,7 +143,7 @@
           </span>
           <span class="tool-divider" />
           <span
-            v-bk-tooltips="{ content: $t('无法在目录管理处删除插件'), disabled: !deleteDisabled }"
+            v-bk-tooltips="{ content: $t('无法在目录管理处删除插件'), disabled: !hasCheckedPlugin }"
             class="del-btn-wrap">
             <bk-button
               class="tool-btn"
