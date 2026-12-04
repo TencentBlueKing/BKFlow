@@ -212,7 +212,8 @@
       :max-height="tableMaxHeight"
       @selection-change="handleSelectionChange"
       @page-change="handlePageChange"
-      @page-limit-change="handlePageLimitChange">
+      @page-limit-change="handlePageLimitChange"
+      @filter-change="handleTableFilterChange">
       <bk-table-column
         v-if="!isRecommend && hasSelection"
         type="selection"
@@ -223,6 +224,7 @@
         :key="col.id"
         :label="col.label"
         :prop="col.id"
+        :column-key="col.id"
         :width="col.width"
         :min-width="col.minWidth"
         :sortable="col.sortable"
@@ -810,6 +812,11 @@ export default {
       pluginList: [],
       loading: false,
       statusCounts: {},
+      filterOptions: {
+        plugin_type: [],
+        source_key: [],
+        updated_by: [],
+      },
       pendingLocateTab: false,  // 仅「搜索条件变化」触发的那次请求才自动定位 Tab，避免覆盖用户手动切换的选择
       skipAutoFetch: false,
       selection: [],
@@ -936,8 +943,8 @@ export default {
     strategyModeText() {
       const map = {
         review: this.$t('全部需要审核'),
-        visible: this.$t('全部直接通过'),
-        conditional: this.$t('设条件自动通过'),
+        visible: this.$t('全部直接启用'),
+        conditional: this.$t('设条件自动启用'),
       };
       return map[this.strategyMode] || map.review;
     },
@@ -1001,8 +1008,20 @@ export default {
       ];
     },
     tableColumns() {
-      const typeCol = { id: 'type', label: this.$t('类型'), width: 200, filters: this.typeFilters, filterMethod: this.filterMethod };
-      const sourceCol = { id: 'source', label: this.$t('来源'), width: 200, filters: this.sourceFilters, filterMethod: this.filterMethod };
+      const typeCol = {
+        id: 'type',
+        label: this.$t('类型'),
+        width: 200,
+        filters: this.typeFilters,
+        filterMethod: this.noopFilterMethod,
+      };
+      const sourceCol = {
+        id: 'source',
+        label: this.$t('来源'),
+        width: 200,
+        filters: this.sourceFilters,
+        filterMethod: this.noopFilterMethod,
+      };
       const statusCol = { id: 'status', label: this.$t('状态'), width: 150, filters: this.statusFilters, filterMethod: this.filterMethod };
       const incomeCol = { id: 'update_at', label: this.$t('来源入库时间'), width: 200, sortable: true };
       if (this.isRecommend) {
@@ -1012,7 +1031,7 @@ export default {
           sourceCol,
           { id: 'category', label: this.$t('目录'), width: 250 },
           { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
-          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.filterMethod },
+          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.noopFilterMethod },
           { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
           statusCol,
         ];
@@ -1034,7 +1053,7 @@ export default {
           sourceCol,
           { id: 'category', label: this.$t('原目录'), width: 250 },
           { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
-          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.filterMethod },
+          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.noopFilterMethod },
           { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
           // incomeCol,
           statusCol,
@@ -1046,7 +1065,7 @@ export default {
         sourceCol,
         { id: 'category', label: this.$t('目录'), width: 250 },
         { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
-        { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.filterMethod },
+        { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.noopFilterMethod },
         { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
         statusCol,
       ];
@@ -1054,16 +1073,16 @@ export default {
     tableMaxHeight() {
       return this.isRecommend ? window.innerHeight - 200 : Math.max(window.innerHeight - 460, 300);
     },
-    // 列筛选选项
+    // 列筛选选项：类型 / 来源 / 最近修改人由后端在分页前聚合返回
     typeFilters() {
-      return this.typeOptions
-        .filter(item => item.value !== 'all')
-        .map(item => ({ text: item.label, value: item.value }));
+      return (this.filterOptions.plugin_type || [])
+        .filter(Boolean)
+        .map(value => ({ text: getTypeText(value, key => this.$t(key)), value }));
     },
     sourceFilters() {
-      return this.sourceOptions
-        .filter(item => item.value !== 'all')
-        .map(item => ({ text: item.label, value: item.value }));
+      return (this.filterOptions.source_key || [])
+        .filter(Boolean)
+        .map(value => ({ text: getSourceText(value, key => this.$t(key)), value }));
     },
     // 状态列筛选选项
     statusFilters() {
@@ -1072,7 +1091,8 @@ export default {
     },
     // 最近修改人筛选选项
     updatedByFilters() {
-      return [...new Set(this.pluginList.map(row => row.updated_by).filter(Boolean))]
+      return (this.filterOptions.updated_by || [])
+        .filter(Boolean)
         .map(name => ({ text: name, value: name }));
     },
     // 启用至目录：当前选中分类的显示名（空串回落「未分类」占位）
@@ -1244,6 +1264,37 @@ export default {
       this.searchValues = values || [];
       this.pendingLocateTab = true;
     },
+    handleTableFilterChange(filters) {
+      const columnFilterIds = ['type', 'source', 'updated_by'];
+      const kept = (this.searchValues || []).filter(chip => !columnFilterIds.includes(chip && chip.id));
+      const chips = [];
+
+      const type = (filters.type || [])[0];
+      if (type) {
+        chips.push({
+          id: 'type',
+          name: this.$t('类型'),
+          values: [{ id: type, name: getTypeText(type, key => this.$t(key)) }],
+        });
+      }
+
+      const source = (filters.source || [])[0];
+      if (source) {
+        chips.push({
+          id: 'source',
+          name: this.$t('来源'),
+          values: [{ id: source, name: getSourceText(source, key => this.$t(key)) }],
+        });
+      }
+
+      const updatedBy = (filters.updated_by || [])[0];
+      if (updatedBy) {
+        chips.push({ id: 'updated_by', name: updatedBy, values: updatedBy });
+      }
+
+      this.searchValues = [...kept, ...chips];
+      this.pendingLocateTab = true;
+    },
     async fetchList() {
       if (this.isRecommend) {
         this.pendingLocateTab = false;
@@ -1254,10 +1305,12 @@ export default {
       this.pendingLocateTab = false;
       this.loading = true;
       try {
-        const { count, results, status_counts: statusCounts } = await this.getPluginList(this.queryParams);
+        const { count, results, status_counts: statusCounts, filter_options: filterOptions } =
+          await this.getPluginList(this.queryParams);
         this.pluginList = results;
         this.total = count;
         this.statusCounts = statusCounts || {};
+        this.filterOptions = filterOptions || { plugin_type: [], source_key: [], updated_by: [] };
         if (shouldLocateTab) {
           this.locateFirstAvailableTab();
         }
@@ -1272,6 +1325,7 @@ export default {
         this.pluginList = results;
         this.total = 0;
         this.statusCounts = {};
+        this.filterOptions = { plugin_type: [], source_key: [], updated_by: [] };
       } finally {
         this.loading = false;
       }
@@ -1294,6 +1348,10 @@ export default {
     },
     handlePageLimitChange(limit) {
       this.pagination.limit = limit;
+    },
+    noopFilterMethod() {
+      // 类型 / 来源 / 最近修改人由后端筛选，这里只保留筛选 UI，不做本地过滤
+      return true;
     },
     filterMethod(value, row, column) {
       const { property } = column;

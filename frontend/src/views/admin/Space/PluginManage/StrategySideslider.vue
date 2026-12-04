@@ -50,11 +50,11 @@
             </div>
           </div>
         </div>
-        <!-- 全部直接通过 -->
+        <!-- 全部直接启用 -->
         <template v-if="draft.mode === 'visible'">
           <div class="form-block all-visible-block">
             <div class="form-label is-required">
-              {{ $t('通过后的插件') }}
+              {{ $t('启用后的插件') }}
             </div>
             <bk-radio-group
               v-model="draft.visible_after_pass"
@@ -85,7 +85,7 @@
             </bk-radio-group>
           </div>
         </template>
-        <!-- 设条件自动通过 -->
+        <!-- 设条件自动启用 -->
         <template v-else-if="draft.mode === 'conditional'">
           <div class="condition-group">
             <div
@@ -131,10 +131,10 @@
                   </bk-option-group>
                 </bk-select>
               </bk-form-item>
-              <!-- 通过后的插件 -->
+              <!-- 启用后的插件 -->
               <div class="form-item">
                 <div class="form-label is-required">
-                  {{ $t('通过后的插件') }}
+                  {{ $t('启用后的插件') }}
                 </div>
                 <bk-radio-group
                   v-model="cond.after_pass"
@@ -268,14 +268,14 @@ export default {
         },
         {
           value: 'visible',
-          title: this.$t('全部直接通过'),
-          desc: this.$t('直接变成“可用”状态'),
+          title: this.$t('全部直接启用'),
+          desc: this.$t('直接变成“启用”状态'),
           iconClass: 'commonicon-icon common-icon-yuan-dui',
         },
         {
           value: 'conditional',
-          title: this.$t('设条件自动通过'),
-          desc: this.$t('满足条件直接“可用”，其他需审核'),
+          title: this.$t('设条件自动启用'),
+          desc: this.$t('满足条件直接“启用”，其他需审核'),
           iconClass: 'bk-icon icon-funnel',
         },
       ];
