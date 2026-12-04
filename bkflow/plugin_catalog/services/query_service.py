@@ -337,6 +337,57 @@ class PluginCatalogQueryService:
         return counts
 
     @classmethod
+    def get_filter_options(
+        cls,
+        space_id,
+        directory_id=None,
+        status=None,
+        plugin_type=None,
+        source_key=None,
+        keyword=None,
+    ):
+        """列表页列筛选项：在分页前从当前过滤结果中聚合可选值。
+
+        每个字段计算选项时排除自身条件，避免选中某个值后其他候选值消失；
+        `updated_by` 的候选项不受 keyword 影响，便于切换维护人。
+        """
+        def build_queryset(skip=()):
+            queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
+            queryset = cls._apply_directory_filter(queryset, space_id, directory_id)
+
+            status_list = list(status or [])
+            if status_list and "all" not in status_list:
+                queryset = queryset.filter(status__in=status_list)
+
+            if "plugin_type" not in skip and plugin_type:
+                queryset = queryset.filter(plugin_type__in=plugin_type)
+            if "source_key" not in skip:
+                queryset = cls._apply_source_filter(queryset, source_key)
+            if "keyword" not in skip:
+                queryset = cls._apply_keyword_filter(queryset, keyword)
+            return queryset
+
+        type_values = sorted(
+            build_queryset(skip={"plugin_type"}).values_list("plugin_type", flat=True).distinct()
+        )
+        source_pairs = build_queryset(skip={"source_key"}).values_list("plugin_type", "source_key").distinct()
+        source_values = sorted(
+            {SourceGroupService.display_source_id(entry_type, key) for entry_type, key in source_pairs}
+        )
+        updated_by_values = sorted(
+            build_queryset(skip={"keyword"})
+            .exclude(updated_by__isnull=True)
+            .exclude(updated_by="")
+            .values_list("updated_by", flat=True)
+            .distinct()
+        )
+        return {
+            "plugin_type": type_values,
+            "source_key": source_values,
+            "updated_by": updated_by_values,
+        }
+
+    @classmethod
     def get_summary(cls, space_id):
         """
         插件目录侧边栏汇总：目录树（每个节点带插件数量）+ 三个虚拟节点的计数。

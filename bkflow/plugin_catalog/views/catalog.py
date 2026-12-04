@@ -82,6 +82,14 @@ class PluginCatalogAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, Simpl
             status=data["status"], ordering=data["ordering"], page=data["page"], page_size=data["page_size"], **common_filters
         )
         result["status_counts"] = PluginCatalogQueryService.get_status_counts(**common_filters)
+        result["filter_options"] = PluginCatalogQueryService.get_filter_options(
+            space_id=data["space_id"],
+            directory_id=data["directory_id"],
+            status=data["status"],
+            plugin_type=data["plugin_type"],
+            source_key=data["source_key"],
+            keyword=data["keyword"],
+        )
         return Response(result)
 
     def summary(self, request, *args, **kwargs):
