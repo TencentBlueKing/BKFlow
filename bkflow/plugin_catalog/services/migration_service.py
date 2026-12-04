@@ -24,6 +24,7 @@ from django.utils import timezone
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.plugin.models import OpenPluginCatalogIndex, SpaceOpenPluginAvailability
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
+from bkflow.plugin_catalog.constants import SNAPSHOT_NOTE, SYSTEM_OPERATOR
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
@@ -72,9 +73,6 @@ class PluginCatalogMigrationService:
         "deny_list": "仅显示名单外的插件",
         "allow_all": "显示所有插件",
     }
-
-    # 快照行的固定说明（前半段「名称 + 时间」由后端拼好，见 build_legacy_snapshot_view）
-    SNAPSHOT_NOTE = "初始化插件目录时保存；如有改动，再次初始化插件分类目录时可以恢复此配置"
 
     @classmethod
     def get_status_view(cls, space_id):
@@ -150,7 +148,7 @@ class PluginCatalogMigrationService:
             "filter_mode_text": cls.FILTER_MODE_TEXTS.get(mode, ""),
             "plugins": plugins,
             "scope_overrides": scope_overrides,
-            "snapshot_note":f"{migrated_by} 于 {migrated_at} {cls.SNAPSHOT_NOTE}" ,
+            "snapshot_note": f"{migrated_by} 于 {migrated_at} {SNAPSHOT_NOTE}",
             "open_plugin_enabled_count": legacy_snapshot.get("open_plugin_enabled_count", 0),
         }
 
@@ -346,7 +344,7 @@ class PluginCatalogMigrationService:
                 directory=None,
                 ever_enabled=item["status"] == PluginCatalogStatus.ENABLE,
                 last_synced_at=timezone.now(),
-                updated_by="system",
+                updated_by=SYSTEM_OPERATOR,
             )
             for item in seeds
             if (item["plugin_type"], item["source_key"], item["plugin_code"]) not in existing_keys

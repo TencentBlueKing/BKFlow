@@ -22,14 +22,12 @@ import logging
 from rest_framework import serializers
 
 from bkflow.plugin.constants import WRAPPER_CODES
+from bkflow.plugin_catalog.constants import EXPIRED_REASON
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType, SpacePluginCatalogEntry
 from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 
 logger = logging.getLogger(__name__)
-
-# 失效是来源事实（源头里已找不到该插件），原因固定，不占用人工填写的原因字段
-EXPIRED_REASON = "来源中已不存在该插件"
 
 
 class PluginCatalogGuardService:

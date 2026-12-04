@@ -22,6 +22,7 @@ import logging
 from celery import shared_task
 from django.db import transaction
 
+from bkflow.plugin_catalog.constants import AI_CLASSIFY_REASON_TEMPLATE, SYSTEM_OPERATOR
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
@@ -205,7 +206,7 @@ def apply_automatic_classification_task(space_id, plugin_keys, request_id, ai_sc
             entry.status = PluginCatalogStatus.ENABLE
             entry.directory_id = directory_id
             entry.ever_enabled = True
-            entry.updated_by = "system"
+            entry.updated_by = SYSTEM_OPERATOR
             entry.save(
                 update_fields=[
                     "status",
@@ -221,9 +222,9 @@ def apply_automatic_classification_task(space_id, plugin_keys, request_id, ai_sc
                 entry=entry,
                 before_value=before_value,
                 operate_type=CatalogChangeType.AI_CLASSIFY,
-                operator="system",
+                operator=SYSTEM_OPERATOR,
                 method="apply_automatic_classification_task",
-                reason=f"AI 自动分类（{ai_scope}）",
+                reason=AI_CLASSIFY_REASON_TEMPLATE.format(ai_scope),
                 request_id=request_id,
                 operate_source=CatalogChangeSource.AI,
             )

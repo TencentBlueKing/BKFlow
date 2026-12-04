@@ -25,6 +25,11 @@ from django.utils import timezone
 
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.plugin.services.open_plugin_catalog import OpenPluginCatalogService
+from bkflow.plugin_catalog.constants import (
+    SYNC_METADATA_FIELD_LABELS,
+    SYSTEM_OPERATOR,
+    SyncReason,
+)
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
@@ -86,9 +91,6 @@ class PluginCatalogSyncService:
             ai_collector=ai_collector,
         )
 
-    # 蓝鲸插件取消授权（来源侧下架）时变更记录的固定原因文案
-    BK_PLUGIN_REVOKED_REASON = "蓝鲸插件开发人员下架"
-
     @classmethod
     def sync_bk_plugin(cls, space_id, ai_collector=None):
         """同步蓝鲸插件（授权状态为准）。
@@ -137,24 +139,23 @@ class PluginCatalogSyncService:
                 )
                 created += 1
             elif entry.status == PluginCatalogStatus.EXPIRED:
-                cls._revive_entry(entry, now)
+                cls._revive_entry(
+                    entry,
+                    now,
+                    method="sync_bk_plugin",
+                    reason=SyncReason.BK_PLUGIN_REVIVED,
+                )
 
         # 2. 取消授权（空间可见但不在授权集合）：按来源失效处理（同 API 来源下架）
         for code in revoked_codes:
             entry = existing.get(code)
             if entry is None or entry.status == PluginCatalogStatus.EXPIRED:
                 continue
-            before_value = CatalogChangeRecordService.entry_snapshot(entry)
-            cls._mark_invalid(entry, now)
-            CatalogChangeRecordService.record_entry_change(
-                space_id=space_id,
-                entry=entry,
-                before_value=before_value,
-                operate_type=CatalogChangeType.TRANSITION_STATUS,
-                operator="system",
+            cls._mark_invalid(
+                entry,
+                now,
                 method="sync_bk_plugin",
-                reason=cls.BK_PLUGIN_REVOKED_REASON,
-                operate_source=CatalogChangeSource.COMMAND,
+                reason=SyncReason.BK_PLUGIN_REVOKED,
             )
             invalidated += 1
 
@@ -167,7 +168,7 @@ class PluginCatalogSyncService:
             SpacePluginCatalogEntry.objects.filter(id__in=[e.id for e in still_present]).update(
                 last_synced_at=now
             )
-            cls._refresh_metadata(still_present, plugins)
+            cls._refresh_metadata(still_present, plugins, method="sync_bk_plugin")
 
         return {"created": created, "invalidated": invalidated}
 
@@ -295,7 +296,12 @@ class PluginCatalogSyncService:
         for entry in entries:
             if entry.status == PluginCatalogStatus.EXPIRED:
                 continue
-            cls._mark_invalid(entry, now)
+            cls._mark_invalid(
+                entry,
+                now,
+                method="sync_api",
+                reason=SyncReason.SOURCE_RETRY_EXHAUSTED,
+            )
             invalidated += 1
         return invalidated
 
@@ -318,6 +324,7 @@ class PluginCatalogSyncService:
         }
         now = timezone.now()
         current_codes = set(plugins.keys())
+        sync_method = f"sync_{plugin_type}"
 
         # 来源元信息（插件名 + 描述）：创建时写入，已存在的条目每次同步都刷新，
         # 这样插件在来源侧改名/改描述后，下一次同步就能带过来。
@@ -340,7 +347,12 @@ class PluginCatalogSyncService:
         for code in current_codes & set(existing.keys()):
             entry = existing[code]
             if entry.status == PluginCatalogStatus.EXPIRED:
-                cls._revive_entry(entry, now)
+                cls._revive_entry(
+                    entry,
+                    now,
+                    method=sync_method,
+                    reason=SyncReason.PLUGIN_REAPPEARED,
+                )
 
         # 之前存在、这一轮不存在、且当前不是失效态的插件，标记失效
         invalidated = 0
@@ -348,7 +360,12 @@ class PluginCatalogSyncService:
             entry = existing[code]
             if entry.status == PluginCatalogStatus.EXPIRED:
                 continue
-            cls._mark_invalid(entry, now)
+            cls._mark_invalid(
+                entry,
+                now,
+                method=sync_method,
+                reason=SyncReason.PLUGIN_DISAPPEARED,
+            )
             invalidated += 1
 
         # 仍然存在、本来就不是失效态的条目，刷新同步水位 + 刷新来源元信息
@@ -360,15 +377,16 @@ class PluginCatalogSyncService:
             SpacePluginCatalogEntry.objects.filter(id__in=[entry.id for entry in still_present]).update(
                 last_synced_at=now
             )
-            cls._refresh_metadata(still_present, metadata)
+            cls._refresh_metadata(still_present, metadata, method=sync_method)
 
         return {"created": created, "invalidated": invalidated}
 
     @classmethod
-    def _refresh_metadata(cls, entries, metadata):
+    def _refresh_metadata(cls, entries, metadata, method=""):
         """刷新已存在条目的来源元信息（插件名 + 描述）。
 
         只更新变化的行，避免每次同步都把所有条目重写一遍。
+        实际发生字段变化且传入 `method` 时，写一条插件同步变更记录。
         """
         to_update = []
         for entry in entries:
@@ -377,15 +395,27 @@ class PluginCatalogSyncService:
                 continue
             changed = []
             if name is not None and entry.plugin_name != name:
-                entry.plugin_name = name
                 changed.append("plugin_name")
             if desc is not None and entry.plugin_desc != desc:
-                entry.plugin_desc = desc
                 changed.append("plugin_desc")
-            if changed:
-                to_update.append(entry)
+            if not changed:
+                continue
+            before_value = CatalogChangeRecordService.entry_snapshot(entry) if method else None
+            if "plugin_name" in changed:
+                entry.plugin_name = name
+            if "plugin_desc" in changed:
+                entry.plugin_desc = desc
+            to_update.append((entry, before_value, changed))
         if to_update:
-            SpacePluginCatalogEntry.objects.bulk_update(to_update, ["plugin_name", "plugin_desc"])
+            SpacePluginCatalogEntry.objects.bulk_update(
+                [item[0] for item in to_update], ["plugin_name", "plugin_desc"]
+            )
+            if method:
+                for entry, before_value, changed in to_update:
+                    labels = "、".join(SYNC_METADATA_FIELD_LABELS.get(field, field) for field in changed)
+                    cls._record_sync_change(
+                        entry, before_value, method, SyncReason.METADATA_CHANGED_TEMPLATE.format(labels)
+                    )
 
     @classmethod
     def _create_entry(cls, space_id, plugin_type, source_key, plugin_code, now, metadata=("", ""), ai_collector=None):
@@ -410,7 +440,7 @@ class PluginCatalogSyncService:
             directory_id=decision.directory_id,
             ever_enabled=decision.status == PluginCatalogStatus.ENABLE,
             last_synced_at=now,
-            updated_by="system",
+            updated_by=SYSTEM_OPERATOR,
         )
         if decision.need_ai and ai_collector is not None:
             plugin_key = f"{entry.plugin_type}:{entry.source_key}:{entry.plugin_code}"
@@ -474,20 +504,38 @@ class PluginCatalogSyncService:
         return f"auto-sync-{space_id}-{scope}-{token}"
 
     @classmethod
-    def _mark_invalid(cls, entry, now):
+    def _record_sync_change(cls, entry, before_value, method, reason):
+        """记录一次来源同步导致的插件条目变更。"""
+        CatalogChangeRecordService.record_entry_change(
+            space_id=entry.space_id,
+            entry=entry,
+            before_value=before_value,
+            operate_type=CatalogChangeType.PLUGIN_SYNC,
+            operator=SYSTEM_OPERATOR,
+            method=method,
+            reason=reason,
+            operate_source=CatalogChangeSource.SYNC,
+        )
+
+    @classmethod
+    def _mark_invalid(cls, entry, now, method="", reason=""):
         """标记失效：记下失效前的状态，供来源重新出现后唤醒回原状态。
 
         失效只改「来源事实」（状态置已失效 + 发现时间），
         **不动管理员的管理决定**（目录、推荐、未启用原因）——设计文档要求
         「失效不改管理决定」「来源同步不能覆盖人工决定」，所以失效原因不写入
         `disable_reason`，人工填写的停用原因必须原样保留。
+
+        :param method: 触发同步的方法名，传入时写一条插件同步变更记录
+        :param reason: 变更记录原因文案
         """
+        before_value = CatalogChangeRecordService.entry_snapshot(entry) if method else None
         entry.pre_invalid_status = entry.status
         entry.status = PluginCatalogStatus.EXPIRED
         entry.found_time = now
         entry.last_synced_at = now
         entry.recommended = False
-        entry.updated_by = "system"
+        entry.updated_by = SYSTEM_OPERATOR
         entry.save(
             update_fields=[
                 "status",
@@ -499,21 +547,27 @@ class PluginCatalogSyncService:
                 "update_at",
             ]
         )
+        if method:
+            cls._record_sync_change(entry, before_value, method, reason)
 
     @classmethod
-    def _revive_entry(cls, entry, now):
+    def _revive_entry(cls, entry, now, method="", reason=""):
         """唤醒回失效前的状态。
 
         `pre_invalid_status` 是**一次性**记忆：用完即清空，避免下一轮失效时读到上一次的旧值。
         没有记忆（空串）时保守回落到待审核，交给管理员处理。
         `disable_reason` 不动：人工填的停用原因在失效期间保留，唤醒后仍有效。
+
+        :param method: 触发同步的方法名，传入时写一条插件同步变更记录
+        :param reason: 变更记录原因文案
         """
+        before_value = CatalogChangeRecordService.entry_snapshot(entry) if method else None
         pre_status = entry.pre_invalid_status or PluginCatalogStatus.PENDING_REVIEW
         entry.pre_invalid_status = ""
         entry.status = pre_status
         entry.found_time = None
         entry.last_synced_at = now
-        entry.updated_by = "system"
+        entry.updated_by = SYSTEM_OPERATOR
         entry.save(
             update_fields=[
                 "status",
@@ -524,6 +578,8 @@ class PluginCatalogSyncService:
                 "update_at",
             ]
         )
+        if method:
+            cls._record_sync_change(entry, before_value, method, reason)
 
     @classmethod
     def iter_ready_spaces(cls):

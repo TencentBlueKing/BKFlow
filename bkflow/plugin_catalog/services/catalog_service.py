@@ -23,6 +23,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from bkflow.exceptions import NotFoundError, ValidationError
+from bkflow.plugin_catalog.constants import REJECTED_REASON
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
@@ -49,9 +50,6 @@ ALLOWED_TRANSITIONS = {
     PluginCatalogStatus.DISABLED: {PluginCatalogStatus.ENABLE},
     PluginCatalogStatus.EXPIRED: set(),
 }
-
-# 审核不通过时写入「未启用原因」的固定文案（人工决定，与来源无关）
-REJECTED_REASON = "审核不通过"
 
 
 class PluginCatalogService:
@@ -361,10 +359,14 @@ class PluginCatalogService:
         operate_source=CatalogChangeSource.WEB,
         request_id="",
     ):
+        """设置/取消空间推荐；状态未发生实际变化时不更新字段、不写变更记录。"""
         with transaction.atomic():
             entry = cls._get_entry_or_404(space_id, entry_id, for_update=True)
+            if recommended == entry.recommended:
+                return entry
+
             before_value = CatalogChangeRecordService.entry_snapshot(entry)
-            if recommended and not entry.recommended:
+            if recommended:
                 current_count = (
                     SpacePluginCatalogEntry.objects.select_for_update()
                     .filter(space_id=space_id, recommended=True, is_deleted=False)
@@ -373,7 +375,7 @@ class PluginCatalogService:
                 if current_count >= MAX_RECOMMEND:
                     raise ValidationError(f"空间推荐已达上限 {MAX_RECOMMEND}，请先移除不需要的推荐")
                 entry.recommended = True
-            elif not recommended and entry.recommended:
+            else:
                 entry.recommended = False
             entry.updated_by = operator
             entry.save(update_fields=["recommended", "updated_by", "update_at"])
