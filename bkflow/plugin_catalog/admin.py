@@ -28,7 +28,7 @@ from bkflow.plugin_catalog.models import (
 
 
 class PluginDirectoryAdmin(admin.ModelAdmin):
-    list_display = ("space_id", "name", "parent", "order", "update_time")
+    list_display = ("id", "space_id", "name", "parent", "order", "update_time")
     list_filter = ("space_id",)
     search_fields = ("space_id", "name")
     ordering = ("-update_time",)
@@ -36,6 +36,7 @@ class PluginDirectoryAdmin(admin.ModelAdmin):
 
 class SpacePluginCatalogEntryAdmin(admin.ModelAdmin):
     list_display = (
+        "id",
         "space_id",
         "plugin_type",
         "source_key",
@@ -53,6 +54,7 @@ class SpacePluginCatalogEntryAdmin(admin.ModelAdmin):
 
 class TemplatePluginReferenceAdmin(admin.ModelAdmin):
     list_display = (
+        "id",
         "space_id",
         "template_id",
         "role",
@@ -73,6 +75,7 @@ class PluginChangeRecordAdmin(admin.ModelAdmin):
     "这个插件为什么用不了了、是谁改的"。"""
 
     list_display = (
+        "id",
         "space_id",
         "plugin_type",
         "source_key",
@@ -105,6 +108,7 @@ class SourceSyncStateAdmin(admin.ModelAdmin):
     """
 
     list_display = (
+        "id",
         "space_id",
         "source_key",
         "last_synced_at",

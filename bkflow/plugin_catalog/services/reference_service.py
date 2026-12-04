@@ -24,6 +24,7 @@ from django.db.models import Count
 from django.utils import timezone
 
 from bkflow.exceptions import NotFoundError
+from bkflow.plugin_catalog.constants import UNRESOLVED_API_PLUGIN_REASON
 from bkflow.plugin_catalog.models import (
     SpacePluginCatalogEntry,
     TemplatePluginReference,
@@ -87,7 +88,7 @@ class PluginReferenceService:
                     node_id=node_id,
                     node_name=identity["node_name"],
                     resolved=resolved,
-                    unresolved_reason="" if resolved else "无法解析 API 插件身份",
+                    unresolved_reason="" if resolved else UNRESOLVED_API_PLUGIN_REASON,
                 )
             )
 

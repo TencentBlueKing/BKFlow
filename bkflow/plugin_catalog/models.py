@@ -301,6 +301,7 @@ class CatalogChangeType:
     RECOMMEND = "recommend"
     CANCEL_RECOMMEND = "cancel_recommend"
     AI_CLASSIFY = "ai_classify"
+    PLUGIN_SYNC = "plugin_sync"
 
     CHOICES = (
         (INITIALIZE, _("初始化插件条目")),
@@ -310,6 +311,7 @@ class CatalogChangeType:
         (RECOMMEND, _("设为空间推荐")),
         (CANCEL_RECOMMEND, _("取消空间推荐")),
         (AI_CLASSIFY, _("AI 自动分类")),
+        (PLUGIN_SYNC, _("插件同步")),
     )
 
 
@@ -320,12 +322,14 @@ class CatalogChangeSource:
     APIGW = "apigw"
     COMMAND = "command"
     AI = "ai"
+    SYNC = "sync"
 
     CHOICES = (
         (WEB, _("管理前端")),
         (APIGW, _("对外网关")),
         (COMMAND, _("初始化命令")),
         (AI, _("AI 自动分类")),
+        (SYNC, _("系统同步")),
     )
 
 

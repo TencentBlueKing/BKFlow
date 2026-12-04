@@ -116,6 +116,8 @@ class CatalogChangeRecordService:
             "plugin_type": entry.plugin_type,
             "source_key": entry.source_key,
             "plugin_code": entry.plugin_code,
+            "plugin_name": entry.plugin_name,
+            "plugin_desc": entry.plugin_desc,
             "status": entry.status,
             "directory_id": entry.directory_id,
             "recommended": entry.recommended,
