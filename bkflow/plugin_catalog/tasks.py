@@ -30,6 +30,7 @@ from bkflow.plugin_catalog.models import (
 )
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
 from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
+from bkflow.plugin_catalog.services.source_sync_state_service import SourceSyncStateService
 from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
 
 logger = logging.getLogger("celery")
@@ -67,11 +68,18 @@ def sync_space_plugin_catalog_task(space_id, trigger="schedule", source_keys=Non
     - `schedule`：周期调度（Beat 30 分钟一轮）
     - `config_change`：界面保存 API 插件配置后由 space view 触发，不等周期调度
     - `retry`：失败后的快速重试（按 `SourceSyncState` 里的 `next_retry_at` 决定间隔，
-      10/20/40 秒退避、最多 3 次、抖动不超过 20%）
+      1/2/4 分钟退避、最多 3 次、抖动不超过 20%）
 
     快速重试的判定状态**持久化在 `SourceSyncState` 表里**（不是队列消息），
     进程重启不丢；耗尽后同一故障不重新开启快速重试，等下一轮周期调度自然重试。
+
+    `schedule` / `config_change` 是**新一轮同步**，先把本空间的重试状态重置成干净态
+    （retry_count=0、last_error 清空等），上一轮的失败不再累计；只有 `retry` 沿用
+    同一轮的计数继续累加。
     """
+    if trigger != "retry":
+        SourceSyncStateService.reset_for_new_round(space_id, source_keys=source_keys)
+
     try:
         result = PluginCatalogSyncService.sync_space_catalog(
             space_id=space_id, source_keys=source_keys

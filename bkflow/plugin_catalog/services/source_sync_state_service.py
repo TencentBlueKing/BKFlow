@@ -139,6 +139,28 @@ class SourceSyncStateService:
         )
 
     @classmethod
+    def reset_for_new_round(cls, space_id, source_keys=None):
+        """新一轮同步开始：把故障状态重置成"成功后的干净状态"，计数从 0 开始。
+
+        周期调度（schedule）/ 配置变更（config_change）触发时调用，表示这是一次全新
+        的同步，上一轮的重试/失败不再累计。只重置故障字段，与 `mark_success` 的清理
+        范围一致（但**不写 last_synced_at** —— 本轮还没成功，不能记成功水位）；
+        `last_error` / `last_error_type` 一并清空，当作从未失败过开始这一轮。
+
+        代次字段（config_generation/collect_generation）**不动**，留给 is_stale 判定。
+        """
+        queryset = SourceSyncState.objects.filter(space_id=space_id)
+        if source_keys is not None:
+            queryset = queryset.filter(source_key__in=source_keys)
+        queryset.update(
+            retry_count=0,
+            next_retry_at=None,
+            exhausted=False,
+            last_error="",
+            last_error_type="",
+        )
+
+    @classmethod
     def mark_failure(cls, space_id, source_key, error_message, error_type=ERROR_TYPE_OTHER):
         """采集失败：记录重试次数与下次快速重试时间；耗尽后不再重开快速重试。"""
         with transaction.atomic():

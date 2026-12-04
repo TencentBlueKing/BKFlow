@@ -184,6 +184,12 @@ class PluginCatalogService:
                     entry.disable_reason = disable_reason or ""
                 update_fields.append("disable_reason")
 
+                # 未启用插件不占用空间推荐名额；重新启用后如需推荐，由管理员再次设置。
+                # 单条与批量状态流转都复用本方法，在这里统一清理即可覆盖两种入口。
+                if entry.recommended:
+                    entry.recommended = False
+                    update_fields.append("recommended")
+
             # 建议替换插件在「未启用」场景可填（设计稿的停用配置弹窗有该下拉）
             if replace_plugin_id:
                 entry.replace_plugin = cls._resolve_replace_plugin(space_id, entry.id, replace_plugin_id)
