@@ -382,7 +382,7 @@ class AiClassifyService:
         - 新插件策略的批量场景：传多个条目 id，一次性拿一批建议
 
         返回的 `patch` key 是**条目 id 字符串**（与 08 目录批量管理的 AI 建议口径一致），
-        前端拿到建议后自行应用（单个走 `update_entry` 落库；批量保存后续再做）。
+        前端拿到建议后自行应用（单个走 `update_plugin` 落库；批量保存后续再做）。
 
         :return: {"result": "patch"|"empty"|"error", "patch": {str(entry_id): directory_id}, "message": str}
         """

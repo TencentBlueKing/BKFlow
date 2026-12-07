@@ -51,11 +51,10 @@ class PluginStatusesSerializer(serializers.Serializer):
 
 
 class PluginVersionsQuerySerializer(serializers.Serializer):
-    """13 · 插件可选版本列表。
+    """插件可选版本列表。
 
-    文档里的路径形式是 `plugins/<plugin_type>/<source_key>/<plugin_code>/versions/`，
-    但 builtin/bk_plugin 的 source_key 恒为空串，无法放进 URL 路径段，
-    因此改为 query 参数形式（与其余接口的 space_id 口径一致）。
+    builtin/bk_plugin 的 source_key 恒为空串，无法放进 URL 路径段，
+    因此用 query 参数形式传插件身份。
     """
 
     space_id = serializers.IntegerField(help_text=_("空间ID"))
@@ -72,7 +71,7 @@ class PluginVersionsQuerySerializer(serializers.Serializer):
 
 
 class VersionDiffSerializer(serializers.Serializer):
-    """13 · 版本切换/换插件的参数差异计算，也供 12 场景③（换插件时入参重新映射）复用。"""
+    """版本切换/换插件的参数差异计算。"""
 
     space_id = serializers.IntegerField(help_text=_("空间ID"))
     from_plugin = PluginIdentitySerializer()

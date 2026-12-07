@@ -1,4 +1,4 @@
-"""
+﻿"""
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
 Copyright (C) 2024 THL A29 Limited,
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 MAX_RECOMMEND = 10
 
 
-class PluginCatalogQueryService:
+class PluginQueryService:
     """
     插件列表页的公共查询/聚合逻辑：筛选、排序、分页、状态计数与引用统计。
 
@@ -61,8 +61,8 @@ class PluginCatalogQueryService:
         避免两处各算一套。
 
         放在本类而不是 reference_service，是为了避免
-        reference_service -> query_service（复用 serialize_entries）与
-        query_service -> reference_service（复用本方法）的模块级循环依赖。
+        reference_service -> plugin_query_service（复用 serialize_entries）与
+        plugin_query_service -> reference_service（复用本方法）的模块级循环依赖。
 
         :param identities: 可选，指定要统计的 {(plugin_type, source_key, plugin_code)} 集合；
                            为 None 时统计该空间下全部插件身份。
@@ -104,7 +104,7 @@ class PluginCatalogQueryService:
     @classmethod
     def serialize_entries(cls, space_id, entries):
         ref_stats = cls._reference_stats(space_id)
-        # 设计稿列表页的「类型 / 来源 / 目录」三列直接展示名称，这里一并下发，
+        # 列表页的「类型 / 来源 / 目录」三列直接展示名称，这里一并下发，
         # 免得前端再拿 id 反查一遍（反查同样要查库，且各页面口径容易不一致）
         type_names = dict(PluginType.CHOICES)
         source_names = SourceGroupService.source_display_names(space_id)
@@ -146,7 +146,7 @@ class PluginCatalogQueryService:
     def directory_paths(space_id):
         """目录 id -> 目录路径数组（最多两级，如 `["主机与作业", "作业执行"]`）。
 
-        放在本类而不是 picker_service，是为了让画布选择器（接口 A5）复用同一份实现，
+        放在本类而不是 canvas_picker_service，是为了让画布选择器（接口 A5）复用同一份实现，
         避免两个接口对「目录路径」的口径不一致。
         """
         directories = list(PluginDirectory.objects.filter(space_id=space_id).only("id", "parent_id", "name"))
@@ -293,7 +293,7 @@ class PluginCatalogQueryService:
         reverse = ordering.startswith("-") if ordering else False
         order_field = (ordering or "-update_at").lstrip("-")
         if order_field == "name":
-            # 中文按拼音排（设计稿「中文名称 A-Z」），不是 Unicode 码位序
+            # 中文按拼音排，不是 Unicode 码位序
             serialized.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
         elif order_field == "ref_count":
             serialized.sort(key=lambda item: item["ref_count"], reverse=reverse)

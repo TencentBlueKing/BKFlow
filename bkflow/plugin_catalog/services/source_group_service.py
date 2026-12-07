@@ -127,7 +127,7 @@ class SourceGroupService:
         """对外的「来源」标识：与本服务返回的来源分组 id 同口径。
 
         库里 `builtin` / `bk_plugin` 的 `source_key` 恒为空串（这两类本身没有来源细分），
-        直接对外给空串，前端无法渲染设计稿里的「来源」列、也无法做来源筛选。这里统一成
+        直接对外给空串，前端无法渲染「来源」列、也无法做来源筛选。这里统一成
         「来源匹配键」口径：
 
         - `builtin`   -> `"builtin"`
@@ -216,7 +216,7 @@ class SourceGroupService:
 
     @classmethod
     def source_display_names(cls, space_id):
-        """对外「来源 id」-> 来源展示名，供列表页渲染设计稿的「来源」列。
+        """对外「来源 id」-> 来源展示名，供列表页渲染「来源」列。
 
         - builtin   → `builtin`   -> "BKFlow"
         - bk_plugin → `bk_plugin` -> "PaaS"

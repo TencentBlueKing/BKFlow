@@ -24,12 +24,7 @@ from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType
 
 
 class _CommaSeparatedListMixin:
-    """多值参数：**只支持逗号分隔**，如 `?status=enable,disabled`。
-
-    不兼容旧的「重复传参」写法（`?status=enable&status=disabled`）：DRF 取参数用
-    `QueryDict.get()`，同名参数只取最后一个，重复传参时前一个值会静默丢失，
-    与其让人踩坑，不如只支持一种明确的写法。
-    """
+    """多值参数：只支持逗号分隔，如 `?status=enable,disabled`。"""
 
     def to_internal_value(self, data):
         if isinstance(data, str):
@@ -46,12 +41,7 @@ class _CommaSeparatedListMixin:
 
 
 class _MultiChoiceField(_CommaSeparatedListMixin, serializers.ListField):
-    """多选枚举：逐项校验取值合法性，并保持前端传参顺序。
-
-    DRF 的 `MultipleChoiceField` 内部用 `set` 去重、返回顺序不保证（同样的
-    `builtin,api` 两次解析可能得到不同顺序）。这里改用
-    `ListField(child=ChoiceField(...))` 等价实现：校验规则一致，但顺序稳定。
-    """
+    """多选枚举：逐项校验取值合法性，并保持传入顺序。"""
 
     def __init__(self, choices, **kwargs):
         kwargs.setdefault("child", serializers.ChoiceField(choices=choices))
@@ -67,14 +57,7 @@ class SpaceIdQuerySerializer(serializers.Serializer):
 
 
 class EntryListQuerySerializer(serializers.Serializer):
-    """插件列表查询参数。
-
-    **数组型参数统一用「逗号分隔」**：`?status=enable,disabled`。
-    不支持重复传参（`?status=enable&status=disabled`）、方括号（`?status[]=...`）、
-    JSON 字符串（`?status=["enable"]`）—— 这三种都会被当成单个字面量，导致查不到数据。
-    前端用 axios 时需配 `paramsSerializer: { indexes: null }`，否则 axios 默认
-    序列化成 `status[]=...`，参数会整体丢失。
-    """
+    """插件列表查询参数。数组型参数统一用逗号分隔：`?status=enable,disabled`。"""
 
     space_id = serializers.IntegerField(help_text=_("空间ID"))
     directory_id = serializers.CharField(
@@ -98,7 +81,7 @@ class EntryListQuerySerializer(serializers.Serializer):
         child=serializers.CharField(),
         required=False,
         default=list,
-        help_text=_("来源筛选，多值用逗号分隔；多值 OR。取值同接口 12 的来源 id"),
+        help_text=_("来源筛选，多值用逗号分隔；多值 OR。取值同来源分组接口返回的来源 id"),
     )
     keyword = _StringListField(
         child=serializers.CharField(),
@@ -122,7 +105,7 @@ class EntryListQuerySerializer(serializers.Serializer):
 
 
 class EntryUpdateSerializer(serializers.Serializer):
-    """01 · 编辑单条（目录 + 推荐），两个字段均为可选，只提交的字段才会被改写。"""
+    """编辑单条插件（目录 + 推荐），两个字段均为可选，只提交的字段才会被改写。"""
 
     space_id = serializers.IntegerField(help_text=_("空间ID"))
     directory_id = serializers.CharField(required=False, allow_null=True, allow_blank=True)
@@ -173,7 +156,7 @@ class ReferenceListQuerySerializer(serializers.Serializer):
 
 
 class ReasonSerializer(serializers.Serializer):
-    """03 · 独立编辑「未启用配置」（未启用原因 + 建议替换插件），仅「未启用」态可改。"""
+    """编辑未启用配置（未启用原因 + 建议替换插件），仅「未启用」态可改。"""
 
     space_id = serializers.IntegerField(help_text=_("空间ID"))
     reason = serializers.CharField(
@@ -195,9 +178,6 @@ class BatchCategorySerializer(serializers.Serializer):
 class AiClassifySerializer(serializers.Serializer):
     """AI 分类建议的入参：单个或多个插件条目 id。
 
-    - 单个：设计稿里「给某个插件单独设置目录」——传 1 个 id
-    - 多个：新插件策略的批量场景——传一批 id 一次拿一批建议
-
     只返回建议、**不写库**，前端应用后再自行保存。
     """
 
@@ -205,14 +185,7 @@ class AiClassifySerializer(serializers.Serializer):
     ids = serializers.ListField(child=serializers.IntegerField(), min_length=1, help_text=_("插件条目 id 列表"))
 
 
-class BatchStatusItemSerializer(serializers.Serializer):
-    id = serializers.IntegerField()
-    target_directory_id = serializers.CharField(required=False, allow_null=True, allow_blank=True)
-
-
 class BatchStatusSerializer(serializers.Serializer):
     space_id = serializers.IntegerField(help_text=_("空间ID"))
     ids = serializers.ListField(child=serializers.IntegerField(), min_length=1)
     status = serializers.ChoiceField(choices=[s for s, _label in PluginCatalogStatus.CHOICES])
-    target_directory_id = serializers.CharField(required=False, allow_null=True, allow_blank=True)
-    items = BatchStatusItemSerializer(many=True, required=False, default=list)

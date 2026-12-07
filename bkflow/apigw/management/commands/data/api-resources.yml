@@ -7833,7 +7833,7 @@ paths:
         backend:
           name: sdk
           method: get
-          path: /{env.api_sub_path}api/plugin_catalog/plugins/picker/
+          path: /{env.api_sub_path}api/plugin_catalog/canvas/picker/
           matchSubpath: false
           timeout: 0
         authConfig:
@@ -7904,7 +7904,7 @@ paths:
         backend:
           name: sdk
           method: post
-          path: /{env.api_sub_path}api/plugin_catalog/plugins/statuses/
+          path: /{env.api_sub_path}api/plugin_catalog/canvas/statuses/
           matchSubpath: false
           timeout: 0
         authConfig:
@@ -7967,7 +7967,7 @@ paths:
         backend:
           name: sdk
           method: get
-          path: /{env.api_sub_path}api/plugin_catalog/plugins/versions/
+          path: /{env.api_sub_path}api/plugin_catalog/canvas/versions/
           matchSubpath: false
           timeout: 0
         authConfig:
@@ -8058,7 +8058,7 @@ paths:
         backend:
           name: sdk
           method: post
-          path: /{env.api_sub_path}api/plugin_catalog/plugins/version_diff/
+          path: /{env.api_sub_path}api/plugin_catalog/canvas/version_diff/
           matchSubpath: false
           timeout: 0
         authConfig:
@@ -8101,7 +8101,7 @@ paths:
         backend:
           name: sdk
           method: get
-          path: /{env.api_sub_path}api/plugin_catalog/plugins/migration_status/
+          path: /{env.api_sub_path}api/plugin_catalog/canvas/migration_status/
           matchSubpath: false
           timeout: 0
         authConfig:

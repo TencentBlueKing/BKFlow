@@ -21,7 +21,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from bkflow.plugin_catalog.models import PluginType
-from bkflow.plugin_catalog.services.picker_service import PluginPickerService
+from bkflow.plugin_catalog.services.canvas_picker_service import PluginCanvasPickerService
 
 
 class PluginPickerQuerySerializer(serializers.Serializer):
@@ -41,7 +41,7 @@ class PluginPickerQuerySerializer(serializers.Serializer):
     )
     keyword = serializers.CharField(help_text=_("模糊匹配插件名称/描述"), required=False, allow_blank=True, default="")
     ordering = serializers.ChoiceField(
-        choices=list(PluginPickerService.ORDERING_CHOICES),
+        choices=list(PluginCanvasPickerService.ORDERING_CHOICES),
         required=False,
         default="recommend",
         help_text=_("recommend(默认，推荐优先)/-publish_time/publish_time/name/-usage_count/usage_count"),

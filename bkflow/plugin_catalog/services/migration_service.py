@@ -67,7 +67,7 @@ class PluginCatalogMigrationService:
 
     # ------------------------------------------------------ 迁移状态展示视图 ----
 
-    # 旧配置「过滤方式」的展示文案：与设计稿表格第一行的说明一致
+    # 旧配置「过滤方式」的展示文案
     FILTER_MODE_TEXTS = {
         "allow_list": "仅显示名单中的插件",
         "deny_list": "仅显示名单外的插件",
@@ -78,7 +78,7 @@ class PluginCatalogMigrationService:
     def get_status_view(cls, space_id):
         """迁移状态 + **前端可直接展示**的旧配置快照。
 
-        设计稿「空间插件 - 引导」页的「迁移前的配置（只读）」表格：
+        快照是前端能直接渲染成表格的结构：
 
             过滤方式        仅显示名单中的插件
             插件            HTTP 请求  Python 代码  审批  暂停
@@ -289,8 +289,7 @@ class PluginCatalogMigrationService:
 
         `OpenPluginCatalogIndex.status` 为 unavailable（来源侧已下架但开关还开着）的插件
         仍然会被 seed：这样它在目录里保留"存量身份"，首轮同步只把它标记为失效、记住原状态，
-        来源重新出现时唤醒回启用态，而不会因为漏了种子被当成新插件重新审核
-        （开发文档 04 L23「存量不重审」）。
+        来源重新出现时唤醒回启用态，而不会因为漏了种子被当成新插件重新审核。
         """
         enabled_map = {
             (item.source_key, item.plugin_id): item.enabled
@@ -387,7 +386,7 @@ class PluginCatalogMigrationService:
         解析不出插件身份的节点按 `resolved=False` 落库（无法识别的 API 节点），
         不计入插件引用计数，只体现在"未识别节点数"统计里。
         """
-        # 延迟 import：reference_service -> query_service -> migration_service 存在循环依赖，
+        # 延迟 import：reference_service -> plugin_query_service -> migration_service 存在循环依赖，
         # 这里保持"用时才导入"，避免应用加载阶段就触发循环导入错误。
         from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 

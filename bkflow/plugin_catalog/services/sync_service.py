@@ -52,7 +52,7 @@ class PluginCatalogSyncService:
     来源 -> SpacePluginCatalogEntry 的发现/同步/失效识别服务。
 
     只负责"发现新插件、标记来源消失的插件为失效、来源重新出现时唤醒"，
-    不负责管理员的人工分类/状态流转（那部分见 `catalog_service`）。
+    不负责管理员的人工分类/状态流转（那部分见 `plugin_service`）。
     """
 
     @classmethod
