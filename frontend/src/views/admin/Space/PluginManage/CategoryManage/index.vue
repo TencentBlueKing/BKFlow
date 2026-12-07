@@ -1618,7 +1618,7 @@ export default {
       };
       this.createDialogVisible = true;
       // 打开时清空上一次遗留的校验错误
-      this.$nextTick(this.this.$refs.createCategoryFormRef.clearError());
+      this.$nextTick(this.$refs?.createCategoryFormRef.clearError());
     },
     // 目录名是否与同级已有目录重名
     isDuplicateName(name) {
@@ -1631,7 +1631,7 @@ export default {
         .some(item => item.name.trim().toLowerCase() === keyword);
     },
     resetCreateForm() {
-      this.$refs.createCategoryFormRef.clearError();
+      this.$refs?.createCategoryFormRef.clearError();
       this.createForm = {
         parentId: '',
         name: '',
