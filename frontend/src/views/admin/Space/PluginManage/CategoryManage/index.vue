@@ -399,9 +399,11 @@
       ext-cls="create-dialog"
       header-position="left"
       :title="createDialogTitle"
-      @confirm="confirmCreateCategory">
+      :auto-close="false"
+      @confirm="confirmCreateCategory"
+      @cancel="cancelCreateCategory">
       <bk-form
-        ref="createFormRef"
+        ref="createCategoryFormRef"
         form-type="vertical"
         :model="createForm"
         :rules="createRules">
@@ -538,6 +540,8 @@ export default {
       // AI 智能分类：自然语言分类需求（选填）
       aiPrompt: '',
       aiSmartLoading: false,
+      // AI 多轮会话 ID：上一轮接口返回，下一轮提交时回传
+      aiThreadId: '',
       deleteDialogVisible: false,
       deleteImpactLoading: false,
       deleteImpactItems: [],
@@ -734,13 +738,22 @@ export default {
     keyword(val) {
       this.isSearchPanelShow = !!String(val || '').trim();
     },
-    // 弹窗关闭清除校验态
+    // 切换空间后重新拉取目录管理数据，并清空上一空间残留的交互状态
+    spaceId(val, oldVal) {
+      if (!val || val === oldVal) return;
+      this.resetDnd();
+      this.deleteImpactItems = [];
+      this.keyword = '';
+      this.isSearchPanelShow = false;
+      this.aiPrompt = '';
+      this.aiThreadId = '';
+      this.dirty = false;
+      this.fetchData();
+    },
+    // 弹窗关闭清除校验态与表单内容
     createDialogVisible(val) {
       if (val) return;
-      const form = this.$refs.createFormRef;
-      if (form && typeof form.clearValidate === 'function') {
-        form.clearValidate();
-      }
+      this.resetCreateForm();
     },
   },
   created() {
@@ -895,7 +908,7 @@ export default {
       }
       return segments;
     },
-    // 点击匹配项：定位到对应栏 → 橙色闪烁两次 → 累加勾选（保留此前已选中项）→ 展示成功提示
+    // 点击匹配项：定位到对应栏 → 橙色闪烁两次 → 仅勾选本次定位项 → 展示成功提示
     handleLocate(item) {
       this.isSearchPanelShow = false;
       if (item.type === 'level1') {
@@ -908,17 +921,10 @@ export default {
         this.handleSelectLevelOne(item.level1Id);
         if (item.parentId) this.selectedSecondId = item.parentId;
       }
-      // 连续定位时保留已选中项，新定位项去重追加（重复定位同一项不会取消勾选）
-      const checkedList = item.type === 'level1' || item.type === 'level2'
-        ? this.checkedCateIds
-        : this.checkedPluginIds;
-      if (!checkedList.includes(item.id)) {
-        if (checkedList === this.checkedCateIds) {
-          this.checkedCateIds = [...checkedList, item.id];
-        } else {
-          this.checkedPluginIds = [...checkedList, item.id];
-        }
-      }
+      // 搜索定位只保留本次目标的勾选，避免后续移动带上此前勾选
+      const isCate = item.type === 'level1' || item.type === 'level2';
+      this.checkedCateIds = isCate ? [item.id] : [];
+      this.checkedPluginIds = isCate ? [] : [item.id];
       this.$bkMessage({
         theme: 'success',
         message: this.$t('已经定位到「{0}」', [item.name]),
@@ -1611,6 +1617,8 @@ export default {
         name: '',
       };
       this.createDialogVisible = true;
+      // 打开时清空上一次遗留的校验错误
+      this.$nextTick(this.this.$refs.createCategoryFormRef.clearError());
     },
     // 目录名是否与同级已有目录重名
     isDuplicateName(name) {
@@ -1622,18 +1630,27 @@ export default {
       return ((parent && parent.children) || [])
         .some(item => item.name.trim().toLowerCase() === keyword);
     },
+    resetCreateForm() {
+      this.$refs.createCategoryFormRef.clearError();
+      this.createForm = {
+        parentId: '',
+        name: '',
+      };
+    },
     async confirmCreateCategory() {
       if (!this.createDialogVisible) return;
       try {
-        await this.$refs.createFormRef.validate();
+        // 校验不通过时保持弹窗打开，仅提示错误
+        await this.$refs.createCategoryFormRef.validate();
       } catch (e) {
         return;
       }
       const name = this.createForm.name.trim();
       const isRoot = this.createMode === 'root';
-      // order 为同级排序号（必填整数，同级不可重复）
       const parent = isRoot ? null : this.categories.find(item => item.id === this.createForm.parentId);
+      if (!isRoot && !parent) return;
       const siblings = isRoot ? this.categories : (parent.children || []);
+      // order 为同级排序号（必填整数，同级不可重复）
       const node = {
         id: `new_${Date.now()}`,
         parent_id: isRoot ? '' : String(this.createForm.parentId),
@@ -1656,7 +1673,12 @@ export default {
       this.checkedCateIds = [node.id];
       this.dirty = true;
       this.createDialogVisible = false;
+      this.resetCreateForm();
       this.$bkMessage({ message: this.$t('创建成功'), theme: 'success' });
+    },
+    cancelCreateCategory() {
+      this.createDialogVisible = false;
+      this.resetCreateForm();
     },
     // AI 输入面板展开后聚焦输入框
     handleAiPanelShow() {
@@ -1676,11 +1698,20 @@ export default {
       this.$refs.aiPopover.hideHandler();
       this.aiSmartLoading = true;
       try {
-        const res = await this.aiSmartClassify({
+        const payload = {
           space_id: this.spaceId,
           content,
-        });
-
+          directories: this.treeToDirectories(this.categories),
+          assignments: this.buildAssignments(),
+        };
+        if (this.aiThreadId) {
+          payload.thread_id = this.aiThreadId;
+        }
+        const res = await this.aiSmartClassify(payload);
+        // 记录会话 ID，供下一轮继续追问
+        if (res && res.thread_id) {
+          this.aiThreadId = res.thread_id;
+        }
         if (res && res.result === 'empty') {
           this.$bkMessage({ message: this.$t('AI 暂无分类方案，请重试'), theme: 'warning' });
           return;
@@ -1691,7 +1722,7 @@ export default {
         }
         this.applyAiSuggestion(res);
         this.aiPrompt = '';
-        this.$bkMessage({ message: this.$t('AI 智能分类已应用'), theme: 'success' });
+        this.$bkMessage({ message: this.$t('已完成 AI智能分类，如需调整或撤回，可重新点击 <AI智能分类>'), theme: 'success' });
       } finally {
         this.aiSmartLoading = false;
       }
@@ -1707,21 +1738,25 @@ export default {
       this.dirty = true;
       this.resetSelection();
     },
+    // 变动的插件归属（相对最近一次落库结果的差异）
+    buildAssignments() {
+      const assignments = {};
+      this.plugins.forEach(({ id, directory_id: directoryId }) => {
+        const next = directoryId ? String(directoryId) : '';
+        if (this.originalAssignments[String(id)] !== next) {
+          assignments[String(id)] = next;
+        }
+      });
+      return assignments;
+    },
     async handleSave() {
       this.saving = true;
       try {
-        const assignments = {};
-        this.plugins.forEach(({ id, directory_id: directoryId }) => {
-          const next = directoryId ? String(directoryId) : '';
-          if (this.originalAssignments[String(id)] !== next) {
-            assignments[String(id)] = next;
-          }
-        });
         const next = await this.saveDirectoryManage({
           space_id: this.spaceId,
           expected_revision: this.manageRevision,
           directories: this.treeToDirectories(this.categories),
-          assignments,
+          assignments: this.buildAssignments(),
         });
         if (next && next.revision !== undefined) this.manageRevision = next.revision;
         this.dirty = false;

@@ -886,7 +886,6 @@ export default {
     },
     queryParams() {
       const search = this.searchParams;
-      console.log('search', search);
       // 「未启用」Tab 聚合 disabled + expired 两态
       const statusMap = { not_enable: ['disabled', 'expired'] };
       const status = statusMap[this.activeTab] || (this.activeTab ? [this.activeTab] : []);
@@ -1013,14 +1012,12 @@ export default {
         label: this.$t('类型'),
         width: 200,
         filters: this.typeFilters,
-        filterMethod: this.noopFilterMethod,
       };
       const sourceCol = {
         id: 'source',
         label: this.$t('来源'),
         width: 200,
         filters: this.sourceFilters,
-        filterMethod: this.noopFilterMethod,
       };
       const statusCol = { id: 'status', label: this.$t('状态'), width: 150, filters: this.statusFilters, filterMethod: this.filterMethod };
       const incomeCol = { id: 'update_at', label: this.$t('来源入库时间'), width: 200, sortable: true };
@@ -1031,7 +1028,7 @@ export default {
           sourceCol,
           { id: 'category', label: this.$t('目录'), width: 250 },
           { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
-          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.noopFilterMethod },
+          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
           { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
           statusCol,
         ];
@@ -1043,7 +1040,6 @@ export default {
           sourceCol,
           { id: 'category', label: this.$t('目标目录'), width: 250 },
           incomeCol,
-          statusCol,
         ];
       }
       if (this.isUnusedTab) {
@@ -1053,10 +1049,9 @@ export default {
           sourceCol,
           { id: 'category', label: this.$t('原目录'), width: 250 },
           { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
-          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.noopFilterMethod },
+          { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
           { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
           // incomeCol,
-          statusCol,
         ];
       }
       return [
@@ -1065,9 +1060,8 @@ export default {
         sourceCol,
         { id: 'category', label: this.$t('目录'), width: 250 },
         { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
-        { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters, filterMethod: this.noopFilterMethod },
+        { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
         { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
-        statusCol,
       ];
     },
     tableMaxHeight() {
@@ -1265,10 +1259,12 @@ export default {
       this.pendingLocateTab = true;
     },
     handleTableFilterChange(filters) {
-      const columnFilterIds = ['type', 'source', 'updated_by'];
-      const kept = (this.searchValues || []).filter(chip => !columnFilterIds.includes(chip && chip.id));
+      // 类型 / 来源 / 最近修改人由后台过滤
+      const changedIds = ['type', 'source', 'updated_by'].filter(id => Object.prototype.hasOwnProperty.call(filters, id));
+      if (!changedIds.length) return;
+      // 保留不在此次变更的参数
+      const kept = (this.searchValues || []).filter(chip => !changedIds.includes(chip && chip.id));
       const chips = [];
-
       const type = (filters.type || [])[0];
       if (type) {
         chips.push({
@@ -1277,7 +1273,6 @@ export default {
           values: [{ id: type, name: getTypeText(type, key => this.$t(key)) }],
         });
       }
-
       const source = (filters.source || [])[0];
       if (source) {
         chips.push({
@@ -1286,12 +1281,10 @@ export default {
           values: [{ id: source, name: getSourceText(source, key => this.$t(key)) }],
         });
       }
-
       const updatedBy = (filters.updated_by || [])[0];
       if (updatedBy) {
         chips.push({ id: 'updated_by', name: updatedBy, values: updatedBy });
       }
-
       this.searchValues = [...kept, ...chips];
       this.pendingLocateTab = true;
     },
@@ -1305,12 +1298,13 @@ export default {
       this.pendingLocateTab = false;
       this.loading = true;
       try {
-        const { count, results, status_counts: statusCounts, filter_options: filterOptions } =
-          await this.getPluginList(this.queryParams);
+        const res = await this.getPluginList(this.queryParams);
+        const { count, results, status_counts: statusCounts, filter_options: filterOptions } = res;
         this.pluginList = results;
         this.total = count;
         this.statusCounts = statusCounts || {};
         this.filterOptions = filterOptions || { plugin_type: [], source_key: [], updated_by: [] };
+        this.$nextTick(this.syncFilterPanelOptions);
         if (shouldLocateTab) {
           this.locateFirstAvailableTab();
         }
@@ -1326,9 +1320,22 @@ export default {
         this.total = 0;
         this.statusCounts = {};
         this.filterOptions = { plugin_type: [], source_key: [], updated_by: [] };
+        this.$nextTick(this.syncFilterPanelOptions);
       } finally {
         this.loading = false;
       }
+    },
+    // 同步表头过滤面板选项
+    syncFilterPanelOptions() {
+      const table = this.$refs.pluginTable;
+      const header = table && table.$refs && table.$refs.tableHeader;
+      const panels = (header && header.filterPanels) || {};
+      Object.keys(panels).forEach((key) => {
+        const panel = panels[key];
+        const column = panel && panel.column;
+        if (!column || !column.filterable) return;
+        panel.filters = column.filters || [];
+      });
     },
     // 搜索条件变化后默认定位到第一个有数据的tab
     locateFirstAvailableTab() {
@@ -1348,10 +1355,6 @@ export default {
     },
     handlePageLimitChange(limit) {
       this.pagination.limit = limit;
-    },
-    noopFilterMethod() {
-      // 类型 / 来源 / 最近修改人由后端筛选，这里只保留筛选 UI，不做本地过滤
-      return true;
     },
     filterMethod(value, row, column) {
       const { property } = column;
