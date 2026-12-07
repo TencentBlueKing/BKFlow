@@ -1689,7 +1689,7 @@ const en = {
   确认不启用: 'Confirm Do Not Enable',
   '确认不停用 「{name}」插件？': 'Do not disable plugin "{name}"?',
   确认停用: 'Confirm Disable',
- '确认停用 「{name}」插件？': 'Disable plugin "{name}"?',
+  '确认停用 「{name}」插件？': 'Disable plugin "{name}"?',
   '子目录「{name}」提升为一级目录后与已有的一级目录重名，请先重命名后再删除': 'Sub directory "{name}" would conflict with an existing level-1 directory after promotion. Please rename it before deleting.',
   于: 'on',
   '本空间尚未启用插件目录，请联系负责人执行初始化命令': 'Plugin catalog is not initialized in this space. Please contact the owner to run the initialization command.',
