@@ -37,6 +37,7 @@ jobs:
 
     - name: Run Tests
       env:
+        CELERY_BROKER_URL: "memory://"
         USER_PASSWORD: ${{ secrets.DB_PASSWORD }}
         PYTEST_ADDOPTS: "-o faulthandler_timeout=60"
       run: |
