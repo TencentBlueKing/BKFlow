@@ -48,6 +48,7 @@ from bkflow.pipeline_plugins.utils import convert_dict_value
 from bkflow.space.configs import UniformAPIConfigHandler
 from bkflow.utils.api_client import HttpRequestResult
 from bkflow.utils.handlers import handle_plain_log
+from bkflow.utils.tenant import get_task_tenant_id
 
 
 class StatusTag(BaseModel):
@@ -390,7 +391,12 @@ class UniformAPIService(BKFlowBaseService):
             data.outputs.ex_data = message
             return False
         client = UniformAPIClient()
-        headers = client.gen_default_apigw_header(app_code=app_code, app_secret=app_secret, username=operator)
+        headers = client.gen_default_apigw_header(
+            app_code=app_code,
+            app_secret=app_secret,
+            username=operator,
+            headers={"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)},
+        )
 
         # 获取并合并配置的headers
         api_config = self._get_api_config_by_url(validated_config, url)
@@ -524,7 +530,12 @@ class UniformAPIService(BKFlowBaseService):
             return False
 
         client = UniformAPIClient()
-        headers = client.gen_default_apigw_header(app_code=app_code, app_secret=app_secret, username=operator)
+        headers = client.gen_default_apigw_header(
+            app_code=app_code,
+            app_secret=app_secret,
+            username=operator,
+            headers={"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)},
+        )
 
         # 获取并合并配置的headers
         api_config = self._get_api_config_by_url(validated_config, polling_config.url)
