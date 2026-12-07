@@ -40,12 +40,12 @@ def get_request_tenant_id(request):
         return "default"
     tenant_id = getattr(getattr(request, "user", None), "tenant_id", None)
     jwt_user = _get_jwt_user(request)
+    # 库内用户尚未完成租户回填时，用网关校验后的 JWT 租户替代。
+    if not tenant_id and jwt_user.get("verified"):
+        tenant_id = jwt_user.get("tenant_id")
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise PermissionDenied(_("当前用户缺少租户身份"))
     if jwt_user:
-        # 库内用户尚未完成租户回填时，用网关校验后的 JWT 租户替代。
-        if not tenant_id and jwt_user.get("verified") and jwt_user.get("tenant_id"):
-            tenant_id = jwt_user.get("tenant_id")
-        if not isinstance(tenant_id, str) or not tenant_id.strip():
-            raise PermissionDenied(_("当前用户缺少租户身份"))
         if jwt_user.get("verified") and jwt_user.get("tenant_id") != tenant_id:
             raise PermissionDenied(_("登录身份与网关用户租户不一致"))
         if getattr(getattr(request, "app", None), "verified", False):

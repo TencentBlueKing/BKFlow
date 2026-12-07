@@ -223,11 +223,12 @@ class UniformAPIService(V3UniformAPIService):
             return False
 
         client = UniformAPIClient()
+        extra_headers = {"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)} if settings.ENABLE_MULTI_TENANT_MODE else {}
         headers = client.gen_default_apigw_header(
             app_code=app_code,
             app_secret=app_secret,
             username=operator,
-            headers={"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)},
+            headers=extra_headers,
         )
         api_config = self._get_api_config_by_url(validated_config, url)
         if api_config and getattr(api_config, "headers", None):
@@ -380,11 +381,12 @@ class UniformAPIService(V3UniformAPIService):
             return False
 
         client = UniformAPIClient()
+        extra_headers = {"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)} if settings.ENABLE_MULTI_TENANT_MODE else {}
         headers = client.gen_default_apigw_header(
             app_code=app_code,
             app_secret=app_secret,
             username=operator,
-            headers={"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)},
+            headers=extra_headers,
         )
         polling_url = polling.get("url")
         api_config = self._get_api_config_by_url(validated_config, polling_url)

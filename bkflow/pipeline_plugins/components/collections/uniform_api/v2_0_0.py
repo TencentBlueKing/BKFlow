@@ -183,11 +183,12 @@ class UniformAPIService(BKFlowBaseService):
             data.outputs.ex_data = message
             return False
         client = UniformAPIClient()
+        extra_headers = {"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)} if settings.ENABLE_MULTI_TENANT_MODE else {}
         headers = client.gen_default_apigw_header(
             app_code=app_code,
             app_secret=app_secret,
             username=operator,
-            headers={"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)},
+            headers=extra_headers,
         )
         try:
             self.logger.info(handle_plain_log(f"[uniform_api] request url: {url}, method: {method}, data: {api_data}"))
@@ -305,11 +306,12 @@ class UniformAPIService(BKFlowBaseService):
             return False
 
         client = UniformAPIClient()
+        extra_headers = {"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)} if settings.ENABLE_MULTI_TENANT_MODE else {}
         headers = client.gen_default_apigw_header(
             app_code=app_code,
             app_secret=app_secret,
             username=operator,
-            headers={"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)},
+            headers=extra_headers,
         )
         trigger_data = data.get_one_of_outputs("trigger_data", {})
         task_tag_value = jmespath.search(polling_config.task_tag_key, trigger_data)
