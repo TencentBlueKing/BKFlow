@@ -43,15 +43,6 @@ export function getStatusTabs(counts = {}, t) {
   ];
 }
 
-// 插件类型下拉选项
-export function getTypeOptions(t) {
-  return [
-    { value: 'all', label: t('全部') },
-    { value: 'api', label: t('API 插件') },
-    { value: 'bk_plugin', label: t('蓝鲸插件') },
-    { value: 'builtin', label: t('内置插件') },
-  ];
-}
 
 // 插件类型文案
 export function getTypeText(type, t) {

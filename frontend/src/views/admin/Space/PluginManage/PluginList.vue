@@ -732,8 +732,6 @@ import {
   getStatusMap,
   getStatusTabs,
   normalizePluginStatus,
-  getTypeOptions,
-  getSourceOptions,
   getTypeText,
   getSourceText,
   matchPluginSource,
@@ -803,6 +801,12 @@ export default {
     return {
       activeTab: 'enable',
       searchValues: [],
+      // 表格列筛选器
+      tableFilters: {
+        type: [],
+        source: [],
+        updated_by: [],
+      },
       total: 0,
       pagination: {
         current: 1,
@@ -889,12 +893,22 @@ export default {
       // 「未启用」Tab 聚合 disabled + expired 两态
       const statusMap = { not_enable: ['disabled', 'expired'] };
       const status = statusMap[this.activeTab] || (this.activeTab ? [this.activeTab] : []);
-      const pluginTypes = Array.isArray(search.searchType) ? search.searchType : [];
+      // 搜索框与列筛选叠加
+      const mergeValues = (searchValues = [], tableValues = []) => (
+        [...new Set([...(searchValues || []), ...(tableValues || [])])]
+      );
+      const pluginTypes = mergeValues(
+        Array.isArray(search.searchType) ? search.searchType : [],
+        this.tableFilters.type,
+      );
+      const sourceKeys = mergeValues(search.searchSource || [], this.tableFilters.source);
       const keyword = [
         ...(Array.isArray(search.keyword) ? search.keyword : [search.keyword]),
         search.searchName,
         search.searchUpdatedBy,
-      ].map(item => String(item || '').trim()).filter(Boolean);
+        ...(this.tableFilters.updated_by || []),
+      ].map(item => String(item || '').trim()).filter(Boolean)
+        .filter((item, index, list) => list.indexOf(item) === index);
       const params = {
         space_id: this.spaceId,
         directory_id: this.category || 'all',
@@ -903,7 +917,7 @@ export default {
       };
       if (status.length) params.status = status.join(',');
       if (pluginTypes.length) params.plugin_type = pluginTypes.join(',');
-      if ((search.searchSource || []).length) params.source_key = search.searchSource.join(',');
+      if (sourceKeys.length) params.source_key = sourceKeys.join(',');
       if (keyword.length) params.keyword = keyword.join(',');
       if (search.searchCategory.length > 0) params.directory_id = search.searchCategory.join(',');
       return params;
@@ -970,12 +984,6 @@ export default {
     hasSelection() {
       return !this.isRecommend;
     },
-    typeOptions() {
-      return getTypeOptions(key => this.$t(key));
-    },
-    sourceOptions() {
-      return getSourceOptions(key => this.$t(key));
-    },
     searchData() {
       return [
         { id: 'name', name: this.$t('插件名称') },
@@ -984,16 +992,12 @@ export default {
         {
           id: 'type',
           name: this.$t('类型'),
-          children: this.typeOptions
-            .filter(item => item.value !== 'all')
-            .map(item => ({ id: item.value, name: item.label })),
+          children: this.typeFilters.map(item => ({ id: item.value, name: item.text })),
         },
         {
           id: 'source',
           name: this.$t('来源'),
-          children: this.sourceOptions
-            .filter(item => item.value !== 'all')
-            .map(item => ({ id: item.value, name: item.label })),
+          children: this.sourceFilters.map(item => ({ id: item.value, name: item.text })),
         },
         {
           id: 'category',
@@ -1204,23 +1208,26 @@ export default {
       if (this.skipAutoFetch) return;
       this.resetPageAndFetch();
     },
+    // 表格列筛选变化
+    tableFilters: {
+      handler() {
+        if (this.skipAutoFetch) return;
+        this.resetPageAndFetch();
+      },
+      deep: true,
+    },
     'pagination.current'() {
       this.fetchList();
     },
     'pagination.limit'() {
       this.resetPageAndFetch();
     },
-    // 切换分类：清空搜索框内容并把状态 Tab 归位到「可用」
+    // 切换分类：清空全部筛选，Tab 归位到「可用」
     category() {
-      this.skipAutoFetch = true;
-      this.searchValues = [];
-      this.activeTab = 'enable';
-      this.$nextTick(() => {
-        if (this.skipAutoFetch) {
-          this.skipAutoFetch = false;
-          this.resetPageAndFetch();
-        }
-      });
+      this.resetAllFiltersAndFetch();
+    },
+    spaceId() {
+      this.resetAllFiltersAndFetch();
     },
   },
   mounted() {
@@ -1238,6 +1245,20 @@ export default {
     ]),
     reload() {
       this.resetPageAndFetch();
+    },
+    resetAllFiltersAndFetch() {
+      this.skipAutoFetch = true;
+      this.searchValues = [];
+      this.tableFilters = { type: [], source: [], updated_by: [] };
+      const table = this.$refs.pluginTable;
+      table && table.clearFilter && table.clearFilter();
+      this.activeTab = 'enable';
+      this.$nextTick(() => {
+        if (this.skipAutoFetch) {
+          this.skipAutoFetch = false;
+          this.resetPageAndFetch();
+        }
+      });
     },
     // 查询条件变化后回到第一页再请求（已是第一页时直接请求，避免重复触发）
     resetPageAndFetch() {
@@ -1262,30 +1283,11 @@ export default {
       // 类型 / 来源 / 最近修改人由后台过滤
       const changedIds = ['type', 'source', 'updated_by'].filter(id => Object.prototype.hasOwnProperty.call(filters, id));
       if (!changedIds.length) return;
-      // 保留不在此次变更的参数
-      const kept = (this.searchValues || []).filter(chip => !changedIds.includes(chip && chip.id));
-      const chips = [];
-      const type = (filters.type || [])[0];
-      if (type) {
-        chips.push({
-          id: 'type',
-          name: this.$t('类型'),
-          values: [{ id: type, name: getTypeText(type, key => this.$t(key)) }],
-        });
-      }
-      const source = (filters.source || [])[0];
-      if (source) {
-        chips.push({
-          id: 'source',
-          name: this.$t('来源'),
-          values: [{ id: source, name: getSourceText(source, key => this.$t(key)) }],
-        });
-      }
-      const updatedBy = (filters.updated_by || [])[0];
-      if (updatedBy) {
-        chips.push({ id: 'updated_by', name: updatedBy, values: updatedBy });
-      }
-      this.searchValues = [...kept, ...chips];
+      changedIds.forEach((id) => {
+        const selectedValues = filters[id] || [];
+        const validValues = selectedValues.filter(value => value != null && String(value).trim() !== '');
+        this.tableFilters[id] = validValues;
+      });
       this.pendingLocateTab = true;
     },
     async fetchList() {
