@@ -114,6 +114,8 @@ class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGe
                 space_id=space_ser.validated_data["space_id"],
                 content=body_ser.validated_data.get("content", ""),
                 thread_id=body_ser.validated_data.get("thread_id", ""),
+                directories=body_ser.validated_data.get("directories"),
+                assignments=body_ser.validated_data.get("assignments") or {},
             )
         )
 

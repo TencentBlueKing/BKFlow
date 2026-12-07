@@ -585,7 +585,7 @@ class DirectoryService:
     # ---------------------------------------------------------------- AI 分类 ----
 
     @classmethod
-    def ai_classify(cls, space_id, content=None, thread_id=None):
+    def ai_classify(cls, space_id, content=None, thread_id=None, directories=None, assignments=None):
         """
         AI 智能分类建议（整理场景），复用 06 新插件策略同一个 `AiClassifyService`。
 
@@ -593,10 +593,16 @@ class DirectoryService:
 
         :param content: 用户额外提的需求，追加到固定 prompt 末尾
         :param thread_id: 智能体会话 id；传了就延续该会话（智能体读取历史记录）
+        :param directories: 前端当前整页目录树（含尚未保存的新建/拖拽/改名）
+        :param assignments: 前端当前插件归属变更；与数据库归属叠加后作为全量当前状态
 
         **完全重组**语义：把本空间**全部插件**和现有目录一起交给 AI，由 AI 重新设计
         整套目录结构——合理的目录可以继续用，不合理的直接不返回（=删除）。AI 给出的
         目录树和插件归属原样采纳，服务端不做"是否该删/是否合理"的裁剪。
+
+        **当前状态取自前端编辑副本**：目录树取前端提交的 `directories`；插件归属以
+        数据库为基线、前端 `assignments` 覆盖，两者合并成全量。这样用户对目录/归属
+        的未保存改动也能被 AI 看见，撤回才能回到上一次分类前的真实状态。
 
         **返回与 `GET directories/manage_data` 完全同构的目录文档**，前端可直接转成
         `manage_save` 的入参（整页替换）。外加三个字段：
@@ -607,26 +613,69 @@ class DirectoryService:
         AI 新建目录用临时 key；接口本身不写库，用户确认后随 `manage_save` 整页提交。
         """
         queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
+        entries = list(queryset.only("id", "plugin_type", "source_key", "plugin_code", "directory_id"))
         plugin_keys = [
-            f"{entry.plugin_type}:{entry.source_key}:{entry.plugin_code}"
-            for entry in queryset.only("id", "plugin_type", "source_key", "plugin_code")
+            f"{entry.plugin_type}:{entry.source_key}:{entry.plugin_code}" for entry in entries
         ]
+        current_directories = cls._resolve_ai_directories(space_id, directories)
+        current_assignments = cls._resolve_ai_assignments(entries, assignments)
         empty = {"result": AiClassifyService.RESULT_EMPTY, "thread_id": thread_id or ""}
         if not plugin_keys:
-            return cls._ai_manage_document(space_id, empty)
+            return cls._ai_manage_document(
+                space_id, empty, directories=current_directories, current_assignments=current_assignments
+            )
 
         plan = AiClassifyService.classify_for_directory_manage(
-            space_id=space_id, plugin_keys=plugin_keys, content=content, thread_id=thread_id
+            space_id=space_id,
+            plugin_keys=plugin_keys,
+            content=content,
+            thread_id=thread_id,
+            directories=current_directories,
+            current_assignments=current_assignments,
         )
-        return cls._ai_manage_document(space_id, plan)
+        return cls._ai_manage_document(
+            space_id, plan, directories=current_directories, current_assignments=current_assignments
+        )
 
     @classmethod
-    def _ai_manage_document(cls, space_id, plan):
-        """把 AI 的整理方案组装成 `manage_data` 同构的文档。"""
-        base = cls.get_manage_data(space_id)
+    def _resolve_ai_directories(cls, space_id, directories):
+        """当前目录树：前端传了就用前端的（含未保存改动），未传才回退数据库。
 
-        # --- 目录树 = 现有目录 + AI 新建的 - AI 判定删掉的（空目录）---
-        directories = dict(base["directories"])
+        `directories={}` 是合法的前端状态（用户把目录全删了但还没保存），不能被当成没传。
+        """
+        if directories is None:
+            return cls.get_manage_data(space_id)["directories"]
+        return {
+            str(key): {
+                "id": str(item.get("id") or key),
+                "parent_id": str(item.get("parent_id") or "") if item.get("parent_id") else "",
+                "name": item.get("name") or "",
+                "order": item.get("order", 0),
+            }
+            for key, item in directories.items()
+            if isinstance(item, dict)
+        }
+
+    @staticmethod
+    def _resolve_ai_assignments(entries, assignments):
+        """全量当前归属：数据库为基线，前端变更覆盖。key 为条目 id，value 为目录 id/临时 key/空串。"""
+        result = {str(entry.id): str(entry.directory_id) if entry.directory_id else "" for entry in entries}
+        for key, value in (assignments or {}).items():
+            result[str(key)] = "" if value is None else str(value)
+        return result
+
+    @classmethod
+    def _ai_manage_document(cls, space_id, plan, directories=None, current_assignments=None):
+        """把 AI 的整理方案组装成 `manage_data` 同构的文档。
+
+        目录树以调用方传入的当前状态为基准（前端编辑副本，或数据库回退值），
+        不再自己查库——保证 AI 看到的"当前状态"与返回文档里的基准完全一致。
+        """
+        base = cls.get_manage_data(space_id)
+        current_assignments = current_assignments or {}
+
+        # --- 目录树 = 当前目录（前端副本） + AI 新建的 - AI 判定删掉的 ---
+        directories = dict(directories if directories is not None else base["directories"])
         for omit_id in plan.get("omit_directory_ids") or []:
             directories.pop(str(omit_id), None)
         for item in plan.get("new_directories") or []:
@@ -638,21 +687,23 @@ class DirectoryService:
                 "order": item.get("order", 0),
             }
 
-        # --- 插件归属：AI 分配的覆盖原值（没提到的插件保持原样）---
+        # --- 插件归属：基线=前端当前归属（含未保存改动），AI 分配的再覆盖 ---
         assignments = plan.get("assignments") or {}
-        entry_by_id = {
-            entry.id: entry
-            for entry in SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False).only(
+        entries = list(
+            SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False).only(
                 "id", "plugin_type", "source_key", "plugin_code"
             )
-        }
+        )
+        entry_by_id = {entry.id: entry for entry in entries}
         plugins = []
         for plugin in base["plugins"]:
+            plugin = dict(plugin)
+            # 先套用前端当前归属；AI 未提到的插件保持这个状态，而不是回退到数据库
+            plugin["directory_id"] = current_assignments.get(str(plugin["id"]), plugin["directory_id"])
             entry = entry_by_id.get(plugin["id"])
             if entry is not None:
                 key = f"{entry.plugin_type}:{entry.source_key}:{entry.plugin_code}"
                 if key in assignments:
-                    plugin = dict(plugin)
                     # directory_key 为 None 表示建议放「未分类」
                     plugin["directory_id"] = assignments[key] or ""
             plugins.append(plugin)

@@ -22,6 +22,7 @@ When opening the node configuration panel, query the statuses of all plugin iden
 | Parameter | Type | Required | Description |
 |--------------|--------|----|------------------------------------------------------------|
 | X-Bk-Tenant-Id | string | No | Required for all-tenant apps when multi-tenancy is enabled; may be omitted by single-tenant apps; must match the resource space tenant |
+| BKFLOW-TOKEN | string | Yes | Access token issued by `/space/{space_id}/apply_token/`; must be valid for the current user and space |
 
 ### Endpoint parameters
 
@@ -31,6 +32,8 @@ When opening the node configuration panel, query the statuses of all plugin iden
 | items | object[] | Yes | Plugin identity list. Each item requires `plugin_type` and `plugin_code`; `source_key` and `plugin_version` are optional (default empty string) |
 
 ### Request example
+
+Request URL: `POST /sdk/plugin_catalog/plugins/statuses/`
 
 ```json
 {

@@ -22,6 +22,7 @@ Backs the canvas "Select Plugin" panel: the left directory tree and the right pl
 | Parameter | Type | Required | Description |
 |--------------|--------|----|------------------------------------------------------------|
 | X-Bk-Tenant-Id | string | No | Required for all-tenant apps when multi-tenancy is enabled; may be omitted by single-tenant apps; must match the resource space tenant |
+| BKFLOW-TOKEN | string | Yes | Access token issued by `/space/{space_id}/apply_token/`; must be valid for the current user and space |
 
 ### Endpoint parameters
 
@@ -38,7 +39,7 @@ Backs the canvas "Select Plugin" panel: the left directory tree and the right pl
 ### Request example
 
 ```
-GET /api/plugin_catalog/plugins/picker/?space_id=1&plugin_type=api&keyword=HTTP&page=1&page_size=20
+GET /sdk/plugin_catalog/plugins/picker/?space_id=1&plugin_type=api&keyword=HTTP&page=1&page_size=20
 ```
 
 ### Response example

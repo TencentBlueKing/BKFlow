@@ -22,6 +22,7 @@ import logging
 from rest_framework.response import Response
 
 from bkflow.plugin.permissions import (
+    PluginSpaceConsistencyPermission,
     PluginSpaceSuperuserPermission,
     PluginTokenPermissions,
 )
@@ -47,7 +48,10 @@ class PluginNodeViewSet(TenantScopeMixin, SimpleGenericViewSet):
     节点配置面板本身属于画布编辑态，权限沿用 10 的画布组合。
     """
 
-    permission_classes = [AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions]
+    permission_classes = [
+        PluginSpaceConsistencyPermission,
+        AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions,
+    ]
 
     def statuses(self, request, *args, **kwargs):
         """12 · 批量查询插件当前状态（画布内全部节点引用的插件身份一次性查）。"""

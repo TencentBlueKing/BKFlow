@@ -22,6 +22,7 @@
 | 参数名称 | 参数类型 | 必须 | 参数说明 |
 |--------------|--------|----|------------------------------------------------------------|
 | X-Bk-Tenant-Id | string | 否 | 多租户开启时全租户应用必填，单租户应用可省略；必须与资源空间租户一致 |
+| BKFLOW-TOKEN | string | 是 | 访问令牌，需通过 `/space/{space_id}/apply_token/` 申请；须为当前用户、当前空间的有效票据 |
 
 ### 接口参数
 
@@ -31,6 +32,8 @@
 | items | object[] | 是 | 插件身份列表，每项必填 plugin_type、plugin_code；source_key、plugin_version 可选（默认空串） |
 
 ### 请求参数示例
+
+请求地址：`POST /sdk/plugin_catalog/plugins/statuses/`
 
 ```json
 {

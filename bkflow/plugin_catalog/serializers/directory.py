@@ -104,7 +104,13 @@ class AiClassifySerializer(serializers.Serializer):
 
     - `content`：用户本次提的需求，追加到固定 prompt
     - `thread_id`：智能体会话 id，用户接着追问时带上，智能体读取历史记录
+    - `directories`：前端当前整页目录树（含未保存的新建/拖拽/改名），key 为目录 id 或临时 key
+    - `assignments`：前端当前插件归属；全量由后端数据库归属叠加本字段覆盖得出
     """
 
     content = serializers.CharField(required=False, allow_blank=True, default="", help_text=_("用户的需求内容"))
     thread_id = serializers.CharField(required=False, allow_blank=True, default="", help_text=_("智能体会话 id"))
+    directories = serializers.DictField(
+        required=False, allow_null=True, default=None, help_text=_("前端当前目录树；不传才回退数据库")
+    )
+    assignments = serializers.DictField(required=False, default=dict, help_text=_("前端插件归属变更"))

@@ -22,6 +22,7 @@ Returns exactly the same content as the space-configuration 4.1 `plugin_catalog_
 | Parameter | Type | Required | Description |
 |--------------|--------|----|------------------------------------------------------------|
 | X-Bk-Tenant-Id | string | No | Required for all-tenant apps when multi-tenancy is enabled; may be omitted by single-tenant apps; must match the resource space tenant |
+| BKFLOW-TOKEN | string | Yes | Access token issued by `/space/{space_id}/apply_token/`; must be valid for the current user and space |
 
 ### Endpoint parameters
 
@@ -32,7 +33,7 @@ Returns exactly the same content as the space-configuration 4.1 `plugin_catalog_
 ### Request example
 
 ```
-GET /api/plugin_catalog/plugins/migration_status/?space_id=1
+GET /sdk/plugin_catalog/plugins/migration_status/?space_id=1
 ```
 
 ### Response example

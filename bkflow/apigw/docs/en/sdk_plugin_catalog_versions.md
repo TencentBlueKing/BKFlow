@@ -22,6 +22,7 @@ Backs the "Plugin Version" dropdown in node configuration. Since builtin/bk_plug
 | Parameter | Type | Required | Description |
 |--------------|--------|----|------------------------------------------------------------|
 | X-Bk-Tenant-Id | string | No | Required for all-tenant apps when multi-tenancy is enabled; may be omitted by single-tenant apps; must match the resource space tenant |
+| BKFLOW-TOKEN | string | Yes | Access token issued by `/space/{space_id}/apply_token/`; must be valid for the current user and space |
 
 ### Endpoint parameters
 
@@ -35,7 +36,7 @@ Backs the "Plugin Version" dropdown in node configuration. Since builtin/bk_plug
 ### Request example
 
 ```
-GET /api/plugin_catalog/plugins/versions/?space_id=1&plugin_type=api&source_key=api_job&plugin_code=bk_http_request
+GET /sdk/plugin_catalog/plugins/versions/?space_id=1&plugin_type=api&source_key=api_job&plugin_code=bk_http_request
 ```
 
 ### Response example
