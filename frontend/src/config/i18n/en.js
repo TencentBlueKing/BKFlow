@@ -1708,6 +1708,7 @@ const en = {
   '该插件从未启用，暂无停用配置': 'This plugin has never been enabled and has no disable settings',
   'AI 暂无分类方案，请重试': 'No AI classification plan yet, please try again',
   移动至目标目录: 'Move to Target Category',
+  '已完成 AI智能分类，如需调整或撤回，可重新点击 <AI智能分类>': 'AI intelligent classification completed. If you need to adjust or revoke, click <AI intelligent classification> again',
 };
 
 export default en;
