@@ -147,10 +147,11 @@ class AiClassifyService:
     # ------------------------------------------------------------------ 解析 ----
 
     @classmethod
-    def _load_plugins_for_prompt(cls, space_id, plugin_keys):
+    def _load_plugins_for_prompt(cls, space_id, plugin_keys, current_assignments=None):
         """按插件身份列表取出「名称 + 描述」等上下文，给 prompt 用。
 
         一次批量查回来（逐个查的话，插件一多就是 N 次查询）。
+        `current_assignments` 传了就用它作为插件当前归属（前端编辑副本），否则读数据库。
         """
         plugin_keys = [plugin_key for plugin_key in plugin_keys if plugin_key.count(":") >= 2]
         query = Q()
@@ -160,7 +161,7 @@ class AiClassifyService:
         entry_by_key = {}
         if plugin_keys:
             for entry in SpacePluginCatalogEntry.objects.filter(query, space_id=space_id, is_deleted=False).only(
-                "plugin_type", "source_key", "plugin_code", "plugin_name", "plugin_desc", "directory_id"
+                "id", "plugin_type", "source_key", "plugin_code", "plugin_name", "plugin_desc", "directory_id"
             ):
                 key = f"{entry.plugin_type}:{entry.source_key}:{entry.plugin_code}"
                 entry_by_key[key] = entry
@@ -170,13 +171,17 @@ class AiClassifyService:
             entry = entry_by_key.get(plugin_key)
             if entry is None:
                 continue
+            if current_assignments is not None:
+                current_directory_id = current_assignments.get(str(entry.id), "")
+            else:
+                current_directory_id = str(entry.directory_id) if entry.directory_id else ""
             plugins.append(
                 {
                     "key": plugin_key,
                     "name": entry.plugin_name or entry.plugin_code,
                     "description": (entry.plugin_desc or "")[:200],
                     # 当前归属（08 整理场景让模型参考；08 之外恒为空串）
-                    "current_directory_id": str(entry.directory_id) if entry.directory_id else "",
+                    "current_directory_id": current_directory_id,
                 }
             )
         return plugins
@@ -207,39 +212,31 @@ class AiClassifyService:
     # ------------------------------------------------------------------ 校验 ----
 
     @classmethod
-    def _build_manage_prompt(cls, space_id, plugin_keys, content=None):
-        """拼给智能体的指令：现有目录 + 全部插件 + 完全重组的输出要求。
+    def _build_manage_prompt(cls, space_id, plugin_keys, content=None, directories=None, current_assignments=None):
+        """拼给智能体的指令：当前目录 + 全部插件 + 完全重组/回退的输出要求。
 
-        这次是**完全重组**：现有目录只是参考（合理可沿用 id、不合理就别放进结果=删除），
+        【当前目录】与【全部插件】的 `current_directory_id` 都来自调用方传入的**当前编辑
+        副本**（前端未保存的改动），不是数据库快照——用户撤回上一步后才能真正回到分类
+        前的状态。没传时才回退到数据库查询（兼容旧调用方）。
+
+        这次是**完全重组**：当前目录只是参考（合理可沿用 id、不合理就别放进结果=删除），
         全部插件都要重新给出归属。服务端对结果不再做"是否该删/是否合理"的裁剪，
         所以规则全部写在这里约束模型。
         `content` 是用户额外提的需求，追加到固定指令末尾一起发给智能体（优先级最高）。
         """
-        directories = list(
-            PluginDirectory.objects.filter(space_id=space_id)
-            .order_by("parent_id", "order", "id")
-            .only("id", "name", "parent_id")
-        )
-        parent_names = {directory.id: directory.name for directory in directories if directory.parent_id}
-        directories_text = json.dumps(
-            [
-                {
-                    "id": str(directory.id),
-                    "name": directory.name,
-                    "parent_id": str(directory.parent_id) if directory.parent_id else "",
-                    "parent_name": parent_names.get(directory.parent_id, ""),
-                    "level": 2 if directory.parent_id else 1,
-                }
-                for directory in directories
-            ],
+        if directories is not None:
+            directories_text = cls._render_directories_for_prompt(directories)
+        else:
+            directories_text = cls._load_directories_for_prompt(space_id)
+        plugins_text = json.dumps(
+            cls._load_plugins_for_prompt(space_id, plugin_keys, current_assignments=current_assignments),
             ensure_ascii=False,
         )
-        plugins_text = json.dumps(cls._load_plugins_for_prompt(space_id, plugin_keys), ensure_ascii=False)
 
         return (
             "你是「蓝鲸流程引擎」空间插件目录的整理助手。现在要对这个空间的插件目录做**完全重组**："
             "由你重新设计整套目录结构，把全部插件安排到合适的目录里。\n\n"
-            f"【现有目录（仅供参考，可以沿用、也可以删除重建）】\n{directories_text}\n\n"
+            f"【当前目录（用户正在编辑的状态，仅供参考，可以沿用、也可以删除重建）】\n{directories_text}\n\n"
             f"【全部插件】\n{plugins_text}\n\n"
             "【要求】\n"
             "1. 【全部插件】里的每一个插件都必须给出归属，不能遗漏：`directory_key` 填你最终目录树里的"
@@ -247,7 +244,7 @@ class AiClassifyService:
             "2. 最终的目录树全部放进 `directories` 数组，每一项含 `key`（新建目录用自定义标识如 \"d1\"；"
             "沿用现有目录就填它的 id）、`name`、`parent_key`（父目录的 key/id；一级目录用 null）。"
             "目录**最多两级**。\n"
-            "3. **删除目录不需要理由**：现有目录只要你不放进 `directories`，就等于删除它——不管它下面"
+            "3. **删除目录不需要理由**：当前目录只要你不放进 `directories`，就等于删除它——不管它下面"
             "原来有没有插件或子目录（插件会由你在 `classifications` 里重新安排）。不要保留名字是纯数字、"
             "纯编号或无意义的现有目录，重新建名字清晰的目录。\n"
             "4. `name` 是给用户看的目录显示名，必须用**简洁的中文业务描述**（如「作业执行」「主机管理」"
@@ -256,14 +253,60 @@ class AiClassifyService:
             "（如果用户在补充说明里明确要求某个目录用数字名，以用户要求为准。）\n"
             "5. 目录 key 用你自己的编号（d1/d2…）或想沿用的现有目录 id；插件 key 只能取自【全部插件】，"
             "不要编造。\n"
-            "6. 只输出下面这个 JSON，不要任何解释、前后缀文字或 markdown 代码块：\n"
+            "6. **回退/撤回**：如果用户在补充说明里要求撤回或回退（如「撤回上一步 AI 分类」「撤回所有"
+            "改动」「还原到上一次」），请结合对话历史还原到对应状态，并输出**该状态下完整的目录树和"
+            "全部插件归属**——不要把「回退」理解成只输出变化的部分；输出格式与要求 1/2 相同。\n"
+            "7. 只输出下面这个 JSON，不要任何解释、前后缀文字或 markdown 代码块：\n"
             '{"directories": [{"key": "d1", "name": "作业执行", "parent_key": null}],'
             ' "classifications": [{"key": "<插件 key>", "directory_key": "d1"}]}'
             + (f"\n\n【用户补充需求（优先级最高，与上面冲突时以这里为准）】\n{content}" if content else "")
         )
 
     @classmethod
-    def _validate_manage_plan(cls, space_id, plugin_keys, data):
+    def _load_directories_for_prompt(cls, space_id):
+        """兼容旧调用方：没有前端目录状态时从数据库读目录树。"""
+        directories = list(
+            PluginDirectory.objects.filter(space_id=space_id)
+            .order_by("parent_id", "order", "id")
+            .only("id", "name", "parent_id")
+        )
+        return cls._render_directories_for_prompt(
+            {
+                str(directory.id): {
+                    "id": str(directory.id),
+                    "name": directory.name,
+                    "parent_id": str(directory.parent_id) if directory.parent_id else "",
+                }
+                for directory in directories
+            }
+        )
+
+    @staticmethod
+    def _render_directories_for_prompt(directories):
+        """把目录文档渲染成 prompt 里的 JSON 文本。"""
+        parent_names = {
+            str(item.get("id") or key): item.get("name") or ""
+            for key, item in (directories or {}).items()
+            if isinstance(item, dict)
+        }
+        rendered = []
+        for key, item in (directories or {}).items():
+            if not isinstance(item, dict):
+                continue
+            parent_id = str(item.get("parent_id") or "").strip()
+            rendered.append(
+                {
+                    "id": str(item.get("id") or key),
+                    "name": item.get("name") or "",
+                    "parent_id": parent_id,
+                    "parent_name": parent_names.get(parent_id, ""),
+                    "level": 2 if parent_id else 1,
+                }
+            )
+        return json.dumps(rendered, ensure_ascii=False)
+
+    @classmethod
+    def _validate_manage_plan(cls, space_id, plugin_keys, data, directories=None):
         """把智能体的"完全重组"方案整理成目录文档结构——**不做合理性裁剪**。
 
         设计决定（完全重组）：规则全部写进 prompt 约束模型，服务端不再判断"这个目录
@@ -273,14 +316,19 @@ class AiClassifyService:
         - `parent_key` / `directory_key` 统一成字符串（AI 可能返回数字 id）
         - 给每个目录分配 `order`（前端整页保存需要；按 AI 给出的先后顺序）
 
-        现有目录里没出现在 AI `directories` 中的，即为删除（`omit_directory_ids`），
-        不再要求"必须是空目录"——完全重组下插件会由 AI 重新安排归属。
+        **删除基准取当前目录**：没出现在 AI `directories` 中的即为删除
+        （`omit_directory_ids`）。基准优先用前端传来的当前目录（含未保存的新建目录），
+        没传才回退数据库——否则用户刚手工新建的目录会被误算成"应删除"。
 
         仅保留一层最基本的防越界插件 key 不在【全部插件】范围内时忽略（这是幻觉，
         不是"合理性判断"；否则文档里会混入不存在的插件 id，前端保存会报错）。
         """
-        directories = list(PluginDirectory.objects.filter(space_id=space_id).only("id"))
-        existing_ids = {str(directory.id) for directory in directories}
+        if directories is not None:
+            existing_ids = {str(key) for key in directories}
+        else:
+            existing_ids = {
+                str(directory.id) for directory in PluginDirectory.objects.filter(space_id=space_id).only("id")
+            }
         valid_keys = set(plugin_keys)
 
         # ---------------------------------------------------- 目录树（原样采纳）----
@@ -374,7 +422,9 @@ class AiClassifyService:
     # ---------------------------------------------- 08 目录批量管理（AI 整理） ----
 
     @classmethod
-    def classify_for_directory_manage(cls, space_id, plugin_keys, content=None, thread_id=None):
+    def classify_for_directory_manage(
+        cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None
+    ):
         """
         08「目录批量管理」页的 AI 整理：让 AI 决定**目录结构 + 插件归属**。
 
@@ -386,6 +436,8 @@ class AiClassifyService:
         :param plugin_keys: list[str]，格式 "{plugin_type}:{source_key}:{plugin_code}"
         :param content: 用户额外提的需求，追加到固定 prompt 末尾
         :param thread_id: 智能体会话 id；传了就延续该会话（智能体读取历史记录）
+        :param directories: 当前目录树（前端编辑副本），用于 prompt 与删除基准
+        :param current_assignments: 全量当前插件归属，用于 prompt 参考
         :return: {
             "result": "patch"|"empty"|"error",
             "message": str,
@@ -407,22 +459,37 @@ class AiClassifyService:
             return empty
         try:
             return cls._request_manage_plan(
-                space_id=space_id, plugin_keys=plugin_keys, content=content, thread_id=thread_id
+                space_id=space_id,
+                plugin_keys=plugin_keys,
+                content=content,
+                thread_id=thread_id,
+                directories=directories,
+                current_assignments=current_assignments,
             )
         except Exception as exc:  # noqa: BLE001 统一兜底，不让未知异常中断调用方流程
             logger.exception("AI 目录整理请求失败: space_id=%s", space_id)
             return {**empty, "result": cls.RESULT_ERROR, "message": str(exc)}
 
     @classmethod
-    def _request_manage_plan(cls, space_id, plugin_keys, content=None, thread_id=None):
+    def _request_manage_plan(
+        cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None
+    ):
         """向智能体请求"目录结构 + 插件归属"的整理方案，并解析、校验。
 
         `thread_id` 传了就延续会话；智能体响应里的 `threadId` 会一起返回给调用方。
         """
-        prompt = cls._build_manage_prompt(space_id=space_id, plugin_keys=plugin_keys, content=content)
+        prompt = cls._build_manage_prompt(
+            space_id=space_id,
+            plugin_keys=plugin_keys,
+            content=content,
+            directories=directories,
+            current_assignments=current_assignments,
+        )
         resp = AiAgentClient.chat(prompt, thread_id=thread_id)
         data = cls._parse_json(resp["text"])
-        plan = cls._validate_manage_plan(space_id=space_id, plugin_keys=plugin_keys, data=data)
+        plan = cls._validate_manage_plan(
+            space_id=space_id, plugin_keys=plugin_keys, data=data, directories=directories
+        )
         plan["thread_id"] = resp["thread_id"]
         if plan["result"] == cls.RESULT_ERROR:
             return plan

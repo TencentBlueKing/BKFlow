@@ -24,6 +24,7 @@ Rule: a parameter is `kept` only when both its key and Chinese name are identica
 | Parameter | Type | Required | Description |
 |--------------|--------|----|------------------------------------------------------------|
 | X-Bk-Tenant-Id | string | No | Required for all-tenant apps when multi-tenancy is enabled; may be omitted by single-tenant apps; must match the resource space tenant |
+| BKFLOW-TOKEN | string | Yes | Access token issued by `/space/{space_id}/apply_token/`; must be valid for the current user and space |
 
 ### Endpoint parameters
 
@@ -35,6 +36,8 @@ Rule: a parameter is `kept` only when both its key and Chinese name are identica
 | current_inputs | object | No | Current node input values {key: value}, used for backfilling |
 
 ### Request example
+
+Request URL: `POST /sdk/plugin_catalog/plugins/version_diff/`
 
 ```json
 {
