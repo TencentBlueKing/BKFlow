@@ -100,7 +100,7 @@ class PluginCatalogMigrationService:
         return view
 
     @classmethod
-    def build_legacy_snapshot_view(cls, space_id, legacy_snapshot,migrated_by="admin",migrated_at=None):
+    def build_legacy_snapshot_view(cls, space_id, legacy_snapshot, migrated_by="admin", migrated_at=None):
         """把迁移时存的旧配置快照原始结构，转成前端能直接渲染成表格的结构。
 
         原始快照是内部结构（`space_plugin_config` 的原始 JSON），前端拿它

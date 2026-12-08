@@ -117,10 +117,8 @@ class TemplateManager(models.Manager):
                 copyed_snapshot = TemplateSnapshot.create_unpublished_snapshot(
                     copyed_pipeline_tree, operator, draft=True
                 )
-                reference_role = "draft"
             else:
                 copyed_snapshot = TemplateSnapshot.create_snapshot(copyed_pipeline_tree, operator, "1.0.0")
-                reference_role = "published"
             template.snapshot_id = copyed_snapshot.id
             template.updated_by = operator
             template.creator = operator

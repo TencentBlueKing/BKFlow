@@ -9,6 +9,7 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 import logging
+import uuid
 
 import requests
 from django.conf import settings
@@ -32,6 +33,10 @@ class AiAgentClient:
 
     响应是 **SSE 流式**（`Content-Type: text/event-stream`），每个事件一行 `data: {json}`；
     模型输出在 `TEXT_MESSAGE_CONTENT` 事件的**顶层 `delta`** 字段（增量片段，按顺序拼接）。
+
+    **会话（多轮对话）**：会话 ID 由调用方自定义并持有，随每次请求放在**请求体顶层**的
+    `thread_id`；智能体按它关联历史，同一个 ID 的后续轮次无需重传历史。智能体返回的
+    `threadId` 是服务端的 session_code，**不能**拿它当 `thread_id` 回去找会话。
     """
 
     # 智能体对话补全接口路径（挂在 `bp-{app_code}` 这个网关应用下）
@@ -97,13 +102,18 @@ class AiAgentClient:
     def build_payload(cls, prompt, thread_id=None):
         """请求体：`input` 是发给智能体的内容，`stream` 打开流式返回。
 
-        `thread_id` 是智能体会话 id：传了之后智能体会读取该会话的历史记录，
-        实现「用户接着追问」的多轮对话。
+        `thread_id` 是**会话 ID**，必须放在**请求体顶层**（与 `input` 同级）：
+        智能体按它关联会话历史，同一个 `thread_id` 的后续轮次只需传本轮 `input`，
+        服务端会自动延续历史。
+
+        另外 `thread_id` 必须是**调用方自定义**的稳定值：智能体只认"自己收到过的那个
+        自定义值"，拿它返回的 `threadId`（服务端 session_code）回去找是找不到会话的。
+        所以会话 ID 由调用方持有（见 `chat`），不要用智能体返回的值。
         """
-        execute_kwargs = {"stream": True}
+        payload = {"input": prompt, "execute_kwargs": {"stream": True}}
         if thread_id:
-            execute_kwargs["thread_id"] = thread_id
-        return {"chat_history": [], "execute_kwargs": execute_kwargs, "input": prompt}
+            payload["thread_id"] = thread_id
+        return payload
 
     @classmethod
     def chat(cls, prompt, timeout=None, thread_id=None):
@@ -113,19 +123,23 @@ class AiAgentClient:
         :param prompt: 发给智能体的内容（自然语言指令）
         :param timeout: 单次请求超时（秒），默认 `DEFAULT_TIMEOUT`
         :param thread_id: 已有会话 id；传了就延续该会话（智能体读取历史记录）
-        :return: `{"text": 智能体完整回复, "thread_id": 本次会话 id}`
+        :return: `{"text": 智能体完整回复, "thread_id": 会话 id}`
         :raises AgentNotConfigured: 环境变量未配置
         :raises requests.RequestException: 网络 / 网关异常
         """
         config = cls.get_config()
         url = cls.build_url(config["app_code"])
+        # 会话 id 由**调用方侧**持有：没传就生成一个，后续轮次原样带回来即可延续历史。
+        # 不能用智能体返回的 threadId —— 它是服务端的 session_code，拿它当自定义
+        # thread_id 回去找会话是找不到的（实测每轮都会变成新会话）。
+        session_id = thread_id or uuid.uuid4().hex
         logger.info(
-            "[智能体] 请求: url=%s, prompt_len=%s, thread_id=%s", url, len(prompt or ""), thread_id
+            "[智能体] 请求: url=%s, prompt_len=%s, thread_id=%s", url, len(prompt or ""), session_id
         )
         response = requests.post(
             url,
             headers=cls.build_headers(config),
-            json=cls.build_payload(prompt, thread_id=thread_id),
+            json=cls.build_payload(prompt, thread_id=session_id),
             timeout=timeout or cls.DEFAULT_TIMEOUT,
         )
         response.raise_for_status()
@@ -133,9 +147,13 @@ class AiAgentClient:
         # ISO-8859-1 解码导致中文乱码，这里显式按 UTF-8 解码。
         raw = response.content.decode("utf-8", errors="replace")
         text = cls.parse_sse_text(raw)
-        result = {"text": text, "thread_id": cls.parse_sse_thread_id(raw)}
-        logger.info("[智能体] 响应: text_len=%s, thread_id=%s", len(text), result["thread_id"])
-        return result
+        agent_thread_id = cls.parse_sse_thread_id(raw)
+        logger.info(
+            "[智能体] 响应: text_len=%s, thread_id=%s, agent_thread_id=%s", len(text), session_id, agent_thread_id
+        )
+        # 返回**调用方侧的会话 id**（不是智能体的 session_code）：前端把它带回来，
+        # 下一轮就能命中同一个会话，智能体因此能读到历史对话。
+        return {"text": text, "thread_id": session_id}
 
     THREAD_EVENT_TYPES = ("RUN_STARTED", "RUN_FINISHED")
 
@@ -182,4 +200,3 @@ class AiAgentClient:
             if delta:
                 chunks.append(delta)
         return "".join(chunks)
-

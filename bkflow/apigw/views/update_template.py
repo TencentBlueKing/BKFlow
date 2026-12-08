@@ -164,7 +164,6 @@ def update_template(request, space_id, template_id):
                         pipeline_tree=pipeline_tree,
                     )
 
-
                     # 添加发布记录
                     TemplateOperationRecord.objects.create(
                         operate_source=TemplateOperationSource.api.name,

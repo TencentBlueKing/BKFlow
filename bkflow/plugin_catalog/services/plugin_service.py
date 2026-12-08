@@ -384,7 +384,9 @@ class PluginService:
         return entry
 
     @classmethod
-    def cancel_recommend(cls, space_id, entry_id, operator="admin", operate_source=CatalogChangeSource.WEB, request_id=""):
+    def cancel_recommend(
+        cls, space_id, entry_id, operator="admin", operate_source=CatalogChangeSource.WEB, request_id=""
+    ):
         return cls.set_recommended(
             space_id,
             entry_id,
@@ -400,4 +402,3 @@ class PluginService:
             space_id=space_id, recommended=True, is_deleted=False
         ).order_by("id")
         return PluginQueryService.serialize_entries(space_id, list(entries))
-

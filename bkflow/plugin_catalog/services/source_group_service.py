@@ -24,7 +24,7 @@ from pipeline.component_framework.models import ComponentModel
 
 from bkflow.bk_plugin.models import BKPlugin
 from bkflow.plugin.constants import CATALOG_EXCLUDED_BUILTIN_CODES, WRAPPER_CODES
-from bkflow.plugin_catalog.models import PluginDirectory, PluginType
+from bkflow.plugin_catalog.models import PluginType
 from bkflow.space.configs import UniformApiConfig, UniformAPIConfigHandler
 from bkflow.space.models import SpaceConfig
 

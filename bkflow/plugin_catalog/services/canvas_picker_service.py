@@ -171,7 +171,9 @@ class PluginCanvasPickerService:
             # 非推荐项内部按最近同步时间倒序。
             # 两次 sort 是稳定排序——后一次是主键（是否推荐 + id），前一次的时间序在非推荐分组内保留。
             results.sort(key=lambda item: item.get("publish_time") or "", reverse=True)
-            results.sort(key=lambda item: (0 if item["recommended"] else 1, item["_entry_id"] if item["recommended"] else 0))
+            results.sort(
+                key=lambda item: (0 if item["recommended"] else 1, item["_entry_id"] if item["recommended"] else 0)
+            )
         # publish_time / _entry_id 只用于排序，不出现在接口响应里
         for item in results:
             item.pop("publish_time", None)

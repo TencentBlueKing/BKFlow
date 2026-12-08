@@ -29,7 +29,11 @@ class TestSyncApi:
     @patch("bkflow.plugin_catalog.services.sync_service.OpenPluginCatalogService")
     def test_sync_api_covers_all_protocol_versions_without_filtering(self, mock_service):
         """V2/V3（无 wrapper_version）与 V4 插件应被一视同仁地写入 SpacePluginCatalogEntry。"""
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v2_plugin": ("V2 插件", "V2 描述"), "v4_plugin": ("V4 插件", "V4 描述")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v2_plugin": ("V2 插件", "V2 描述"), "v4_plugin": ("V4 插件", "V4 描述")}},
+            "failures": {},
+            "generations": {},
+        }
 
         stat = PluginCatalogSyncService.sync_api(space_id=1)
 
@@ -48,7 +52,11 @@ class TestSyncApi:
         现场响应的 schema 里 `name` 是所有协议版本都有的必填字段；此前实现回查只收录
         V4 的展示缓存表，导致 V2/V3 插件的名称与描述永远写不进目录条目表。
         """
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v2_plugin": ("V2 插件", "V2 描述"), "v4_plugin": ("V4 插件", "V4 描述")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v2_plugin": ("V2 插件", "V2 描述"), "v4_plugin": ("V4 插件", "V4 描述")}},
+            "failures": {},
+            "generations": {},
+        }
 
         PluginCatalogSyncService.sync_api(space_id=1)
 
@@ -62,24 +70,38 @@ class TestSyncApi:
     @patch("bkflow.plugin_catalog.services.sync_service.OpenPluginCatalogService")
     def test_sync_api_refreshes_metadata_when_source_renames_plugin(self, mock_service):
         """来源侧改了插件名/描述后，下一次同步应把新值刷新到已有条目上。"""
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v4_plugin": ("旧名称", "旧描述")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v4_plugin": ("旧名称", "旧描述")}},
+            "failures": {},
+            "generations": {},
+        }
         PluginCatalogSyncService.sync_api(space_id=1)
 
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v4_plugin": ("新名称", "新描述")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v4_plugin": ("新名称", "新描述")}},
+            "failures": {},
+            "generations": {},
+        }
         PluginCatalogSyncService.sync_api(space_id=1)
 
-        entry = SpacePluginCatalogEntry.objects.get(
-            space_id=1, plugin_type=PluginType.API, plugin_code="v4_plugin"
-        )
+        entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_type=PluginType.API, plugin_code="v4_plugin")
         assert (entry.plugin_name, entry.plugin_desc) == ("新名称", "新描述")
 
     @patch("bkflow.plugin_catalog.services.sync_service.OpenPluginCatalogService")
     def test_sync_api_invalidates_entries_when_source_still_configured_but_plugin_disappears(self, mock_service):
         """同一来源仍配置着，但某个插件从返回清单里消失，应被标记失效。"""
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v4_plugin": ("V4 插件", ""), "v2_plugin": ("V2 插件", "")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v4_plugin": ("V4 插件", ""), "v2_plugin": ("V2 插件", "")}},
+            "failures": {},
+            "generations": {},
+        }
         PluginCatalogSyncService.sync_api(space_id=1)
 
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v4_plugin": ("V4 插件", "")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v4_plugin": ("V4 插件", "")}},
+            "failures": {},
+            "generations": {},
+        }
         stat = PluginCatalogSyncService.sync_api(space_id=1)
 
         assert stat["invalidated"] == 1
@@ -92,7 +114,11 @@ class TestSyncApi:
         来源整体配置被删除（不再出现在同步结果里）后，该来源下此前已经生成的目录条目应被
         级联标记失效，不能因为旧的缓存表数据而被忽略。
         """
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v4_plugin": ("V4 插件", "")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v4_plugin": ("V4 插件", "")}},
+            "failures": {},
+            "generations": {},
+        }
         PluginCatalogSyncService.sync_api(space_id=1)
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_type=PluginType.API, plugin_code="v4_plugin")
         assert entry.status != PluginCatalogStatus.EXPIRED
@@ -108,7 +134,11 @@ class TestSyncApi:
     @patch("bkflow.plugin_catalog.services.sync_service.OpenPluginCatalogService")
     def test_sync_api_revives_entry_when_plugin_reappears(self, mock_service):
         """失效后若插件又重新出现在来源清单里，应唤醒回失效前的状态。"""
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v4_plugin": ("V4 插件", "")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v4_plugin": ("V4 插件", "")}},
+            "failures": {},
+            "generations": {},
+        }
         PluginCatalogSyncService.sync_api(space_id=1)
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_type=PluginType.API, plugin_code="v4_plugin")
         entry.status = PluginCatalogStatus.ENABLE
@@ -119,7 +149,11 @@ class TestSyncApi:
         entry.refresh_from_db()
         assert entry.status == PluginCatalogStatus.EXPIRED
 
-        mock_service.sync_space_plugins_with_meta.return_value = {"sources": {"sops": {"v4_plugin": ("V4 插件", "")}}, "failures": {}, "generations": {}}
+        mock_service.sync_space_plugins_with_meta.return_value = {
+            "sources": {"sops": {"v4_plugin": ("V4 插件", "")}},
+            "failures": {},
+            "generations": {},
+        }
         PluginCatalogSyncService.sync_api(space_id=1)
         entry.refresh_from_db()
         assert entry.status == PluginCatalogStatus.ENABLE
@@ -173,7 +207,10 @@ class TestSyncApi:
         # 未耗尽：不失效
         stat = PluginCatalogSyncService.sync_api(space_id=1)
         assert stat["invalidated"] == 0
-        assert SpacePluginCatalogEntry.objects.get(space_id=1, plugin_code="v4_plugin").status == PluginCatalogStatus.ENABLE
+        assert (
+            SpacePluginCatalogEntry.objects.get(space_id=1, plugin_code="v4_plugin").status
+            == PluginCatalogStatus.ENABLE
+        )
 
         # 耗尽：3 次失败后失效（带 pre_invalid_status 供恢复）
         for i in range(3):

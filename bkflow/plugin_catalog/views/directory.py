@@ -118,4 +118,3 @@ class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGe
                 assignments=body_ser.validated_data.get("assignments") or {},
             )
         )
-
