@@ -137,13 +137,14 @@
                   :selectable-level="moveSelectableLevel"
                   :show-unclassified="moveShowUnclassified"
                   :exclude-ids="moveExcludeIds"
+                  :show-ai-recommend="false"
                   @select="handleMoveTo" />
               </template>
             </bk-popover>
           </span>
           <span class="tool-divider" />
           <span
-            v-bk-tooltips="{ content: $t('无法在目录管理处删除插件'), disabled: !hasCheckedPlugin }"
+            v-bk-tooltips="{ content: $t('无法在目录管理处删除插件'), disabled: aiSmartLoading || !hasCheckedPlugin }"
             class="del-btn-wrap">
             <bk-button
               class="tool-btn"
@@ -701,7 +702,7 @@ export default {
     },
     deleteDisabled() {
       // 仅勾选目录时可删除
-      return !this.hasCheckedCategory || this.hasCheckedPlugin;
+      return !this.hasCheckedCategory || this.hasCheckedPlugin || this.aiSmartLoading;
     },
 
     // 删除弹窗标题：单个目录显示名称，多个显示数量
@@ -1617,8 +1618,9 @@ export default {
         name: '',
       };
       this.createDialogVisible = true;
-      // 打开时清空上一次遗留的校验错误
-      this.$nextTick(this.$refs?.createCategoryFormRef.clearError());
+      this.$nextTick(() => {
+        this.$refs.createCategoryFormRef?.clearError();
+      });
     },
     // 目录名是否与同级已有目录重名
     isDuplicateName(name) {
@@ -1631,7 +1633,7 @@ export default {
         .some(item => item.name.trim().toLowerCase() === keyword);
     },
     resetCreateForm() {
-      this.$refs?.createCategoryFormRef.clearError();
+      this.$refs.createCategoryFormRef?.clearError();
       this.createForm = {
         parentId: '',
         name: '',
