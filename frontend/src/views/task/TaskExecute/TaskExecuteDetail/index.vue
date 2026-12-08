@@ -54,14 +54,9 @@
             const constants = resp?.data ?? {};
             return Object.keys(constants).map(key => ({ key, value: constants[key] }));
           },
-          fetchTaskNodeDetail: async (params) => {
-            const resp = await canvasEditorApi.fetchTaskNodeDetail(params);
-            return resp?.data ?? resp;
-          },
-          fetchTaskNodeLog: async (params) => {
-            const resp = await canvasEditorApi.fetchTaskNodeLog(params);
-            return resp?.data ?? resp;
-          },
+          // 循环体按次查看：编排统一在 SDK，宿主只提供底层批量接口
+          getBatchTaskPipeline: params => canvasEditorApi.getBatchTaskPipeline({ ...params, space_id: Number(this.spaceId) }),
+          getBatchTaskStates: params => canvasEditorApi.getBatchTaskStates({ ...params, space_id: Number(this.spaceId) }),
         };
       },
     },

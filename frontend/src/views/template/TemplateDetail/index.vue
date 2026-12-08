@@ -9,6 +9,7 @@
       :initial-location="initialLocation"
       :api-config="tplCanvasEditorApiConfig"
       :permissions="permissions"
+      :flow-versioning="isEnableVersionManage"
       :enable-version-management="isEnableVersionManage"
       :flow-version="compVersion"
       :on-execute-success="onFlowExecuteSuccess"
