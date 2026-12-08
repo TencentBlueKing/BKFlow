@@ -213,17 +213,19 @@ class AiClassifyService:
 
     @classmethod
     def _build_manage_prompt(cls, space_id, plugin_keys, content=None, directories=None, current_assignments=None):
-        """拼给智能体的指令：当前目录 + 全部插件 + 完全重组/回退的输出要求。
+        """拼给智能体的指令：当前目录 + 全部插件 + 重新整理/回退的输出要求。
 
         【当前目录】与【全部插件】的 `current_directory_id` 都来自调用方传入的**当前编辑
         副本**（前端未保存的改动），不是数据库快照——用户撤回上一步后才能真正回到分类
         前的状态。没传时才回退到数据库查询（兼容旧调用方）。
 
-        这次是**完全重组**：当前目录只是参考（合理可沿用 id、不合理就别放进结果=删除），
-        全部插件都要重新给出归属。服务端对结果不再做"是否该删/是否合理"的裁剪，
-        所以规则全部写在这里约束模型。
         `content` 是用户额外提的需求，追加到固定指令末尾一起发给智能体（优先级最高）。
+
+        **意图判断交给智能体**：用户是要"重新整理"还是"回退/还原"，由模型读【用户补充需求】
+        自己判断（要求 6 就是回退时的执行细则）。
         """
+        content = content or ""
+
         if directories is not None:
             directories_text = cls._render_directories_for_prompt(directories)
         else:
@@ -234,16 +236,24 @@ class AiClassifyService:
         )
 
         return (
-            "你是「蓝鲸流程引擎」空间插件目录的整理助手。现在要对这个空间的插件目录做**完全重组**："
-            "由你重新设计整套目录结构，把全部插件安排到合适的目录里。\n\n"
-            f"【当前目录（用户正在编辑的状态，仅供参考，可以沿用、也可以删除重建）】\n{directories_text}\n\n"
+            "你是「蓝鲸流程引擎」空间插件目录的整理助手。请先读【用户补充需求】里用户的意图，"
+            "再按对应方式处理：\n"
+            " - 用户要**重新整理**这套目录 → 按【要求】1~5 执行：重新设计目录结构，"
+            "并把全部插件安排到合适的目录里；\n"
+            " - 用户要**回退 / 撤回 / 还原**到之前某一版 → 按【要求】6 的「覆盖模式」执行："
+            "把那一版的状态原样还原，**不要重新设计目录结构、不要重新命名、不要自选目录 key、"
+            "不要删除目录**。\n"
+            "用户没有表达回退意图时，按重新整理处理。\n\n"
+            "【当前目录（用户正在编辑的状态；重新整理时它是基线，可沿用也可删除重建；"
+            "回退时它是要还原回去的那一版）】\n"
+            f"{directories_text}\n\n"
             f"【全部插件】\n{plugins_text}\n\n"
             "【要求】\n"
             "1. 【全部插件】里的每一个插件都必须给出归属，不能遗漏：`directory_key` 填你最终目录树里的"
-            " `key`（新建目录的 key，或你想沿用的现有目录 id）；确实没有合适目录时用 null（未分类）。\n"
+            " `key`（新建目录的 key，或你想沿用的现有目录的 `key`）；确实没有合适目录时用 null（未分类）。\n"
             "2. 最终的目录树全部放进 `directories` 数组，每一项含 `key`（新建目录用自定义标识如 \"d1\"；"
-            "沿用现有目录就填它的 id）、`name`、`parent_key`（父目录的 key/id；一级目录用 null）。"
-            "目录**最多两级**。\n"
+            "沿用现有目录就填【当前目录】里它的 `key`）、`name`、`parent_key`（父目录的 `key`；一级目录用 null）、"
+            "`order`（同级目录排序号，1、2、3…）。目录**最多两级**。\n"
             "3. **删除目录不需要理由**：当前目录只要你不放进 `directories`，就等于删除它——不管它下面"
             "原来有没有插件或子目录（插件会由你在 `classifications` 里重新安排）。不要保留名字是纯数字、"
             "纯编号或无意义的现有目录，重新建名字清晰的目录。\n"
@@ -251,16 +261,43 @@ class AiClassifyService:
             "「数据采集」），2～20 个字，能让人一眼看懂这个目录放什么；**禁止留空、禁止纯数字或编号**"
             "（如 \"1\"、\"234\"）、禁止无意义的占位文字（如 \"目录1\"、\"新目录\"）。"
             "（如果用户在补充说明里明确要求某个目录用数字名，以用户要求为准。）\n"
-            "5. 目录 key 用你自己的编号（d1/d2…）或想沿用的现有目录 id；插件 key 只能取自【全部插件】，"
+            "5. 目录 key 用你自己的编号（d1/d2…）或想沿用的现有目录的 `key`；插件 key 只能取自【全部插件】，"
             "不要编造。\n"
-            "6. **回退/撤回**：如果用户在补充说明里要求撤回或回退（如「撤回上一步 AI 分类」「撤回所有"
-            "改动」「还原到上一次」），请结合对话历史还原到对应状态，并输出**该状态下完整的目录树和"
-            "全部插件归属**——不要把「回退」理解成只输出变化的部分；输出格式与要求 1/2 相同。\n"
+            "6. **回退/撤回（覆盖模式）**：当用户要求的是「回到之前某一版的样子」——不管他用的"
+            "是什么说法（撤回 / 回退 / 还原 / 撤销 / 恢复到之前 / 退回去 / 按我动手之前的状态 / "
+            "revert…）——**本条覆盖要求 1~5 中「重新设计目录结构 / 重新命名 / 自选目录 key / "
+            "删除目录」的全部内容**，此时你只做一件事：把对话历史里对应那一版的状态"
+            "**原样吐回**。\n"
+            "   - 目录：把该版【当前目录】里的条目逐条原样输出——`key` 填它的 `key`、`name` 填它的 `name`、"
+            "`parent_key` 填它的 `parent_key`（无父级填 null）、`order` 填它的 `order`。"
+            "**不得改写目录名、不得重新编号、不得增删任何目录、不得出现 new_ 开头的 key。**\n"
+            "   - 插件归属：把该版【全部插件】里每个插件的 `current_directory_id` 原样作为该插件的 "
+            "`directory_key` 输出，**不得调整任何插件的归属**。\n"
+            "   - 用户说的「上一步 / 上一次」指上一轮的状态，「最初 / 最开始 / 原来 / 动手之前」"
+            "指第一轮的状态。\n"
+            "   - 输出格式与要求 1/2 相同。\n"
             "7. 只输出下面这个 JSON，不要任何解释、前后缀文字或 markdown 代码块：\n"
-            '{"directories": [{"key": "d1", "name": "作业执行", "parent_key": null}],'
+            '{"directories": [{"key": "d1", "name": "作业执行", "parent_key": null, "order": 1}],'
             ' "classifications": [{"key": "<插件 key>", "directory_key": "d1"}]}'
             + (f"\n\n【用户补充需求（优先级最高，与上面冲突时以这里为准）】\n{content}" if content else "")
         )
+
+    # AI 偶尔会用字符串 "null"/"none"/"undefined" 代替 JSON null，这里统一归一成 None
+    _NULL_SENTINELS = {"", "null", "none", "undefined", "nil", "nan"}
+
+    @classmethod
+    def _normalize_key(cls, value):
+        """把 AI 返回的 key 类字段归一成字符串；"null" 之类的哨兵字符串归一成 None。
+
+        AI 返回 `{"parent_key": "null"}` 时，若不归一会把字符串 "null" 当成目录 key 存进去，
+        目录树就多出一个叫 "null" 的悬空父级。
+        """
+        if value is None or isinstance(value, bool):
+            return None
+        text = str(value).strip()
+        if not text or text.lower() in cls._NULL_SENTINELS:
+            return None
+        return text
 
     @classmethod
     def _load_directories_for_prompt(cls, space_id):
@@ -268,7 +305,7 @@ class AiClassifyService:
         directories = list(
             PluginDirectory.objects.filter(space_id=space_id)
             .order_by("parent_id", "order", "id")
-            .only("id", "name", "parent_id")
+            .only("id", "name", "parent_id", "order")
         )
         return cls._render_directories_for_prompt(
             {
@@ -276,6 +313,7 @@ class AiClassifyService:
                     "id": str(directory.id),
                     "name": directory.name,
                     "parent_id": str(directory.parent_id) if directory.parent_id else "",
+                    "order": directory.order,
                 }
                 for directory in directories
             }
@@ -283,24 +321,29 @@ class AiClassifyService:
 
     @staticmethod
     def _render_directories_for_prompt(directories):
-        """把目录文档渲染成 prompt 里的 JSON 文本。"""
-        parent_names = {
-            str(item.get("id") or key): item.get("name") or ""
-            for key, item in (directories or {}).items()
-            if isinstance(item, dict)
-        }
+        """
+        把目录文档渲染成 prompt 里的 JSON 文本。
+        - `key`：目录在当前目录文档里的键（现有目录 = 数据库 id，新建目录 = 前端临时 key）
+        - `parent_key`：父目录的同一套键；父级不在文档内时按顶层处理（null）
+        - `order`：同级目录排序号
+        """
+        doc = {str(key): item for key, item in (directories or {}).items() if isinstance(item, dict)}
         rendered = []
-        for key, item in (directories or {}).items():
-            if not isinstance(item, dict):
-                continue
-            parent_id = str(item.get("parent_id") or "").strip()
+        for key, item in doc.items():
+            parent_key = str(item.get("parent_id") or "").strip()
+            if parent_key and parent_key not in doc:
+                # 父级不在当前目录文档里（正常不会出现），按顶层处理，别给模型悬空父级
+                parent_key = ""
+            try:
+                order = int(item.get("order"))
+            except (TypeError, ValueError):
+                order = 0
             rendered.append(
                 {
-                    "id": str(item.get("id") or key),
+                    "key": key,
                     "name": item.get("name") or "",
-                    "parent_id": parent_id,
-                    "parent_name": parent_names.get(parent_id, ""),
-                    "level": 2 if parent_id else 1,
+                    "parent_key": parent_key or None,
+                    "order": order,
                 }
             )
         return json.dumps(rendered, ensure_ascii=False)
@@ -311,10 +354,14 @@ class AiClassifyService:
 
         设计决定（完全重组）：规则全部写进 prompt 约束模型，服务端不再判断"这个目录
         该不该删/名字合不合理/层级对不对"，AI 给出的目录树和插件归属原样采纳。
-        这里只做两类必要的结构整理：
+        这里只做三类必要的结构整理：
 
-        - `parent_key` / `directory_key` 统一成字符串（AI 可能返回数字 id）
-        - 给每个目录分配 `order`（前端整页保存需要；按 AI 给出的先后顺序）
+        - `parent_key` / `directory_key` 统一成字符串（AI 可能返回数字 id）；
+          AI 用字符串 "null"/"none"/"undefined" 代替 JSON null 时统一归一成 None
+          （否则会被当成一个叫 "null" 的目录 key 存进去）
+        - 给每个目录分配 `order`（前端整页保存需要）：AI 给了就沿用（回退时才能
+          原样还原排序），没给就按同父级下的出现顺序补同级序号 1、2、3…
+        - `classifications` 里指向"不存在的目录"的 `directory_key` 不采纳（悬空引用）
 
         **删除基准取当前目录**：没出现在 AI `directories` 中的即为删除
         （`omit_directory_ids`）。基准优先用前端传来的当前目录（含未保存的新建目录），
@@ -333,18 +380,32 @@ class AiClassifyService:
 
         # ---------------------------------------------------- 目录树（原样采纳）----
         directories_out = []
-        for index, item in enumerate(data.get("directories") or []):
+        for item in data.get("directories") or []:
             if not isinstance(item, dict):
                 continue
-            key = str(item.get("key") or "").strip()
+            key = cls._normalize_key(item.get("key"))
             if not key:
                 continue
             name = str(item.get("name") or "").strip()
-            parent_key = item.get("parent_key")
-            parent_key = str(parent_key).strip() if parent_key not in (None, "") else None
+            parent_key = cls._normalize_key(item.get("parent_key"))
+            try:
+                order = int(item.get("order"))
+            except (TypeError, ValueError):
+                order = 0
             directories_out.append(
-                {"key": key, "name": name, "parent_key": parent_key, "order": index + 1}
+                {"key": key, "name": name, "parent_key": parent_key, "order": max(order, 0)}
             )
+
+        # 同级序号兜底：AI 没给 order（或给了 0）时，按同父级下的出现顺序补 1、2、3…
+        sibling_counter = {}
+        for item in directories_out:
+            parent_key = item["parent_key"]
+            next_order = sibling_counter.get(parent_key, 0) + 1
+            if item["order"] > 0:
+                sibling_counter[parent_key] = max(next_order, item["order"])
+            else:
+                sibling_counter[parent_key] = next_order
+                item["order"] = next_order
 
         # 现有目录中未被 AI 保留的 = 删除（不判断是否空目录/是否有子目录）
         kept_keys = {item["key"] for item in directories_out}
@@ -358,11 +419,20 @@ class AiClassifyService:
             key = item.get("key")
             if key not in valid_keys:
                 continue  # 插件 key 不在本次范围内 = 模型幻觉，忽略
-            directory_key = item.get("directory_key")
-            if directory_key is None or directory_key == "":
-                assignments[key] = None
+            directory_key = cls._normalize_key(item.get("directory_key"))
+            if directory_key is None:
+                assignments[key] = None  # 模型明确表示"未分类"
                 continue
-            assignments[key] = str(directory_key)
+            if kept_keys and directory_key not in kept_keys:
+                # 悬空引用：指向的目录既没被保留也不在 AI 给出的目录树里，采纳了会让
+                # 前端保存时引用到不存在的目录。这条不采纳，插件保持当前归属。
+                logger.warning(
+                    "AI 目录整理返回的插件归属指向不存在的目录，已忽略: plugin_key=%s, directory_key=%s",
+                    key,
+                    directory_key,
+                )
+                continue
+            assignments[key] = directory_key
 
         return {
             "result": cls.RESULT_PATCH,
@@ -426,7 +496,7 @@ class AiClassifyService:
         cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None
     ):
         """
-        08「目录批量管理」页的 AI 整理：让 AI 决定**目录结构 + 插件归属**。
+        让 AI 决定**目录结构 + 插件归属**。
 
         与普通分类建议（`classify`）的差别：这里 AI 还可以
         - **新建目录**：现有目录装不下时自己造一个；

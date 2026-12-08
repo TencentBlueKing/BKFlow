@@ -569,7 +569,6 @@ class DirectoryService:
         result["uncategorized"] = uncategorized_total
         return result
 
-
     @staticmethod
     def _get_directory_or_404(space_id, directory_id, for_update=False):
         queryset = PluginDirectory.objects.filter(space_id=space_id, pk=directory_id)
@@ -585,9 +584,7 @@ class DirectoryService:
     @classmethod
     def ai_classify(cls, space_id, content=None, thread_id=None, directories=None, assignments=None):
         """
-        AI 智能分类建议（整理场景），复用 06 新插件策略同一个 `AiClassifyService`。
-
-        默认整理**该空间全部未分类插件**（目录为空的那些），不需要前端圈定范围。
+        AI 智能分类（批量整理目录和插件场景）
 
         :param content: 用户额外提的需求，追加到固定 prompt 末尾
         :param thread_id: 智能体会话 id；传了就延续该会话（智能体读取历史记录）
@@ -607,8 +604,6 @@ class DirectoryService:
 
         - `result` / `message`：AI 调用状态
         - `thread_id`：本次会话 id，用户接着追问时传回本接口
-
-        AI 新建目录用临时 key；接口本身不写库，用户确认后随 `manage_save` 整页提交。
         """
         queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
         entries = list(queryset.only("id", "plugin_type", "source_key", "plugin_code", "directory_id"))
@@ -687,6 +682,7 @@ class DirectoryService:
 
         # --- 插件归属：基线=前端当前归属（含未保存改动），AI 分配的再覆盖 ---
         assignments = plan.get("assignments") or {}
+        valid_directory_keys = set(directories.keys())
         entries = list(
             SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False).only(
                 "id", "plugin_type", "source_key", "plugin_code"
@@ -704,6 +700,11 @@ class DirectoryService:
                 if key in assignments:
                     # directory_key 为 None 表示建议放「未分类」
                     plugin["directory_id"] = assignments[key] or ""
+            # 兜底：最终归属指向的目录在最终目录树里不存在（被 AI 删掉了 / 悬空引用）
+            # → 归到「未分类」，否则前端整页保存会把插件挂到不存在的目录上
+            directory_id = str(plugin["directory_id"] or "")
+            if directory_id and directory_id not in valid_directory_keys:
+                plugin["directory_id"] = ""
             plugins.append(plugin)
 
         return {

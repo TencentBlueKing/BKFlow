@@ -76,7 +76,11 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             "keyword": data["keyword"],
         }
         result = PluginQueryService.list_entries(
-            status=data["status"], ordering=data["ordering"], page=data["page"], page_size=data["page_size"], **common_filters
+            status=data["status"],
+            ordering=data["ordering"],
+            page=data["page"],
+            page_size=data["page_size"],
+            **common_filters,
         )
         result["status_counts"] = PluginQueryService.get_status_counts(**common_filters)
         result["filter_options"] = PluginQueryService.get_filter_options(
@@ -141,7 +145,6 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         ser.is_valid(raise_exception=True)
         return Response(PluginService.list_recommend(space_id=ser.validated_data["space_id"]))
 
-    #### 单个插件的操作
     @action(detail=True, methods=["POST"], url_path="update_plugin")
     def update_plugin(self, request, pk=None):
         """
