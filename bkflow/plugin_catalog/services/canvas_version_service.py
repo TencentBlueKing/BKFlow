@@ -29,7 +29,7 @@ from bkflow.plugin_catalog.models import PluginType
 logger = logging.getLogger(__name__)
 
 
-class PluginVersionDiffService:
+class PluginCanvasVersionService:
     """
     版本切换 / 换插件 的参数差异计算。
 

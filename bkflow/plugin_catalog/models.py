@@ -26,15 +26,7 @@ from bkflow.utils.models import CommonModel
 
 class PluginType:
     """
-    统一插件类型口径：builtin/bk_plugin/api 三类，与 PluginSchemaService 内部的
-    component/remote_plugin/uniform_api 口径存在映射关系。
-
-    注意：uniform_api（API 插件）内部存在 V2/V3/旧协议 与 V4（wrapper_version=="v4.0.0"）
-    两种协议世代，但统一用 API 这一个 plugin_type 值表示，不按协议版本拆分类型。两者的区别
-    只影响"画布展示时走缓存读还是现场请求"（见 bkflow/pipeline_plugins/query/uniform_api/
-    uniform_api.py 的 catalog_mode 分支），**不影响**是否能被本插件目录精细化管理——
-    PluginCatalogSyncService.sync_api 通过 OpenPluginCatalogService.sync_space_plugins_with_meta
-    现场拉取每个来源的完整插件清单（不按 wrapper_version 过滤），统一为 V2/V3/V4 生成
+    统一插件类型口径：builtin/bk_plugin/api 三类
     SpacePluginCatalogEntry 记录。
     """
 
@@ -117,8 +109,8 @@ class PluginDirectory(models.Model):
         default=0,
         help_text=_(
             "目录之间的排序号：同一个父目录下的同级目录按本字段升序排列，越小越靠前。"
-            "只影响目录本身的先后（设计稿 8.png 的拖拽排序），"
-            "与目录内插件的排列顺序无关——插件在目录内的展示顺序不由本字段决定。"
+            "只影响目录本身的先后，与目录内插件的排列顺序无关——"
+            "插件在目录内的展示顺序不由本字段决定。"
         ),
     )
     create_time = models.DateTimeField(_("创建时间"), auto_now_add=True)

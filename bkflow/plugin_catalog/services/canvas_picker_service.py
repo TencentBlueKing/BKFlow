@@ -1,4 +1,4 @@
-"""
+﻿"""
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
 Copyright (C) 2024 THL A29 Limited,
@@ -21,13 +21,13 @@ import logging
 
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginDirectory, PluginType, SpacePluginCatalogEntry
-from bkflow.plugin_catalog.services.query_service import PluginCatalogQueryService
+from bkflow.plugin_catalog.services.plugin_query_service import PluginQueryService
 from bkflow.utils.strings import pinyin_sort_key
 
 logger = logging.getLogger(__name__)
 
 
-class PluginPickerService:
+class PluginCanvasPickerService:
     """
     画布统一选择列表：供流程画布「选择插件」面板使用，只返回可用(visible)的插件。
 
@@ -36,7 +36,7 @@ class PluginPickerService:
 
     两处刻意不写成两套平行实现：管理侧与画布侧都基于同一张 `SpacePluginCatalogEntry` 表，
     状态枚举只有 `PluginCatalogStatus` 一处定义，区别仅在状态过滤条件——
-    `PluginCatalogQueryService.list_entries`（管理侧，看全部状态）与本类（画布侧，只看 visible）。
+    `PluginQueryService.list_entries`（管理侧，看全部状态）与本类（画布侧，只看 visible）。
     """
 
     DEFAULT_PAGE_SIZE = 20
@@ -58,7 +58,7 @@ class PluginPickerService:
         entries = cls._list_visible_entries(space_id, directory_id=directory_id, plugin_type=plugin_type)
 
         directory_paths = cls._load_directory_paths(space_id)
-        ref_stats = PluginCatalogQueryService.bulk_get_ref_counts(space_id)
+        ref_stats = PluginQueryService.bulk_get_ref_counts(space_id)
 
         results = []
         for entry in entries:
@@ -83,7 +83,7 @@ class PluginPickerService:
                     # 目录条目没有独立的"发布时间"字段，这里用最近一次来源同步时间近似，
                     # 仅用于排序，不对外返回。
                     "publish_time": entry.last_synced_at,
-                    # 推荐项内部按 id 升序（即"设为推荐的先后顺序"，与接口 3 空间推荐列表一致），
+                    # 推荐项内部按 id 升序（即"设为推荐的先后顺序"，与空间推荐列表一致），
                     # 仅用于排序，不对外返回。
                     "_entry_id": entry.id,
                 }
@@ -101,8 +101,8 @@ class PluginPickerService:
             "page_size": page_size,
             "results": results[start : start + page_size],
             # 左侧目录树 + 计数：口径与右侧列表一致（只算 enable），
-            # 避免前端再调接口 1.1 拿到「含已失效」的全量计数，导致两处数字对不上。
-            "directories": PluginCatalogQueryService.get_directory_tree(
+            # 避免前端再调概要接口拿到「含已失效」的全量计数，导致两处数字对不上。
+            "directories": PluginQueryService.get_directory_tree(
                 space_id, status=PluginCatalogStatus.ENABLE
             ),
         }
@@ -151,15 +151,15 @@ class PluginPickerService:
     def _load_directory_paths(space_id):
         """目录最多两级，直接拼父子 name；未分类返回空数组。
 
-        与列表页（接口 2）共用同一份实现，保证两个接口的目录路径口径一致。
+        与插件列表页共用同一份实现，保证两个接口的目录路径口径一致。
         """
-        return PluginCatalogQueryService.directory_paths(space_id)
+        return PluginQueryService.directory_paths(space_id)
 
     @staticmethod
     def _sort_results(results, ordering):
         ordering = ordering or "recommend"
         if ordering == "name":
-            # 中文按拼音排（设计稿「中文名称 ↑ A-Z」），不是 Unicode 码位序
+            # 中文按拼音排，不是 Unicode 码位序
             results.sort(key=lambda item: pinyin_sort_key(item["name"]))
         elif ordering in ("-usage_count", "usage_count"):
             results.sort(key=lambda item: item["usage_count"], reverse=ordering.startswith("-"))
@@ -167,7 +167,7 @@ class PluginPickerService:
             # 目录条目没有独立的"发布时间"字段，用最近一次来源同步时间近似
             results.sort(key=lambda item: item.get("publish_time") or "", reverse=ordering.startswith("-"))
         else:
-            # 默认：推荐项整体在前；推荐项内部按 id 升序（设为推荐的先后顺序，与接口 3 一致），
+            # 默认：推荐项整体在前；推荐项内部按 id 升序（设为推荐的先后顺序），
             # 非推荐项内部按最近同步时间倒序。
             # 两次 sort 是稳定排序——后一次是主键（是否推荐 + id），前一次的时间序在非推荐分组内保留。
             results.sort(key=lambda item: item.get("publish_time") or "", reverse=True)

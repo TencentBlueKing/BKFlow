@@ -1,4 +1,4 @@
-"""
+﻿"""
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
 Copyright (C) 2024 THL A29 Limited,
@@ -32,7 +32,7 @@ from bkflow.plugin_catalog.models import (
     SpacePluginCatalogEntry,
 )
 from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
-from bkflow.plugin_catalog.services.query_service import MAX_RECOMMEND, PluginCatalogQueryService
+from bkflow.plugin_catalog.services.plugin_query_service import MAX_RECOMMEND, PluginQueryService
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ ALLOWED_TRANSITIONS = {
 }
 
 
-class PluginCatalogService:
+class PluginService:
     """
     插件列表页的编辑、状态流转、批量操作与空间推荐位管理。
     """
@@ -82,8 +82,7 @@ class PluginCatalogService:
     def _resolve_replace_plugin(space_id, entry_id, replace_plugin_id):
         """解析建议替换插件：必须是本空间内、可见、且不是自身的另一个插件。
 
-        设计稿 8「停用插件」弹窗的替换插件下拉只能选当前可见的其他插件，
-        因此这里按同口径校验，避免写入一个前端根本选不到的引用。
+        按前端可选范围校验，避免写入一个前端根本选不到的引用。
         """
         replace_entry = SpacePluginCatalogEntry.objects.filter(
             space_id=space_id, pk=replace_plugin_id
@@ -123,7 +122,7 @@ class PluginCatalogService:
                 before_value=before_value,
                 operate_type=CatalogChangeType.UPDATE_ENTRY,
                 operator=operator,
-                method="plugins/update_entry",
+                method="plugins/update_plugin",
                 operate_source=operate_source,
                 request_id=request_id,
             )
@@ -188,7 +187,7 @@ class PluginCatalogService:
                     entry.recommended = False
                     update_fields.append("recommended")
 
-            # 建议替换插件在「未启用」场景可填（设计稿的停用配置弹窗有该下拉）
+            # 建议替换插件在「未启用」场景可填
             if replace_plugin_id:
                 entry.replace_plugin = cls._resolve_replace_plugin(space_id, entry.id, replace_plugin_id)
                 update_fields.append("replace_plugin")
@@ -222,10 +221,9 @@ class PluginCatalogService:
         operate_source=CatalogChangeSource.WEB,
         request_id="",
     ):
-        """03 · 独立编辑「未启用配置」（未启用原因 + 建议替换插件），仅「未启用」态下允许。
+        """编辑未启用配置（未启用原因 + 建议替换插件），仅「未启用」态下允许。
 
-        未启用原因与建议替换插件是一组配置（设计稿的「停用配置」弹窗就是这两个字段），
-        与状态流转解耦：停用后仍可单独调整文案与替代推荐。
+        未启用原因与建议替换插件是一组配置，与状态流转解耦：停用后仍可单独调整文案与替代推荐。
         「已失效」是来源事实（源头已不存在该插件），不在此入口维护。
         """
         entry = cls._get_entry_or_404(space_id, entry_id)
@@ -297,16 +295,14 @@ class PluginCatalogService:
         space_id,
         ids,
         status,
-        target_directory_id=None,
-        items=None,
         operator="admin",
         operate_source=CatalogChangeSource.WEB,
         request_id="",
     ):
         """
-        批量启用/未启用复用同一个入口。`items` 支持"逐条保留各自原目录"
-        场景（`[{"id":.., "target_directory_id":..}]`），未提供时按 `target_directory_id` 统一赋值；
-        两者都没有且 status=enable 时，各条目沿用自身现有 directory_id（等价于"保持原目录不变"）。
+        批量启用/未启用复用同一个入口，只改状态、不改目录。
+
+        启用时各条目沿用自身现有目录（保持原目录不变）；需要调整目录走批量归类入口。
         """
         entries = {
             entry.id: entry
@@ -320,19 +316,12 @@ class PluginCatalogService:
         if illegal:
             raise ValidationError(f"插件 {sorted(illegal)} 当前状态不允许流转到「{status}」，批量操作整体拒绝")
 
-        directory_overrides = {int(item["id"]): item.get("target_directory_id") for item in (items or [])}
-
         with transaction.atomic():
             for eid, entry in entries.items():
                 extra = {}
                 if status == PluginCatalogStatus.ENABLE:
-                    if eid in directory_overrides:
-                        extra["target_directory_id"] = directory_overrides[eid]
-                    elif target_directory_id is not None:
-                        extra["target_directory_id"] = target_directory_id
-                    else:
-                        # 未显式指定目录时，沿用条目当前 directory_id（03 的"各自保留原目录"默认行为）
-                        extra["target_directory_id"] = entry.directory_id
+                    # 沿用条目当前 directory_id（各自保留原目录）
+                    extra["target_directory_id"] = entry.directory_id
                 cls.transition_status(
                     space_id=space_id,
                     entry_id=eid,
@@ -410,5 +399,5 @@ class PluginCatalogService:
         entries = SpacePluginCatalogEntry.objects.filter(
             space_id=space_id, recommended=True, is_deleted=False
         ).order_by("id")
-        return PluginCatalogQueryService.serialize_entries(space_id, list(entries))
+        return PluginQueryService.serialize_entries(space_id, list(entries))
 

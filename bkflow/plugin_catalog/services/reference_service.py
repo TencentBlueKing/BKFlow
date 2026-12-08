@@ -1,4 +1,4 @@
-"""
+﻿"""
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
 Copyright (C) 2024 THL A29 Limited,
@@ -31,7 +31,7 @@ from bkflow.plugin_catalog.models import (
     TemplatePluginReferenceRole,
 )
 from bkflow.plugin_catalog.services.guard_service import PluginCatalogGuardService
-from bkflow.plugin_catalog.services.query_service import PluginCatalogQueryService
+from bkflow.plugin_catalog.services.plugin_query_service import PluginQueryService
 from bkflow.utils.strings import pinyin_sort_key
 from bkflow.template.models import Template, TemplateSnapshot
 
@@ -49,7 +49,7 @@ class PluginReferenceService:
     DEFAULT_PAGE_SIZE = 10
     MAX_PAGE_SIZE = 200
 
-    # 引用列表支持的排序列（设计稿 7.png 的「维护人」列带排序箭头）。
+    # 引用列表支持的排序列。
     # 键是 ordering 参数去掉 `-` 前缀后的字段名，值是取排序键的函数。
     #
     # `maintainer` 一般是英文名/账号，Unicode 码位序与字母序一致；
@@ -115,7 +115,7 @@ class PluginReferenceService:
     def get_plugin_detail(cls, space_id, entry_id):
         entry = cls._get_entry_or_404(space_id, entry_id)
         refs, items = cls._build_reference_items(space_id, entry)
-        plugin = PluginCatalogQueryService.serialize_entries(space_id, [entry])[0]
+        plugin = PluginQueryService.serialize_entries(space_id, [entry])[0]
         return {
             "plugin": plugin,
             "refs": refs,
@@ -142,7 +142,7 @@ class PluginReferenceService:
 
         # 排序：`-` 前缀表示降序。放在筛选之后、分页之前——
         # 分页前排才保证「第 2 页」也是排好序的第 2 页。
-        # 不支持的字段静默回落到默认顺序（与接口 1.2 的 ordering 行为一致）。
+        # 不支持的字段静默回落到默认顺序。
         if ordering:
             order_field = ordering.lstrip("-")
             if order_field in cls.ORDERING_FIELDS:
