@@ -15,21 +15,9 @@ from rest_framework.response import Response
 class PluginCatalogErrorMixin:
     """
     插件目录（管理后台）接口统一的错误响应约定。
-
-    父类 `SimpleGenericViewSet` 的既有约定是「异常时把 HTTP 状态码强制改成 200，
-    错误信息放在 `message` 里」——这是项目里其它模块（画布侧）依赖的约定，前端用
-    `result` 字段判断成败。但插件目录管理后台的前端要求**用 HTTP 状态码区分成败**：
-    参数/业务校验错误应是 400、资源不存在应是 404，未知错误才是 500，
-    否则前端拿到 500 无法区分「用户填错了」和「服务端炸了」。
-
     这里统一改成：
-
     - HTTP 状态码：参数/业务校验错误 400、资源不存在 404、其它 500
     - 响应体：`{"result": false, "data": null, "code": <与状态码一致>, "message": "..."}`
-      （与项目其它模块 `return_json_response` 的响应格式保持一致）
-
-    业务异常（`bkflow.exceptions.*`）不是 DRF 的异常，DRF 默认会把它们当未知异常
-    直接冒泡成 500 页面；这里统一拦下来转成带标准 code 的响应。
     """
 
     def handle_exception(self, exc):
@@ -59,3 +47,11 @@ class PluginCatalogErrorMixin:
             # 绕过父类把状态码强制改成 200 的那段。
             return super(SimpleGenericViewSet, self).finalize_response(request, response, *args, **kwargs)
         return super().finalize_response(request, response, *args, **kwargs)
+
+
+def request_id(request):
+    """取请求链路 ID，便于变更记录与网关/前端日志对齐；未启用时返回空串。
+
+    插件目录的各 view（目录管理、插件列表等）都要往变更记录里带链路 ID，
+    """
+    return getattr(request, "request_id", "") or ""

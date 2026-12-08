@@ -164,15 +164,13 @@ class PluginCatalogGuardService:
         保守方向是"宁可不提示，也不要误报停用"，不阻塞节点正常展示。
 
         :param identities: [{"plugin_type","source_key","plugin_code"}, ...]
-        :return: [{"plugin_type","source_key","plugin_code","status","reason","replace_plugin"}, ...]
+        :return: [{"plugin_type","source_key","plugin_code","status","disable_reason","replace_plugin"}, ...]
         """
         identities = list(identities or [])
         if not identities:
             return []
 
-        keys = {
-            (item.get("plugin_type"), item.get("source_key") or "", item.get("plugin_code")) for item in identities
-        }
+        keys = {cls._identity_key(item) for item in identities}
         entries = {}
         if keys:
             queryset = SpacePluginCatalogEntry.objects.filter(
@@ -185,7 +183,7 @@ class PluginCatalogGuardService:
 
         results = []
         for item in identities:
-            key = (item.get("plugin_type"), item.get("source_key") or "", item.get("plugin_code"))
+            key = cls._identity_key(item)
             entry = entries.get(key)
             if entry is None:
                 results.append(
@@ -194,7 +192,7 @@ class PluginCatalogGuardService:
                         "source_key": SourceGroupService.display_source_id(key[0], key[1]),
                         "plugin_code": key[2],
                         "status": PluginCatalogStatus.ENABLE,
-                        "reason": "",
+                        "disable_reason": "",
                         "replace_plugin": None,
                     }
                 )
@@ -210,7 +208,7 @@ class PluginCatalogGuardService:
                             replace_entry.plugin_type, replace_entry.source_key
                         ),
                         "plugin_code": replace_entry.plugin_code,
-                        "name": replace_entry.plugin_name or replace_entry.plugin_code,
+                        "plugin_name": replace_entry.plugin_name or replace_entry.plugin_code,
                         "status": replace_entry.status,
                     }
             results.append(
@@ -222,18 +220,20 @@ class PluginCatalogGuardService:
                     # 「不启用」提示条只需要一行文案，前端不用按状态分支取字段：
                     #   disabled → 管理员填的原因（或审核不通过的固定文案）
                     #   expired  → 失效是来源事实，文案固定，不占用人工填写的原因字段
-                    "reason": cls._display_reason(entry),
+                    "disable_reason": cls.display_reason(entry),
                     "replace_plugin": replace_plugin,
                 }
             )
         return results
 
     @staticmethod
-    def _display_reason(entry):
+    def display_reason(entry):
         """未启用提示条要展示的原因文案。
 
         - 已停用：管理员填写的原因（可能是审核不通过的固定文案）
         - 已失效：来源里已不存在该插件，文案固定；人工填写的原因不覆盖
+
+        对外公开：画布侧的版本列表 / 版本差异接口复用同一套文案口径。
         """
         if entry.status == PluginCatalogStatus.EXPIRED:
             return EXPIRED_REASON
@@ -256,7 +256,17 @@ class PluginCatalogGuardService:
 
     @staticmethod
     def _identity_key(identity):
-        return (identity["plugin_type"], identity["source_key"], identity["plugin_code"])
+        """插件身份三元组（库内口径）。
+
+        `source_key` 先归一化：对外口径里 builtin / bk_plugin 的来源 id 是类型名，
+        库里恒为空串，直接比对会匹配不上（节点里可能存了任一口径）。
+        """
+        plugin_type = identity.get("plugin_type")
+        return (
+            plugin_type,
+            SourceGroupService.normalize_source_key(plugin_type, identity.get("source_key") or ""),
+            identity.get("plugin_code"),
+        )
 
     @staticmethod
     def _extract_value(data, key):
@@ -294,18 +304,23 @@ class PluginCatalogGuardService:
             if replace_entry is not None:
                 replace_plugin = {
                     "plugin_type": replace_entry.plugin_type,
-                    "source_key": replace_entry.source_key,
+                    "source_key": SourceGroupService.display_source_id(
+                        replace_entry.plugin_type, replace_entry.source_key
+                    ),
                     "plugin_code": replace_entry.plugin_code,
-                    "name": replace_entry.plugin_name or replace_entry.plugin_code,
+                    "plugin_name": replace_entry.plugin_name or replace_entry.plugin_code,
                 }
         return {
             "plugin_type": identity["plugin_type"],
-            "source_key": identity["source_key"],
+            # 对外统一给「来源 id」口径（builtin/bk_plugin → 自身类型名），与插件状态接口一致
+            "source_key": SourceGroupService.display_source_id(
+                identity["plugin_type"], identity.get("source_key") or ""
+            ),
             "plugin_code": identity["plugin_code"],
             # 插件名取自目录条目表（来源同步写入的副本）
             "plugin_name": entry.plugin_name or entry.plugin_code,
             "node_id": node_id,
             "node_name": identity["node_name"],
-            "reason": cls._display_reason(entry),
+            "disable_reason": cls.display_reason(entry),
             "replace_plugin": replace_plugin,
         }

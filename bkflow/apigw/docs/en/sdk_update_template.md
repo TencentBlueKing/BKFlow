@@ -179,45 +179,50 @@ Save a workflow (SDK endpoint)
 
 ### Save blocking (newly added disabled plugins)
 
-When saving adds nodes that reference disabled plugins relative to the baseline (current draft / current published version), this endpoint returns `result=false` (HTTP 200) with the full block list in `data`:
+When saving adds nodes that reference disabled plugins relative to the baseline (current draft / current published version), this endpoint returns `result=false` (HTTP 200) with the full block list in `data.pipeline_tree`:
 
 ```json
 {
     "result": false,
     "data": {
-        "detail": "New disabled plugins were added to the workflow; remove or replace them before saving",
-        "blocked_nodes": [
-            {
-                "plugin_type": "builtin",
-                "source_key": "builtin",
-                "plugin_code": "bk_wecom_robot",
-                "plugin_name": "WeCom Robot",
-                "node_id": "n_123",
-                "node_name": "Alert node",
-                "reason": "Migrated to the Send Notification plugin",
-                "replace_plugin": {
-                    "plugin_type": "builtin", "source_key": "builtin",
-                    "plugin_code": "bk_notify", "name": "Send Notification"
+        "pipeline_tree": {
+            "detail": "New disabled plugins were added to the workflow; remove or replace them before saving",
+            "blocked_nodes": [
+                {
+                    "plugin_type": "builtin",
+                    "source_key": "builtin",
+                    "plugin_code": "bk_wecom_robot",
+                    "plugin_name": "WeCom Robot",
+                    "node_id": "n_123",
+                    "node_name": "Alert node",
+                    "reason": "Migrated to the Send Notification plugin",
+                    "replace_plugin": {
+                        "plugin_type": "builtin", "source_key": "builtin",
+                        "plugin_code": "bk_notify", "plugin_name": "Send Notification"
+                    }
                 }
-            }
-        ]
+            ]
+        }
     },
     "code": 500,
-    "message": "New disabled plugins were added to the workflow; remove or replace them before saving"
+    "message": "{'pipeline_tree': {'detail': ErrorDetail(string='New disabled plugins were added to the workflow; remove or replace them before saving', code='invalid'), 'blocked_nodes': [...]}}"
 }
 ```
 
 | Field | Description |
 |---------|------|
-| `data.detail` | Notice text |
-| `data.blocked_nodes[].plugin_name` | Plugin display name |
-| `data.blocked_nodes[].node_id` / `node_name` | Node using the plugin; `node_id` is used for canvas highlighting |
-| `data.blocked_nodes[].reason` | Disable reason; empty string if the admin provided none |
-| `data.blocked_nodes[].replace_plugin` | Suggested replacement, null if none |
-| `plugin_type` / `source_key` / `plugin_code` | Plugin identity triple |
+| `data.pipeline_tree.detail` | Notice text |
+| `data.pipeline_tree.blocked_nodes[].plugin_name` | Plugin display name |
+| `data.pipeline_tree.blocked_nodes[].node_id` / `node_name` | Node using the plugin; `node_id` is used for canvas highlighting |
+| `data.pipeline_tree.blocked_nodes[].reason` | Disable reason; empty string if the admin provided none |
+| `data.pipeline_tree.blocked_nodes[].replace_plugin` | Suggested replacement (with the `plugin_name` display name), null if none |
+| `plugin_type` / `source_key` / `plugin_code` | Plugin identity triple; `source_key` uses the external "source id" convention (builtin/bk_plugin return their own type name, api returns the source key) |
+| `message` | String form of `data`, for log troubleshooting only; use `data.pipeline_tree` for structured data |
 
-Blocking is computed as the difference over (plugin identity, node_id) pairs: pre-existing disabled nodes are allowed, while copied nodes and nodes switched to a disabled plugin are blocked. It only applies to spaces that completed plugin catalog migration. The create-template endpoint has the same blocking behavior.
+Blocking is computed as the difference over (plugin identity, node_id) pairs: pre-existing disabled nodes are allowed, while copied nodes and nodes switched to a disabled plugin are blocked. It only applies to spaces that completed plugin catalog migration.
 
+> The create-template endpoint (`sdk_create_default_template`) has the same blocking behavior, but its response shape is `data.detail` (an array of notice text) and `data.blocked_nodes`, without the `pipeline_tree` level.
+>
 > For display-only status banners in the node configuration panel, use `sdk_plugin_catalog_statuses`; do not use it as a pre-save check.
 
 ### Periodic trigger timezone

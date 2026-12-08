@@ -32,7 +32,7 @@
 | directory_id | string | 否 | 目录筛选，all/recommend/uncategorized/具体目录id，默认 all |
 | plugin_type | string | 否 | 插件类型：all/builtin/bk_plugin/api，默认 all |
 | keyword | string | 否 | 匹配名称或描述，默认 "" |
-| ordering | string | 否 | 排序：recommend/-publish_time/publish_time/name/-usage_count/usage_count，默认 recommend |
+| ordering | string | 否 | 排序：recommend/-publish_time/publish_time/plugin_name/-plugin_name/-usage_count/usage_count，默认 recommend |
 | page | int | 否 | 页码，从 1 开始（最小 1），默认 1 |
 | page_size | int | 否 | 每页条数，范围 1-200，默认 20 |
 

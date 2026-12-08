@@ -22,6 +22,7 @@ import logging
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginDirectory, PluginType, SpacePluginCatalogEntry
 from bkflow.plugin_catalog.services.plugin_query_service import PluginQueryService
+from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.utils.strings import pinyin_sort_key
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,17 @@ class PluginCanvasPickerService:
     DEFAULT_PAGE_SIZE = 20
     MAX_PAGE_SIZE = 200
 
-    ORDERING_CHOICES = ("recommend", "-publish_time", "publish_time", "name", "-usage_count", "usage_count")
+    # 排序参数取值。取值与列表项的字段名一一对应（`plugin_name` / `usage_count` /
+    # `publish_time`），`-` 前缀表示降序；前端传什么就按什么字段排，不做隐式改名。
+    ORDERING_CHOICES = (
+        "recommend",
+        "-publish_time",
+        "publish_time",
+        "plugin_name",
+        "-plugin_name",
+        "-usage_count",
+        "usage_count",
+    )
 
     @classmethod
     def list_pickable_plugins(
@@ -73,7 +84,7 @@ class PluginCanvasPickerService:
             results.append(
                 {
                     "plugin_type": entry.plugin_type,
-                    "source_key": entry.source_key,
+                    "source_key": SourceGroupService.display_source_id(entry.plugin_type, entry.source_key),
                     "plugin_code": entry.plugin_code,
                     "plugin_name": name,
                     "plugin_desc": desc,
@@ -158,16 +169,18 @@ class PluginCanvasPickerService:
     @staticmethod
     def _sort_results(results, ordering):
         ordering = ordering or "recommend"
-        if ordering == "name":
+        reverse = ordering.startswith("-")
+        order_field = ordering.lstrip("-")
+        if order_field == "plugin_name":
             # 中文按拼音排，不是 Unicode 码位序
-            results.sort(key=lambda item: pinyin_sort_key(item["name"]))
-        elif ordering in ("-usage_count", "usage_count"):
-            results.sort(key=lambda item: item["usage_count"], reverse=ordering.startswith("-"))
-        elif ordering in ("-publish_time", "publish_time"):
+            results.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
+        elif order_field == "usage_count":
+            results.sort(key=lambda item: item["usage_count"], reverse=reverse)
+        elif order_field == "publish_time":
             # 目录条目没有独立的"发布时间"字段，用最近一次来源同步时间近似
-            results.sort(key=lambda item: item.get("publish_time") or "", reverse=ordering.startswith("-"))
+            results.sort(key=lambda item: item.get("publish_time") or "", reverse=reverse)
         else:
-            # 默认：推荐项整体在前；推荐项内部按 id 升序（设为推荐的先后顺序），
+            # 默认（recommend）：推荐项整体在前；推荐项内部按 id 升序（设为推荐的先后顺序），
             # 非推荐项内部按最近同步时间倒序。
             # 两次 sort 是稳定排序——后一次是主键（是否推荐 + id），前一次的时间序在非推荐分组内保留。
             results.sort(key=lambda item: item.get("publish_time") or "", reverse=True)

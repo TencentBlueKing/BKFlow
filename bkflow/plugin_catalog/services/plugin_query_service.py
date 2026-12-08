@@ -292,7 +292,7 @@ class PluginQueryService:
 
         reverse = ordering.startswith("-") if ordering else False
         order_field = (ordering or "-update_at").lstrip("-")
-        if order_field == "name":
+        if order_field == "plugin_name":
             # 中文按拼音排，不是 Unicode 码位序
             serialized.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
         elif order_field == "ref_count":

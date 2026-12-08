@@ -7799,7 +7799,7 @@ paths:
         schema:
           type: string
           default: recommend
-          enum: [recommend, -publish_time, publish_time, name, -usage_count, usage_count]
+          enum: [recommend, -publish_time, publish_time, plugin_name, -plugin_name, -usage_count, usage_count]
         required: false
         description: 排序方式
       - in: query

@@ -78,7 +78,7 @@ class OpenPluginCatalogService:
         一次请求同时完成两件事：
 
         1. 刷新开放插件目录缓存（`OpenPluginCatalogIndex`，仅 V4 协议），供画布"缓存优先"展示路径使用；
-        2. 返回每个已配置来源**当前完整**的插件元信息（`name` / `description`），
+        2. 返回每个已配置来源**当前完整**的插件元信息（`name` / `description` / 版本信息），
            不按 `wrapper_version` 过滤（V2/V3/V4 一视同仁），供统一插件目录
            （`SpacePluginCatalogEntry`）直接写入元信息。
 
@@ -90,7 +90,7 @@ class OpenPluginCatalogService:
         一起返回，调用方据此决定"跳过"还是"按覆盖范围失效"，以及结果是否已过期。
 
         :return: {
-            "sources": {source_key: {plugin_id: (name, description)}},
+            "sources": {source_key: {plugin_id: (name, description, version_info)}},
             "failures": {source_key: (error_type, error_message)},
             "generations": {source_key: collect_generation},
         }
@@ -112,13 +112,43 @@ class OpenPluginCatalogService:
         return {
             "sources": {
                 src: {
-                    plugin_id: (api_item.get("name") or "", api_item.get("description") or "")
+                    plugin_id: (
+                        api_item.get("name") or "",
+                        api_item.get("description") or "",
+                        cls._extract_version_info(api_item),
+                    )
                     for plugin_id, api_item in plugins_by_id.items()
                 }
                 for src, plugins_by_id in source_plugins.items()
             },
             "failures": failures,
             "generations": generations,
+        }
+
+    @staticmethod
+    def _extract_version_info(api_item):
+        """从来源侧列表项里抽取版本信息。
+
+        V4 协议给出完整版本集合（`versions` / `default_version` / `latest_version`）；
+        V2/V3 协议没有版本集合，只给单个 `version`——归一成「仅当前版本」（单元素数组），
+        让目录条目对两类协议都有统一的版本口径。
+
+        来源侧完全没给版本信息时返回 None，表示"本次没有版本信息"，由调用方决定是否刷新。
+        """
+        versions = list(api_item.get("versions") or [])
+        default_version = api_item.get("default_version") or ""
+        latest_version = api_item.get("latest_version") or ""
+        single_version = api_item.get("version") or ""
+        if not versions and single_version:
+            versions = [single_version]
+            default_version = default_version or single_version
+            latest_version = latest_version or single_version
+        if not versions:
+            return None
+        return {
+            "versions": versions,
+            "default_version": default_version,
+            "latest_version": latest_version,
         }
 
     @classmethod

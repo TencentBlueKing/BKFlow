@@ -39,7 +39,7 @@ logger = logging.getLogger("root")
 
 
 class StrategyViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGenericViewSet):
-    """新插件接入策略：查询与保存当前空间的插件接入策略配置。"""
+    """插件管理->新插件策略"""
 
     permission_classes = PLUGIN_CATALOG_ADMIN_PERMISSIONS
 

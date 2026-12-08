@@ -44,7 +44,9 @@ class PluginPickerQuerySerializer(serializers.Serializer):
         choices=list(PluginCanvasPickerService.ORDERING_CHOICES),
         required=False,
         default="recommend",
-        help_text=_("recommend(默认，推荐优先)/-publish_time/publish_time/name/-usage_count/usage_count"),
+        help_text=_(
+            "recommend(默认，推荐优先)/-publish_time/publish_time/plugin_name/-plugin_name/-usage_count/usage_count"
+        ),
     )
     page = serializers.IntegerField(required=False, default=1, min_value=1)
     page_size = serializers.IntegerField(required=False, default=20, min_value=1, max_value=200)

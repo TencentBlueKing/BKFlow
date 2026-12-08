@@ -169,7 +169,11 @@ class SourceGroupService:
 
     @classmethod
     def collect_builtin_metadata(cls):
-        """采集内置插件的 `(name, desc)`，返回 `{plugin_code: (name, desc)}`。
+        """采集内置插件的 `(name, desc, version_info)`，返回 `{plugin_code: (name, desc, version_info)}`。
+
+        `version_info` 是该组件的**全部版本**（同一 `code` 在组件表里可能有多行不同 `version`），
+        归一成与 API 来源一致的版本口径（`versions` / `default_version` / `latest_version`），
+        写入统一插件目录后，画布侧不再实时查组件表。
 
         `desc` 取自 pipeline 组件类的 `desc` 属性（组件类在进程启动时已注册进
         `ComponentLibrary.components`，取 desc 不需要实例化，开销可忽略），
@@ -180,13 +184,35 @@ class SourceGroupService:
         在这里就被排除掉——它们由画布自己的入口单独选择，不写入目录条目表。
         """
         result = {}
+        versions_by_code = {}
         for code, name, version in (
             ComponentModel.objects.filter(status=True)
             .exclude(code__in=WRAPPER_CODES | CATALOG_EXCLUDED_BUILTIN_CODES)
             .values_list("code", "name", "version")
         ):
             result[code] = (name, cls._builtin_component_desc(code, version))
-        return result
+            if version:
+                versions_by_code.setdefault(code, []).append(version)
+
+        return {
+            code: (name, desc, cls._builtin_version_info(versions_by_code.get(code) or []))
+            for code, (name, desc) in result.items()
+        }
+
+    @staticmethod
+    def _builtin_version_info(versions):
+        """内置组件的版本信息，形状与 API 来源一致。
+
+        `default_version` 与 `latest_version` 都取最后一个版本——与画布侧原先实时查组件表
+        时（`versions[-1]`）的口径保持一致。
+        """
+        if not versions:
+            return None
+        return {
+            "versions": list(versions),
+            "default_version": versions[-1],
+            "latest_version": versions[-1],
+        }
 
     @classmethod
     def collect_bk_plugin_metadata(cls, space_id):

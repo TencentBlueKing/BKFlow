@@ -45,6 +45,7 @@ from bkflow.constants import WebhookScopeType
 from bkflow.exceptions import APIRequestError, ValidationError
 from bkflow.plugin.services.open_plugin_catalog import OpenPluginCatalogService
 from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
+from bkflow.plugin_catalog.tasks import sync_space_plugin_catalog_task
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
     SpaceConfigHandler,
@@ -551,13 +552,9 @@ class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewS
             raise ValidationError("本空间已启用插件目录，插件的可见/隐藏/下架与分类请前往「插件管理」维护")
 
     def _trigger_plugin_catalog_sync(self, space_id):
-        """界面保存 API 插件配置后，异步触发一次插件目录同步。
-
-        更新方法内部事务在返回时已提交，这里直接投递任务，worker 能读到最新配置。
-        投递失败只记日志——配置已保存成功，最多退回 30 分钟周期同步兜底。
         """
-        from bkflow.plugin_catalog.tasks import sync_space_plugin_catalog_task
-
+        界面保存 API 插件配置后，异步触发一次插件目录同步
+        """
         try:
             sync_space_plugin_catalog_task.delay(space_id=space_id, trigger="config_change")
         except Exception:
