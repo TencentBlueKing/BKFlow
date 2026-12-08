@@ -35,7 +35,7 @@ export default {
     // 编辑插件
     updatePlugin({}, data) {
       const { plugin_id: pluginId, ...params } = data;
-      return axios.post(`api/plugin_catalog/plugins/${pluginId}/`, params)
+      return axios.post(`api/plugin_catalog/plugins/${pluginId}/update_plugin/`, params)
         .then(response => response.data.data);
     },
     // 编辑未启用配置
