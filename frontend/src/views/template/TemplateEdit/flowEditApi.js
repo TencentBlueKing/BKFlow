@@ -249,7 +249,7 @@ export const fetchTaskNodeDetail = (params) => {
       component_code,
       space_id: store.state.spaceId,
     },
-  }).then(response => response.data);
+  }).then(response => response.data.data);
 };
 
 /**
@@ -268,7 +268,7 @@ export const fetchTaskNodeLog = (params) => {
     params: {
       space_id: store.state.spaceId,
     },
-  }).then(response => response.data);
+  }).then(response => response.data.data);
 };
 /**
  * 创建mock任务
@@ -317,6 +317,36 @@ export const fetchFlowDetailByVersion = (id, version) => {
   }
   return axios.post(`/api/template/${id}/preview_task_tree/`, requestData).then(response => response.data.data);
 };
+
+/**
+ * 获取子流程模板预览树
+ */
+export const fetchSubflowTemplateTree = (params) => {
+  // 兼容 { id, version } 与 { template_id, version }（SDK 调用）两种入参
+  const templateId = params.template_id ?? params.id;
+  const requestData = {
+    templateId,
+    is_all_nodes: true,
+    version: params?.version,
+  };
+  return axios.post(`/api/template/${templateId}/preview_task_tree/`, requestData).then(response => response.data.data);
+};
+
+/**
+ * 批量获取某个任务实例下指定节点的输出参数
+ */
+export const getBatchNodeOutput = params => axios.post('task/get_node_outputs/', params).then(response => response.data);
+
+/**
+ * 批量获取任务实例的 pipeline
+ */
+export const getBatchTaskPipeline = params => axios.get('task/get_tasks_pipeline/', { params }).then(response => response.data.data);
+
+/**
+ * 批量获取任务实例的节点状态
+ * 返回 { [taskId]: { state, children } }
+ */
+export const getBatchTaskStates = params => axios.get('task/batch_get_task_states/', { params }).then(response => response.data.data);
 
 /**
  * 获取子流程模板列表
