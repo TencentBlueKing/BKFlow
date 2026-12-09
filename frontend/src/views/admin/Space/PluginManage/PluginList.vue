@@ -740,7 +740,6 @@ import {
   getRowActions,
   getStatusChangeMessage,
   mapBackendStatus,
-  renderCategoryHeader as renderCategoryHeaderCell,
   MAX_RECOMMEND,
   CATEGORY_ICONS,
 } from './shared';
@@ -855,6 +854,7 @@ export default {
         },
       },
       submitting: false, // 空间推荐的写操作（取消推荐 / 状态变更）进行中
+      winHeight: window.innerHeight, // 响应式窗口高度，供 tableMaxHeight 随 resize 重算
     };
   },
   computed: {
@@ -1069,7 +1069,7 @@ export default {
       ];
     },
     tableMaxHeight() {
-      return this.isRecommend ? window.innerHeight - 200 : Math.max(window.innerHeight - 460, 300);
+      return this.isRecommend ? this.winHeight - 200 : Math.max(this.winHeight - 460, 300);
     },
     // 列筛选选项：类型 / 来源 / 最近修改人由后端在分页前聚合返回
     typeFilters() {
@@ -1231,7 +1231,11 @@ export default {
     },
   },
   mounted() {
+    window.addEventListener('resize', this.handleWindowResize);
     this.fetchList();
+  },
+  beforeDestroy() {
+    window.removeEventListener('resize', this.handleWindowResize);
   },
   methods: {
     ...mapActions('pluginManage', [
@@ -1243,6 +1247,10 @@ export default {
       'updatePluginStatus',
       'cancelRecommend',
     ]),
+    // 窗口尺寸变化时刷新表格最大高度（winHeight 为响应式依赖）
+    handleWindowResize() {
+      this.winHeight = window.innerHeight;
+    },
     reload() {
       this.resetPageAndFetch();
     },
@@ -1373,29 +1381,6 @@ export default {
     },
     statusGroup(status) {
       return normalizePluginStatus(status);
-    },
-    // 待审核「目标目录」列头
-    renderReviewCategoryHeader(h, { column }) {
-      return h('div', { class: 'review-category-header' }, [
-        h('span', { class: 'category-header-label' }, [column.label]),
-        h('span', {
-          class: 'ai-recommend-link',
-          on: { click: () => this.handleAiRecommendCategory() },
-        }, [this.$t('AI 推荐')]),
-      ]);
-    },
-    // AI 推荐目标目录
-    handleAiRecommendCategory() {
-      const leafCategories = [];
-      (this.categoryTree || []).forEach((group) => {
-        leafCategories.push(group.id);
-        (group.children || []).forEach(child => leafCategories.push(child.id));
-      });
-      if (!this.pluginList.length || !leafCategories.length) return;
-      this.pluginList.forEach((row) => {
-        const categoryId = leafCategories[Math.floor(Math.random() * leafCategories.length)];
-        this.$emit('categoryChange', { row, categoryId });
-      });
     },
     handleSelectionChange(selection) {
       this.selection = selection;
@@ -1606,9 +1591,6 @@ export default {
     sourceText(source) {
       return getSourceText(source, key => this.$t(key));
     },
-    renderCategoryHeader(h, { column }) {
-      return renderCategoryHeaderCell(h, column, key => this.$t(key));
-    },
     rowActions(row) {
       return getRowActions(row, key => this.$t(key));
     },
@@ -1636,7 +1618,7 @@ export default {
         await this.updatePluginStatus({
           plugin_id: row.id,
           space_id: this.spaceId,
-          status: mapBackendStatus(row.status, action.status),
+          status: mapBackendStatus(action.status),
         });
         if (target) {
           target.status = action.status;
@@ -1666,7 +1648,7 @@ export default {
         });
         this.$emit('recommendChanged');
       } catch (e) {
-        console.log(e);
+        console.error(e);
       } finally {
         this.submitting = false;
       }
@@ -1720,7 +1702,7 @@ export default {
             space_id: this.spaceId,
             disable_reason: this.editForm.disable_reason,
             replace_plugin_id: this.replacePluginId,
-          }),
+          });
           this.$bkMessage({
             message: this.$t('保存成功'),
             theme: 'success',
@@ -1728,7 +1710,7 @@ export default {
           this.editDialogVisible = false;
           this.reload();
         } catch (e) {
-          console.log(e);
+          console.error(e);
         } finally {
           this.editSaving = false;
         }

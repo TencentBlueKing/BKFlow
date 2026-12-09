@@ -104,11 +104,10 @@ export default {
     this.loadSummary();
   },
   methods: {
-      ...mapActions('pluginManage', [
-        'getPluginSummary',
-        'getPluginList',
+    ...mapActions('pluginManage', [
+      'getPluginSummary',
+      'getPluginList',
       'updatePlugin',
-      'updateDisableConfig',
       'updatePluginStatus',
       'batchUpdatePluginStatus',
       'batchUpdatePluginCategory',
@@ -121,14 +120,10 @@ export default {
       this.categoriesLoading = true;
       try {
         const [summary, allPlugins] = await Promise.all([
-        // 插件概要：目录树 / 三态计数 / 策略摘要 / 推荐计数
-        this.getPluginSummary({ space_id: this.spaceId }),
-        this.getPluginList({
-          space_id: this.spaceId,
-          page: 1,
-          page_size: 200,
-         }),
-      ]);
+          // 插件概要：目录树 / 三态计数 / 策略摘要 / 推荐计数
+          this.getPluginSummary({ space_id: this.spaceId }),
+          this.fetchAllPlugins(),
+        ]);
       // ready=false：该空间尚未启用插件目录，避免把空数据展示成「没有插件」
       if (summary.ready === false) {
         this.categories = [];
@@ -140,7 +135,7 @@ export default {
         });
         return;
       }
-      const plugins = allPlugins.results || [];
+      const plugins = allPlugins;
       const treeCounts = {};
       const normalizeTree = nodes => (nodes || []).map((node) => {
         treeCounts[String(node.id)] = node.count || 0;
@@ -160,10 +155,27 @@ export default {
       };
       this.plugins = plugins;
       } catch (e) {
-        console.log(e);
+        console.error(e);
       } finally {
         this.categoriesLoading = false;
       }
+    },
+    // 全量拉取插件（停用弹窗「替换插件」候选依赖全量数据）：按页并行取全，避免单页 page_size 上限导致候选静默缺失
+    async fetchAllPlugins() {
+      const pageSize = 200;
+      const first = await this.getPluginList({ space_id: this.spaceId, page: 1, page_size: pageSize });
+      const results = first.results || [];
+      const total = first.count || 0;
+      if (results.length >= total) return results;
+      const pages = Math.ceil(total / pageSize);
+      const pagePromises = Array.from({ length: pages - 1 }, (_, i) => this.getPluginList({
+        space_id: this.spaceId,
+        page: i + 2,
+        page_size: pageSize,
+      }));
+      const rest = await Promise.all(pagePromises);
+      rest.forEach(next => results.push(...(next.results || [])));
+      return results;
     },
     handleCategorySelect(id) {
       this.selectedCategory = id;
@@ -199,7 +211,7 @@ export default {
           theme: 'success',
         });
       } catch (e) {
-        console.log(e);
+        console.error(e);
       }
     },
     async handleBatchCategoryChange({ rows, categoryId }) {
@@ -216,7 +228,7 @@ export default {
           theme: 'success',
         });
       } catch (e) {
-        console.log(e);
+        console.error(e);
       }
     },
     async handleStatusChange({ row, status, targetDirectoryId, disableReason, replacePluginId, message }) {
@@ -224,7 +236,7 @@ export default {
         const data = {
           plugin_id: row.id,
           space_id: this.spaceId,
-          status: mapBackendStatus(row.status, status),
+          status: mapBackendStatus(status),
         };
         if (data.status === 'enable') {
           Object.assign(data, {
@@ -245,7 +257,7 @@ export default {
           theme: 'success',
         });
       } catch (e) {
-        console.log(e);
+        console.error(e);
       }
     },
     async handleBatchStatusChange({ rows, status, message }) {
@@ -253,7 +265,7 @@ export default {
         await this.batchUpdatePluginStatus({
           space_id: this.spaceId,
           ids: rows.map(item => item.id),
-          status: mapBackendStatus(rows.length ? rows[0].status : '', status),
+          status: mapBackendStatus(status),
         });
         await this.loadSummary();
         this.reloadPluginList();
@@ -262,7 +274,7 @@ export default {
           theme: 'success',
         });
       } catch (e) {
-        console.log(e);
+        console.error(e);
       }
     },
     async handleStrategySave(strategyBody) {
@@ -279,7 +291,7 @@ export default {
           theme: 'success',
         });
       } catch (e) {
-        console.log(e);
+        console.error(e);
       }
     },
     handleBatchManage() {

@@ -317,7 +317,6 @@ export default {
         count: 0,
         limit: 10,
       },
-      expandedRowId: null,
     };
   },
   computed: {
@@ -351,13 +350,6 @@ export default {
         ? (this.detail.plugin.source_name || getSourceText(this.detail.plugin.source_key, key => this.$t(key)))
         : '--';
     },
-    expandedRowKeys() {
-      return this.expandedRowId ? [this.expandedRowId] : [];
-    },
-    expandedRow() {
-      if (!this.expandedRowId) return null;
-      return this.references.find(item => item.id === this.expandedRowId) || null;
-    },
   },
   watch: {
     visible(val) {
@@ -384,9 +376,6 @@ export default {
       'getPluginReferences',
       'getPluginSummary',
     ]),
-    isExpanded(row) {
-      return this.expandedRowId === row.id;
-    },
     statusGroup(status) {
       return normalizePluginStatus(status);
     },
@@ -403,7 +392,6 @@ export default {
       this.activeTab = 'basic';
       this.scope = 'all';
       this.keyword = '';
-      this.expandedRowId = null;
       this.references = [];
       this.referencePagination.current = 1;
       this.referencePagination.count = 0;
@@ -414,6 +402,8 @@ export default {
       this.loading = true;
       try {
         this.detail = await this.getPluginDetail({ space_id: this.spaceId, plugin_id: this.plugin.id });
+      } catch (e) {
+        console.error(e);
       } finally {
         this.loading = false;
       }
@@ -432,24 +422,23 @@ export default {
         });
         this.references = results;
         this.referencePagination.count = count;
+      } catch (e) {
+        console.error(e);
       } finally {
         this.loading = false;
       }
     },
     resetAndFetchReferences() {
-      this.expandedRowId = null;
       this.referencePagination.current = 1;
       this.fetchReferences();
     },
     handlePageChange(page) {
       this.referencePagination.current = page;
-      this.expandedRowId = null;
       this.fetchReferences();
     },
     handlePageLimitChange(limit) {
       this.referencePagination.limit = limit;
       this.referencePagination.current = 1;
-      this.expandedRowId = null;
       this.fetchReferences();
     },
     // 草稿引用数展示口径：>0 展示节点数；=0 有草稿但未引用该插件；null 表示无草稿
@@ -459,14 +448,32 @@ export default {
       }
       return row.draft_node_count === 0 ? this.$t('未引用') : this.$t('无草稿');
     },
-    handleExportCsv() {
+    // 导出 CSV：按当前筛选条件全量拉取后导出
+    async handleExportCsv() {
+      if (!this.plugin) return;
+      try {
+        const { results } = await this.getPluginReferences({
+          plugin_id: this.plugin.id,
+          space_id: this.spaceId,
+          scope: this.scope,
+          keyword: this.keyword.trim(),
+          page: 1,
+          page_size: this.referencePagination.count || this.referencePagination.limit,
+        });
+        this.buildAndDownloadCsv(results || []);
+      } catch (e) {
+        console.error(e);
+        this.$bkMessage({ message: this.$t('导出失败，请重试'), theme: 'error' });
+      }
+    },
+    buildAndDownloadCsv(list) {
       const header = [
         this.$t('流程'),
         this.$t('线上版'),
         this.$t('当前草稿'),
         this.$t('维护人'),
       ];
-      const rows = this.references.map(row => [
+      const rows = list.map(row => [
         row.flow_name,
         row.published_node_count > 0 ? `${row.published_node_count} ${this.$t('个节点')} ${row.published_version}` : this.$t('尚未发布'),
         this.draftCountText(row),
@@ -831,22 +838,9 @@ export default {
                 font-family: "PingFang SC";
             }
 
-            .bk-table-expanded-cell {
-                padding: 0;
-            }
-
             .bk-table-body .bk-table-row {
                 cursor: pointer;
                 color: #4E5E7A;
-            }
-            .bk-table-column-expand {
-                width: 0 !important;
-                padding: 0 !important;
-                border: none !important;
-
-                .bk-table-expand-icon {
-                    display: none;
-                }
             }
             .version-cell {
                 display: flex;
@@ -890,71 +884,6 @@ export default {
                 .bk-icon {
                     font-size: 16px !important;
                 }
-            }
-        }
-        .expand-cell {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            padding: 12px 24px;
-            background: #f5f7fa;
-        }
-
-        .expand-row {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            min-height: 44px;
-            padding: 8px 88px 10px 8px;
-            border-radius: 4px;
-            background: #fff;
-
-            .expand-label {
-                flex-shrink: 0;
-                width: 180px;
-                font-family: "PingFang SC";
-                font-size: 12px;
-                font-weight: 500;
-                line-height: 20px;
-                color: #303338;
-            }
-
-            .expand-nodes {
-                display: flex;
-                flex: 1;
-                align-items: center;
-                flex-wrap: wrap;
-                gap: 2px;
-                min-width: 0;
-                font-size: 12px;
-                line-height: 20px;
-                color: #4d4f56;
-
-                .expand-nodes-label {
-                    flex-shrink: 0;
-                    font-family: "PingFang SC";
-                    font-weight: 500;
-                }
-
-                .node-tag {
-                    padding: 1px 8px;
-                    border-radius: 2px;
-                    background: #f0f1f5;
-                    word-break: break-word;
-                }
-
-                .empty-text {
-                    color: #979ba5;
-                }
-            }
-
-            .expand-link {
-                flex-shrink: 0;
-                font-family: "PingFang SC";
-                font-size: 12px;
-                line-height: 20px;
-                color: #3a84ff;
-                cursor: pointer;
             }
         }
     }
