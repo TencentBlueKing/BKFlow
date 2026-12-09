@@ -19,6 +19,14 @@ if not internal_token or internal_token in known_internal_tokens:
     sys.stderr.write("APP_INTERNAL_TOKEN 未配置或仍使用仓库默认值，请在当前环境轮换后重新发布。\n")
     sys.exit(1)
 
+module_type = os.getenv("BKFLOW_MODULE_TYPE", "")
+if module_type == "engine" and not os.getenv("INTERFACE_APP_INTERNAL_TOKEN"):
+    sys.stderr.write("engine 模块缺少 INTERFACE_APP_INTERNAL_TOKEN，无法调用 Interface。\n")
+    sys.exit(1)
+if module_type == "interface" and not os.getenv("DEFAULT_ENGINE_APP_INTERNAL_TOKEN"):
+    sys.stderr.write("interface 模块缺少 DEFAULT_ENGINE_APP_INTERNAL_TOKEN，无法调用 default-engine。\n")
+    sys.exit(1)
+
 key = os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", "")
 if not key:
     sys.stderr.write(
