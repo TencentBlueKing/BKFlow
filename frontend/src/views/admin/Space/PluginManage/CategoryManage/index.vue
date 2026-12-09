@@ -200,7 +200,7 @@
             <header class="column-header">
               <span class="column-title">{{ $t('一级目录') }}</span>
               <span class="column-meta">
-                <b>{{ filteredLevel1.length }}</b> {{ $t('个目录') }}
+                <b>{{ level1List.length }}</b> {{ $t('个目录') }}
               </span>
             </header>
             <div
@@ -226,7 +226,7 @@
               </div>
               <div class="row-divider" />
               <div
-                v-for="cate in filteredLevel1"
+                v-for="cate in level1List"
                 :key="cate.id"
                 :data-locate-id="cate.id"
                 data-dnd-type="dir"
@@ -549,8 +549,6 @@ export default {
       createDialogVisible: false,
       createMode: 'root',
       createForm: { parentId: '', name: '' },
-      createNameError: '',
-      createParentError: '',
       // dnd：拖拽状态机（active 拖拽中 / ids 拖拽组 / type 'dir'|'plugin' / hoverKey 落点去重）
       dnd: { active: false, ids: [], type: '', hoverKey: '' },
       // dropState：行落点（intent: { kind, targetId } + ok），驱动行的落点 class
@@ -572,7 +570,7 @@ export default {
     trimKeyword() {
       return this.keyword.trim().toLowerCase();
     },
-    filteredLevel1() {
+    level1List() {
       return this.categories;
     },
     // 定位匹配结果：一级目录 / 子目录 / 插件（含路径副标题）
@@ -980,10 +978,6 @@ export default {
         ? this.checkedPluginIds.filter(item => item !== id)
         : [...this.checkedPluginIds, id];
     },
-    // 勾选项中的插件 id（目录 id 不在此列，目录走树结构移动）
-    getCheckedPluginIds() {
-      return this.checkedPluginIds;
-    },
     resolveDragGroup(id, type) {
       return resolveDragGroup({
         checkedIds: type === 'plugin' ? this.checkedPluginIds : this.checkedCateIds,
@@ -1015,6 +1009,8 @@ export default {
       document.addEventListener('mousemove', this.handleDocMouseMove);
       document.addEventListener('mouseup', this.handleDocMouseUp);
       document.addEventListener('keydown', this.handleDndKeydown);
+      // 鼠标按住移出浏览器窗口时 mouseup 不会派发（窗口不失焦则 blur 也不触发），mouseleave 兜底复位
+      document.addEventListener('mouseleave', this.handleWindowBlur);
       window.addEventListener('blur', this.handleWindowBlur);
     },
     startDrag(event) {
@@ -1201,9 +1197,12 @@ export default {
       const swallow = (evt) => {
         evt.stopPropagation();
         evt.preventDefault();
+        // once 只保证回调只执行一次，这里主动移除以尽早释放监听
+        document.removeEventListener('click', swallow, { capture: true });
       };
       document.addEventListener('click', swallow, { capture: true, once: true, passive: false });
-      setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), 0);
+      // 超时兜底：留足余量等浏览器派发合成 click，避免兜底先于 click 执行导致点击穿透
+      setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), 100);
     },
     // Esc 取消拖拽 / 窗口失焦兜底复位
     handleDndKeydown(event) {
@@ -1216,6 +1215,7 @@ export default {
       document.removeEventListener('mousemove', this.handleDocMouseMove);
       document.removeEventListener('mouseup', this.handleDocMouseUp);
       document.removeEventListener('keydown', this.handleDndKeydown);
+      document.removeEventListener('mouseleave', this.handleWindowBlur);
       window.removeEventListener('blur', this.handleWindowBlur);
       document.body.classList.remove('is-dnd-dragging');
     },
@@ -1405,9 +1405,10 @@ export default {
               changed = true;
             }
           }
-          // 混合勾选（目录 + 插件）：其中的插件一并改归属到目标目录
+          // 混合勾选（目录 + 插件）：勾选中的插件一并改归属到目标目录
+          const checkedPluginSet = new Set(this.checkedPluginIds);
           this.plugins.forEach((plugin) => {
-            if (idSet.has(plugin.id) && plugin.directory_id !== intent.targetId) {
+            if (checkedPluginSet.has(plugin.id) && plugin.directory_id !== intent.targetId) {
               this.$set(plugin, 'directory_id', intent.targetId);
               changed = true;
             }
@@ -1425,11 +1426,11 @@ export default {
           }
         }
       } else if (type === 'dir') {
-    // 目录组 before/after：落点在二级目录或直属插件上时走「子目录 + 直属插件」混排序列
-    // （支持混合勾选组整组移动；一级序列调序保持原逻辑）
-    const mixedParentId = intent.targetType === 'plugin'
-      ? this.getPluginReorderParentId(intent)
-      : this.getDirReorderParentId(intent);
+        // 目录组 before/after：落点在二级目录或直属插件上时走「子目录 + 直属插件」混排序列
+        // （支持混合勾选组整组移动；一级序列调序保持原逻辑）
+        const mixedParentId = intent.targetType === 'plugin'
+          ? this.getPluginReorderParentId(intent)
+          : this.getDirReorderParentId(intent);
         if (mixedParentId && this.canUseMixedReorder(mixedParentId, idSet)) {
           const parent = this.categories.find(cate => cate.id === mixedParentId);
           const result = reorderMixedColumn({
@@ -1489,11 +1490,13 @@ export default {
         return;
       }
       const idSet = new Set(this.checkedCateIds);
-      // 1) 插件：直接改归属（一级或二级 id，空表示未分类）
-      const pluginIdSet = new Set(this.getCheckedPluginIds());
+      let changed = false;
+      // 1) 插件：直接改归属（一级或二级 id，空表示未分类）；归属未变化时不置 dirty
+      const pluginIdSet = new Set(this.checkedPluginIds);
       this.plugins.forEach((plugin) => {
-        if (pluginIdSet.has(plugin.id)) {
+        if (pluginIdSet.has(plugin.id) && this.pluginDirectoryId(plugin) !== String(categoryId || '')) {
           this.$set(plugin, 'directory_id', categoryId);
+          changed = true;
         }
       });
       // 2) 目录：从原父节点摘除，再挂到目标一级目录下
@@ -1509,23 +1512,10 @@ export default {
           if (parent && !idSet.has(parent.id)) target = parent;
         }
         if (target) {
-          const moving = [];
-          this.categories = this.categories.filter((cate) => {
-            if (idSet.has(cate.id)) {
-              moving.push(cate);
-              return false;
-            }
-            cate.children = (cate.children || []).filter((sub) => {
-              if (idSet.has(sub.id)) {
-                moving.push(sub);
-                return false;
-              }
-              return true;
-            });
-            return true;
-          });
+          const moving = this.detachMovingCategories(idSet);
           if (moving.length) {
             target.children = [...(target.children || []), ...moving];
+            changed = true;
           }
         }
       }
@@ -1542,14 +1532,17 @@ export default {
       }
       this.checkedCateIds = [];
       this.checkedPluginIds = [];
-      this.dirty = true;
       this.closeMovePopover();
       // 混合勾选移动到未分类：插件已移动，目录保持原位（目录必须挂在某个一级目录下）
       if (!categoryId && this.hasCheckedCategory) {
+        if (changed) this.dirty = true;
         this.$bkMessage({ message: this.$t('插件已移动到未分类，目录不能移动到未分类，保持原位'), theme: 'warning' });
         return;
       }
-      this.$bkMessage({ message: this.$t('移动成功'), theme: 'success' });
+      if (changed) {
+        this.dirty = true;
+        this.$bkMessage({ message: this.$t('移动成功'), theme: 'success' });
+      }
     },
     closeMovePopover() {
       const popover = this.$refs.movePopover;
@@ -1763,6 +1756,8 @@ export default {
         if (next && next.revision !== undefined) this.manageRevision = next.revision;
         this.dirty = false;
         this.$bkMessage({ message: this.$t('保存成功'), theme: 'success' });
+        // 用真身数据替换本地树中的 new_xxx 临时id节点，避免下次保存把同一节点当新目录重复创建
+        await this.fetchData();
       } finally {
         this.saving = false;
       }

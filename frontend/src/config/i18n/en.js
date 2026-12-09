@@ -1709,6 +1709,9 @@ const en = {
   'AI 暂无分类方案，请重试': 'No AI classification plan yet, please try again',
   移动至目标目录: 'Move to Target Category',
   '已完成 AI智能分类，如需调整或撤回，可重新点击 <AI智能分类>': 'AI intelligent classification completed. If you need to adjust or revoke, click <AI intelligent classification> again',
+  '该插件在源头被下架，无法启用': 'This plugin is offline at the source and cannot be enabled',
+  至少保留一个启用条件: 'Keep at least one enable condition',
+  '导出失败，请重试': 'Export failed, please try again',
 };
 
 export default en;

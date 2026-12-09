@@ -214,6 +214,8 @@
       },
       spaceId: {
         handler() {
+          // 迁移只读态不加载候选插件列表
+          if (this.isDeprecatedConfig) return;
           this.loadCandidates();
         },
         immediate: true,

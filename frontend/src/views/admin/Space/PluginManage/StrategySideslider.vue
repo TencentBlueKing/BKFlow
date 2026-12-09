@@ -345,8 +345,11 @@ export default {
       this.$emit('update:visible', val);
     },
     async loadSources() {
-      if (this.sources.length) return;
-      this.sources = (await this.getStrategySources({ space_id: this.spaceId })) || [];
+      try {
+        this.sources = (await this.getStrategySources({ space_id: this.spaceId })) || [];
+      } catch (e) {
+        console.error(e);
+      }
     },
 
     updateFooterDivided() {
@@ -408,6 +411,11 @@ export default {
       this.draft.conditions.push(tools.deepClone(this.emptyCondition));
     },
     removeCondition(index) {
+      // conditional 模式至少保留一个启用条件，避免保存出 conditions: [] 的空策略
+      if (this.draft.conditions.length <= 1) {
+        this.$bkMessage({ message: this.$t('至少保留一个启用条件'), theme: 'warning' });
+        return;
+      }
       this.draft.conditions.splice(index, 1);
     },
     // 启用来源内联校验：非空即可，跨条件组重复由选项置灰兜底
