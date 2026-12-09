@@ -221,7 +221,7 @@
         width="42" />
       <bk-table-column
         v-for="col in tableColumns"
-        :key="col.id"
+        :key="col.key || col.id"
         :label="col.label"
         :prop="col.id"
         :column-key="col.id"
@@ -1023,7 +1023,16 @@ export default {
         width: 200,
         filters: this.sourceFilters,
       };
-      const statusCol = { id: 'status', label: this.$t('状态'), width: 150, filters: this.statusFilters, filterMethod: this.filterMethod };
+      // 推荐 Tab 的状态列带筛选，其他 Tab 只展示状态
+      const statusCol = {
+        key: 'status-with-filter',
+        id: 'status',
+        label: this.$t('状态'),
+        width: 150,
+        filters: this.statusFilters,
+        filterMethod: this.filterMethod,
+      };
+      const plainStatusCol = { key: 'status-plain', id: 'status', label: this.$t('状态'), width: 150 };
       const incomeCol = { id: 'update_at', label: this.$t('来源入库时间'), width: 200, sortable: true };
       if (this.isRecommend) {
         return [
@@ -1044,6 +1053,7 @@ export default {
           sourceCol,
           { id: 'category', label: this.$t('目标目录'), width: 250 },
           incomeCol,
+          plainStatusCol,
         ];
       }
       if (this.isUnusedTab) {
@@ -1056,6 +1066,7 @@ export default {
           { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
           { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
           // incomeCol,
+          plainStatusCol,
         ];
       }
       return [
@@ -1066,6 +1077,7 @@ export default {
         { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
         { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
         { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
+        plainStatusCol,
       ];
     },
     tableMaxHeight() {
