@@ -77,11 +77,11 @@ export function getSourceText(sourceKey, t) {
   return map[key] || key;
 }
 
-// 来源筛选匹配
+// 来源筛选匹配（API 插件按白名单判断，空来源脏数据不计入 API 分类）
 export function matchPluginSource(sourceKey, value) {
   const key = String(sourceKey || '');
   if (value === 'api') {
-    return key !== 'bk_plugin' && key !== 'builtin';
+    return key === 'api' || key.includes('/');
   }
   return key === value;
 }
@@ -97,7 +97,7 @@ export function getStatusChangeMessage(status, t) {
   return map[status] || t('操作成功');
 }
 
-export function mapBackendStatus(fromStatus, status) {
+export function mapBackendStatus(status) {
   if (status === 'not_enable') {
     return 'disabled';
   }
