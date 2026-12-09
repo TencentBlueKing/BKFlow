@@ -58,6 +58,8 @@ class TenantScopeMixin:
 
     tenant_internal_api = False
     tenant_allow_global_labels = False
+    # 统计实际是 space_id，而非 queryset 模型主键的 action 的 URL lookup
+    tenant_lookup_as_space_id_actions = ()
 
     def _tenant_internal_request(self):
         # 仅标记为内部接口的视图可以使用模块凭证；普通用户接口不接受此绕过。
@@ -76,9 +78,13 @@ class TenantScopeMixin:
             lookup_kwarg = getattr(self, "lookup_url_kwarg", None) or lookup_field
             lookup = self.kwargs.get(lookup_kwarg)
             if queryset is not None and lookup is not None:
-                targets = queryset.filter(**{lookup_field: lookup})
-                if targets.exists() and not self._tenant_queryset(targets).exists():
-                    raise PermissionDenied(_("资源不属于当前租户"))
+                # 部分 action 的 URL lookup 实际是 space_id，需按空间归属校验
+                if getattr(self, "action", None) in self.tenant_lookup_as_space_id_actions:
+                    ensure_space_tenant(request, lookup)
+                else:
+                    targets = queryset.filter(**{lookup_field: lookup})
+                    if targets.exists() and not self._tenant_queryset(targets).exists():
+                        raise PermissionDenied(_("资源不属于当前租户"))
         super().check_permissions(request)
 
     def _check_tenant_parameters(self, request):

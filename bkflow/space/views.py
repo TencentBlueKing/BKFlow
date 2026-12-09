@@ -551,6 +551,7 @@ class SpaceConfigViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewSet):
     serializer_class = SpaceConfigSerializer
     permission_classes = [SpaceConfigExemptionPermission | AdminPermission | SpaceSuperuserPermission]
     pagination_class = BKFLOWDefaultPagination
+    tenant_lookup_as_space_id_actions = ("check_space_config",)
 
     def process_config(self, config_dict):
         if not config_dict.get("default_value"):
