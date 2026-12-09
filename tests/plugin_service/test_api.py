@@ -768,3 +768,14 @@ class TestGetPluginApiData:
 
         response = api.get_plugin_api_data(request, "1", "test_plugin", "../secret")
         assert response.status_code == 400
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_legacy_plugin_path_requires_space_id(self):
+        """旧插件路径没有空间段时必须显式提供 space_id。"""
+        factory = APIRequestFactory()
+        request = factory.get("/api/plugin/test_plugin/data/users/")
+        request.user = mock.Mock(username="testuser")
+        request.COOKIES = {}
+
+        response = api.get_plugin_api_data_legacy(request, "test_plugin", "data/users")
+        assert response.status_code == 400

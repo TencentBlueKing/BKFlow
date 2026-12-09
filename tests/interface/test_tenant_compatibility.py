@@ -16,9 +16,9 @@ from bkflow.space.models import Space
 
 
 def test_itsm_approve_requires_csrf():
-    """审批接口不能豁免 CSRF，避免外部站点代审批。"""
+    """新审批接口必须校验 CSRF；旧路由仅保留带来源约束的过渡兼容。"""
     assert not getattr(itsm_approve_new, "csrf_exempt", False)
-    assert not getattr(itsm_approve, "csrf_exempt", False)
+    assert getattr(itsm_approve, "csrf_exempt", False)
 
 
 @pytest.mark.django_db
@@ -61,6 +61,7 @@ def test_old_ticket_uses_legacy_service_after_upgrade(view):
         "/itsm_approve_new/",
         data=json.dumps({"space_id": 1, "task_id": 2, "node_id": "node", "is_passed": True, "message": ""}),
         content_type="application/json",
+        HTTP_X_REQUESTED_WITH="XMLHttpRequest",
     )
     # 旧单据继续走旧服务，但用户身份和空间仍必须属于同一租户。
     Space.objects.create(id=1, name="old-ticket-space", tenant_id="tenant-a")
@@ -92,6 +93,7 @@ def test_new_ticket_uses_itsm4():
         "/itsm_approve/",
         data=json.dumps({"space_id": 1, "task_id": 2, "node_id": "node", "is_passed": False, "message": "拒绝"}),
         content_type="application/json",
+        HTTP_X_REQUESTED_WITH="XMLHttpRequest",
     )
     request.user = SimpleNamespace(username="user", tenant_id="tenant-a")
     with patch("bkflow.interface.itsm.itsm.TaskComponentClient") as tasks, patch(

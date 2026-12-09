@@ -470,3 +470,34 @@ def get_plugin_api_data(request: Request, space_id: str, plugin_code: str, data_
     # 如果请求成功，只返回接口原始data数据
     result = result["data"] if result.get("result") else result
     return Response(result)
+
+
+def _infer_legacy_plugin_space(plugin_code):
+    """旧路径没有空间段时，仅在插件只授权给一个具体空间时自动推断。"""
+    from bkflow.bk_plugin.models import AuthStatus, BKPluginAuthorization
+    from bkflow.constants import ALL_SPACE
+
+    spaces = set()
+    for authorization in BKPluginAuthorization.objects.filter(code=plugin_code, status=AuthStatus.authorized.value):
+        for item in authorization.white_list or []:
+            space_id = item.get("id") if isinstance(item, dict) else item
+            if space_id in (ALL_SPACE, None, ""):
+                return None
+            spaces.add(str(space_id))
+            if len(spaces) > 1:
+                return None
+    return spaces.pop() if len(spaces) == 1 else None
+
+
+@api_view(["GET", "POST", "PUT", "PATCH", "DELETE"])
+def get_plugin_api_data_legacy(request: Request, plugin_code: str, data_api_path: str):
+    """兼容旧插件表单路径；迁移期后应使用带 space_id 的新路径。"""
+    space_id = request.query_params.get("space_id")
+    if not space_id and settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        space_id = _infer_legacy_plugin_space(plugin_code)
+    if not space_id:
+        return JsonResponse(
+            {"message": "space_id is required for legacy plugin data path", "result": False, "data": None},
+            status=400,
+        )
+    return get_plugin_api_data(request, str(space_id), plugin_code, data_api_path)

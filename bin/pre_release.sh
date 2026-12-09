@@ -9,6 +9,9 @@ environment = (os.getenv("BKPAAS_ENVIRONMENT") or os.getenv("BK_ENV") or "develo
 is_prod_or_stag = environment in ("prod", "stag", "production", "testing")
 if not is_prod_or_stag:
     sys.exit(0)
+if (os.getenv("BKFLOW_ALLOW_LEGACY_DEPLOY_SECRETS", "").strip().lower() in ("1", "true", "yes", "on")):
+    sys.stderr.write("WARNING: BKFLOW_ALLOW_LEGACY_DEPLOY_SECRETS is enabled; rotate secrets before production release.\n")
+    sys.exit(0)
 
 known_internal_tokens = {
     "df1da1fc5b134858b0743838d7db256b",

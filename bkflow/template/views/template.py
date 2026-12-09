@@ -307,9 +307,7 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
         # 请求中混入其他空间模板时整体拒绝，避免清空他空间 Webhook 或泄露依赖信息。
         if not is_full:
             valid_ids = set(
-                Template.objects.filter(space_id=space_id, id__in=template_ids, is_deleted=False).values_list(
-                    "id", flat=True
-                )
+                Template.objects.filter(space_id=space_id, id__in=template_ids).values_list("id", flat=True)
             )
             if valid_ids != set(template_ids):
                 return Response(
@@ -961,8 +959,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
 
         verify_data = serializer.validated_data.copy()
         verify_data["url"] = verify_data.pop("endpoint")
-        # webhook 库默认 verify=False；调试请求至少开启 TLS 证书校验。
-        verify_data["verify"] = True
+        # 兼容自签名/内网 Webhook；需要严格校验时显式开启 BKAPP_WEBHOOK_VERIFY_SSL。
+        verify_data["verify"] = getattr(settings, "WEBHOOK_VERIFY_SSL", False)
 
         valid_url, _allowed_domains = OutboundCallbackValidator.validate(verify_data["url"])
         if not valid_url:

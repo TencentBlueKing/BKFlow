@@ -20,17 +20,25 @@ to the current version of the project delivered to anyone in the future.
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from drf_yasg.utils import swagger_auto_schema
+from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from bkflow.permission.exceptions import TokenRenewalException
 from bkflow.permission.models import Token
 from bkflow.space.tenant import TenantScopeMixin
-from bkflow.utils.views import SimpleGenericViewSet
+from bkflow.utils.views import ReadOnlyViewSet
 
 
-class TokenViewSet(TenantScopeMixin, SimpleGenericViewSet):
+class TokenSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Token
+        fields = ["id", "token", "space_id", "user", "expired_time"]
+
+
+class TokenViewSet(TenantScopeMixin, ReadOnlyViewSet):
     queryset = Token.objects.all()
+    serializer_class = TokenSerializer
 
     def get_queryset(self):
         """只暴露当前登录用户自己的有效票据。"""

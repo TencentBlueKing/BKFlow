@@ -35,4 +35,9 @@ urlpatterns = [
         r"^data_api/(?P<space_id>\d+)/(?P<plugin_code>[^/]+)/(?P<data_api_path>.+)$",
         api.get_plugin_api_data,
     ),
+    # 旧路径兼容：优先从查询参数读取 space_id；仅授权到唯一空间的插件可自动推断。
+    re_path(
+        r"^data_api/(?P<plugin_code>[^/]+)/(?P<data_api_path>.+)$",
+        api.get_plugin_api_data_legacy,
+    ),
 ]

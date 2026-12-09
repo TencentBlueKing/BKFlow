@@ -63,7 +63,7 @@ def _resolve_callback_key():
     """生产/预发布必须显式配置回调密钥；开发和测试从 SECRET_KEY 派生。"""
     key = env.CALLBACK_KEY
     if key:
-        if _is_prod_or_stag() and key in _KNOWN_CALLBACK_KEYS:
+        if _is_prod_or_stag() and key in _KNOWN_CALLBACK_KEYS and not env.ALLOW_LEGACY_DEPLOY_SECRETS:
             raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must be rotated outside local development")
         return key
     if _is_prod_or_stag():
