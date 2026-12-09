@@ -28,9 +28,6 @@ from rest_framework.decorators import api_view
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from bkflow.bk_plugin.models import BKPluginAuthorization
-from bkflow.space.models import Space
-from bkflow.space.tenant import ensure_space_tenant
 from bkflow.utils.tenant import get_request_tenant_id
 from plugin_service import env
 from plugin_service.api_decorators import inject_plugin_client, validate_params
@@ -83,6 +80,8 @@ def _safe_data_api_path(data_api_path):
 
 
 def _space_exists(space_id):
+    from bkflow.space.models import Space
+
     return Space.objects.filter(id=space_id, is_deleted=False).exists()
 
 
@@ -416,6 +415,9 @@ def get_plugin_app_detail(request: Request):
 @api_view(["GET", "POST", "PUT", "PATCH", "DELETE"])
 def get_plugin_api_data(request: Request, space_id: str, plugin_code: str, data_api_path: str):
     """获取插件服务提供的数据接口数据"""
+    from bkflow.bk_plugin.models import BKPluginAuthorization
+    from bkflow.space.tenant import ensure_space_tenant
+
     safe_plugin_code = _safe_plugin_code(plugin_code)
     safe_data_api_path = _safe_data_api_path(data_api_path)
     if safe_plugin_code is None or safe_data_api_path is None:
