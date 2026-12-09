@@ -34,6 +34,8 @@ def _env_bool(name, default=False):
 
 
 ALLOW_LEGACY_DEPLOY_SECRETS = _env_bool("BKFLOW_ALLOW_LEGACY_DEPLOY_SECRETS", False)
+ENGINE_ADMIN_CROSS_SPACE_COMPAT = _env_bool("ENGINE_ADMIN_CROSS_SPACE_COMPAT", True)
+BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX = _env_bool("BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX", False)
 
 
 def _diagnostics_csv(name, default=""):

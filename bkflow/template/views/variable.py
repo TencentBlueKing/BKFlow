@@ -26,6 +26,7 @@ from rest_framework.response import Response
 
 from bkflow.constants import formatted_key_pattern
 from bkflow.exceptions import ValidationError
+from bkflow.permission.services import get_valid_token
 from bkflow.space.permissions import SpaceSuperuserPermission
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.template.context import get_constant_values
@@ -36,11 +37,25 @@ from bkflow.utils.permissions import AdminPermission
 from bkflow.utils.views import ReadOnlyViewSet
 
 
+class VariablePreviewPermission(TemplateRelatedResourcePermission):
+    """变量预览在缺少 template_id 时，从当前用户的唯一模板 Token 推断。"""
+
+    def resolve_scope(self, request):
+        data = super().resolve_scope(request)
+        if data.get("template_id") is None and data.get("space_id") is not None:
+            token = get_valid_token(request.token, request.user.username, data["space_id"], request)
+            if token:
+                template_ids = {grant.resource_id for grant in token.get_grants() if grant.resource_type == "TEMPLATE"}
+                if len(template_ids) == 1:
+                    data["template_id"] = template_ids.pop()
+        return data
+
+
 class VariableViewSet(TenantScopeMixin, ReadOnlyViewSet):
     serializer_class = VariableSerializer
     queryset = VariableModel.objects.filter(status=True)
     lookup_field = "code"
-    permission_classes = [AdminPermission | SpaceSuperuserPermission | TemplateRelatedResourcePermission]
+    permission_classes = [AdminPermission | SpaceSuperuserPermission | VariablePreviewPermission]
     DEFAULT_PERMISSION = (
         TemplateRelatedResourcePermission.VIEW_PERMISSION,
         TemplateRelatedResourcePermission.EDIT_PERMISSION,

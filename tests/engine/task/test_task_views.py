@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.conf import settings
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
@@ -941,8 +942,9 @@ class TestTaskInstanceViewSet:
         if response.status_code == 403:
             assert "space_id is invalid" in response.data["message"]
 
-    def test_validate_task_info_superuser_flag_cannot_skip_space(self):
-        """平台管理员标记也不能跳过内部调用空间。"""
+    @override_settings(ENGINE_ADMIN_CROSS_SPACE_COMPAT=True)
+    def test_validate_task_info_superuser_can_cross_space_in_single_tenant(self):
+        """单租户平台管理员保留旧的跨空间任务查看能力。"""
         task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
 
         with patch("bkflow.task.views.TaskOperation") as mock_task_operation:
@@ -951,7 +953,24 @@ class TestTaskInstanceViewSet:
             mock_task_operation.return_value = mock_operation
 
             view = TaskInstanceViewSet.as_view({"get": "get_states"})
-            # from_superuser=1 仍必须绑定内部调用空间，不能跨空间读取
+            request = self._create_request_with_auth(
+                "get", f"/task/{task_instance.id}/get_states/", space_id="999", from_superuser="1"
+            )
+
+            response = view(request, pk=task_instance.id)
+            assert response.status_code == status.HTTP_200_OK
+
+    @override_settings(ENGINE_ADMIN_CROSS_SPACE_COMPAT=False)
+    def test_validate_task_info_superuser_flag_can_be_disabled(self):
+        """关闭兼容开关后，平台管理员标记也不能跨空间读取。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+
+        with patch("bkflow.task.views.TaskOperation") as mock_task_operation:
+            mock_operation = MagicMock()
+            mock_operation.get_task_states.return_value = MagicMock(result=True, data={"state": "RUNNING"})
+            mock_task_operation.return_value = mock_operation
+
+            view = TaskInstanceViewSet.as_view({"get": "get_states"})
             request = self._create_request_with_auth(
                 "get", f"/task/{task_instance.id}/get_states/", space_id="999", from_superuser="1"
             )

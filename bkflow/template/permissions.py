@@ -192,8 +192,11 @@ class TemplateRelatedResourcePermission(BaseMockTokenPermission):
             view.action, getattr(view, "DEFAULT_PERMISSION", self.DEFAULT_PERMISSION)
         )
 
+    def resolve_scope(self, request):
+        return resolve_scoped_request_data(request)
+
     def has_permission(self, request, view):
-        ser = TemplateRelatedResourceSerializer(data=resolve_scoped_request_data(request))
+        ser = TemplateRelatedResourceSerializer(data=self.resolve_scope(request))
         ser.is_valid(raise_exception=True)
         space_id, template_id = ser.validated_data["space_id"], ser.validated_data["template_id"]
         action_perms = self.get_action_perm(view)

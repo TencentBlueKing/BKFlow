@@ -47,6 +47,7 @@ from bkflow.template.permissions import (
     TemplateRelatedResourcePermission,
 )
 from bkflow.template.serializers.template import TemplateSerializer
+from bkflow.template.views.variable import VariablePreviewPermission, VariableViewSet
 
 pytestmark = pytest.mark.django_db
 GRANTS = (Grant("TEMPLATE", "100", "MOCK"), Grant("TASK", "200", "OPERATE"))
@@ -225,6 +226,15 @@ def test_decision_table_preserves_resource_action_rules(template, engine, grants
     request = request_for(token, template_id=100)
     assert bool(permission.has_permission(request, view_for(action))) is allowed
     assert not permission.has_object_permission(request, view_for(action), SimpleNamespace(template_id=999))
+
+
+def test_variable_preview_infers_single_template_from_token():
+    """缺少 template_id 时，预览权限可从当前用户唯一的模板 Token 推断。"""
+    token = issue([Grant("TEMPLATE", "100", "MOCK")])
+    view = VariableViewSet()
+    view.action = "get_constant_preview_result"
+
+    assert VariablePreviewPermission().has_permission(request_for(token), view) is True
 
 
 @pytest.mark.parametrize(

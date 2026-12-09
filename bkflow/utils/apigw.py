@@ -38,4 +38,10 @@ def check_url_from_apigw(url: str) -> bool:
         return False
     # 兼容历史 pattern 中带 path 的写法，但必须整段匹配，不能只看前缀。
     netloc_with_path = hostname + parsed.path
-    return bool(re.fullmatch(pattern, hostname) or re.fullmatch(pattern, netloc_with_path))
+    if re.fullmatch(pattern, hostname) or re.fullmatch(pattern, netloc_with_path):
+        return True
+    # 仅为存量前缀式 pattern 提供显式兼容开关；默认关闭，避免
+    # bkapi.example.com.evil.com 这类后缀拼接通过。
+    if getattr(settings, "BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX", False) is True:
+        return bool(re.match(pattern, hostname) or re.match(pattern, netloc_with_path))
+    return False

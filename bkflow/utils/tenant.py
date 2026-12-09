@@ -104,15 +104,25 @@ def get_task_tenant_id(parent_data):
 class EngineTenantScopeMixin:
     """Engine 用户操作经 Interface 授权；内部请求仍绑定传入的空间。"""
 
+    @staticmethod
+    def _admin_cross_space_compat(request):
+        """单租户平台管理员保留旧的跨空间查看能力；多租户仍强制收敛。"""
+        return (
+            not settings.ENABLE_MULTI_TENANT_MODE
+            and getattr(settings, "ENGINE_ADMIN_CROSS_SPACE_COMPAT", True)
+            and request.headers.get(settings.APP_INTERNAL_FROM_SUPERUSER_HEADER_KEY) == "1"
+        )
+
     def check_permissions(self, request):
         space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+        admin_cross_space = self._admin_cross_space_compat(request)
         if settings.ENABLE_MULTI_TENANT_MODE:
             token = getattr(request, "app_internal_token", None)
             if not token or token != settings.APP_INTERNAL_TOKEN:
                 raise PermissionDenied(_("多租户 Engine 接口仅接受已认证的模块调用"))
             if not space_id or not str(space_id).isdigit():
                 raise PermissionDenied(_("模块调用缺少有效的空间 ID"))
-        if space_id and space_id != "0":
+        if space_id and space_id != "0" and not admin_cross_space:
             sources = [request.query_params, request.data]
             if isinstance(request.data.get("config"), dict):
                 sources.append(request.data["config"])
@@ -123,6 +133,8 @@ class EngineTenantScopeMixin:
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        if self._admin_cross_space_compat(self.request):
+            return queryset
         # 单租户下也必须按内部调用空间收敛；space_id=0 是平台级默认配置查询，
         # 保留全局读取能力，其余请求一律绑定到调用空间。
         space_id = self.request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
