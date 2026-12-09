@@ -39,21 +39,12 @@ modules:
           - name: GUNICORN_THREAD_NUM
             value: '10'
             description: GunicornThread数量
-          - name: APP_INTERNAL_TOKEN
-            value: ''
-            description: 应用模块内部调用token，必须由环境变量配置并轮换
-          - name: DEFAULT_ENGINE_APP_INTERNAL_TOKEN
-            value: ''
-            description: default-engine模块内部调用token，必须由环境变量配置并轮换
           - name: BK_APIGW_NETLOC_PATTERN
             value: ^bkapi.{hostname}
             description: 用于识别请求地址是否来自 APIGW
           - name: BKAPP_USE_PLUGIN_SERVICE
             value: '1'
             description: 是否使用插件服务
-          - name: BKFLOW_DEFAULT_CALLBACK_KEY
-            value: ''
-            description: 回调加密密钥，必须由环境变量配置并轮换
       processes:
         - name: web
           procCommand: bin/start_web.sh
@@ -106,9 +97,6 @@ modules:
           - name: GUNICORN_THREAD_NUM
             value: '10'
             description: GunicornThread数量
-          - name: INTERFACE_APP_INTERNAL_TOKEN
-            value: ''
-            description: Interface模块内部调用token，必须由环境变量配置并轮换
           - name: PIP_VERSION
             value: 23.0.1
             description: pip版本
@@ -118,12 +106,6 @@ modules:
           - name: BKAPP_USE_PLUGIN_SERVICE
             value: '1'
             description: 是否使用插件服务
-          - name: BKFLOW_DEFAULT_CALLBACK_KEY
-            value: ''
-            description: 回调加密密钥，必须由环境变量配置并轮换
-          - name: APP_INTERNAL_TOKEN
-            value: ''
-            description: 应用模块内部调用token，必须由环境变量配置并轮换
       processes:
         - name: er-e
           procCommand: celery -A blueapps.core.celery worker -P threads -Q er_execute_${BKFLOW_MODULE_CODE} -n er_e_worker@%h -c 100 -l info

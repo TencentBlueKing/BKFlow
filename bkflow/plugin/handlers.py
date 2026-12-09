@@ -49,9 +49,8 @@ class UniformApiPluginHandler:
             app_code=credential["bk_app_code"], app_secret=credential["bk_app_secret"]
         )
 
-        # 使用并发请求插件信息，限制单次扇出，避免客户端传入超长插件列表耗尽线程。
+        # 使用并发请求插件信息，限制线程数，避免高扇出请求耗尽线程。
         plugins = self.data.get(PluginType.UNIFORM_API.value, []) or []
-        plugins = plugins[:100]
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(plugins)))) as executor:
             future_to_plugin_code = {
                 executor.submit(
