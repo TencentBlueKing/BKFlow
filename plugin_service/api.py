@@ -415,7 +415,6 @@ def get_plugin_app_detail(request: Request):
 @api_view(["GET", "POST", "PUT", "PATCH", "DELETE"])
 def get_plugin_api_data(request: Request, space_id: str, plugin_code: str, data_api_path: str):
     """获取插件服务提供的数据接口数据"""
-    from bkflow.bk_plugin.models import BKPluginAuthorization
     from bkflow.space.tenant import ensure_space_tenant
 
     safe_plugin_code = _safe_plugin_code(plugin_code)
@@ -431,6 +430,8 @@ def get_plugin_api_data(request: Request, space_id: str, plugin_code: str, data_
         return JsonResponse({"message": "space does not exist", "result": False, "data": None}, status=403)
     ensure_space_tenant(request, space_id)
     if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        from bkflow.bk_plugin.models import BKPluginAuthorization
+
         authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id))
         if safe_plugin_code not in authorized_codes:
             return JsonResponse(
