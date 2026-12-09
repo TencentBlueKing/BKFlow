@@ -26,10 +26,13 @@ from rest_framework.response import Response
 
 from bkflow.constants import formatted_key_pattern
 from bkflow.exceptions import ValidationError
+from bkflow.space.permissions import SpaceSuperuserPermission
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.template.context import get_constant_values
+from bkflow.template.permissions import TemplateRelatedResourcePermission
 from bkflow.template.serializers.variable import VariableSerializer
 from bkflow.utils.context import TaskContext
+from bkflow.utils.permissions import AdminPermission
 from bkflow.utils.views import ReadOnlyViewSet
 
 
@@ -37,6 +40,18 @@ class VariableViewSet(TenantScopeMixin, ReadOnlyViewSet):
     serializer_class = VariableSerializer
     queryset = VariableModel.objects.filter(status=True)
     lookup_field = "code"
+    permission_classes = [AdminPermission | SpaceSuperuserPermission | TemplateRelatedResourcePermission]
+    DEFAULT_PERMISSION = (
+        TemplateRelatedResourcePermission.VIEW_PERMISSION,
+        TemplateRelatedResourcePermission.EDIT_PERMISSION,
+        TemplateRelatedResourcePermission.MOCK_PERMISSION,
+    )
+
+    def get_permissions(self):
+        # 只有预览会实例化服务端变量；校验 key 和内置变量列表不需要空间/模板坐标。
+        if self.action == "get_constant_preview_result":
+            return [permission() for permission in self.permission_classes]
+        return []
 
     @action(methods=["GET"], detail=False)
     def check_variable_key(self, request, *args, **kwargs):

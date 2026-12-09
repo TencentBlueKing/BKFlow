@@ -30,5 +30,9 @@ urlpatterns = [
     re_path(r"^detail/$", api.get_plugin_detail),
     re_path(r"^logs/$", api.get_logs),
     re_path(r"^app_detail/$", api.get_plugin_app_detail),
-    re_path(r"^data_api/(?P<plugin_code>.+?)/(?P<data_api_path>.+)$", api.get_plugin_api_data),
+    # 空间必须进入路径，插件表单数据接口才能按空间校验插件授权。
+    re_path(
+        r"^data_api/(?P<space_id>\d+)/(?P<plugin_code>[^/]+)/(?P<data_api_path>.+)$",
+        api.get_plugin_api_data,
+    ),
 ]

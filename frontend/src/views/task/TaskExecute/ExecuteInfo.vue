@@ -1203,7 +1203,7 @@
               if (forms.renderform) {
                 // 设置host
                 const { origin } = window.location;
-                const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`;
+                const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${this.thirdPartyNodeCode}/`;
                 $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl;
                 // 输入参数
                 const renderFrom = forms.renderform;

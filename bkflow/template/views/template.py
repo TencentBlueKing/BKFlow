@@ -117,6 +117,7 @@ from bkflow.utils.pipeline import (
     build_default_pipeline_tree,
     replace_subprocess_version,
 )
+from bkflow.utils.validate import OutboundCallbackValidator
 from bkflow.utils.version import bump_custom
 from bkflow.utils.views import AdminModelViewSet, SimpleGenericViewSet, UserModelViewSet
 from bkflow.utils.webhook import clear_scope_webhooks
@@ -301,6 +302,20 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
         space_id = ser.validated_data["space_id"]
         is_full = ser.validated_data["is_full"]
         template_ids = ser.validated_data["template_ids"]
+
+        # 删除关联资源（Webhook/标签/决策表探测）必须和模板删除使用同一空间范围。
+        # 请求中混入其他空间模板时整体拒绝，避免清空他空间 Webhook 或泄露依赖信息。
+        if not is_full:
+            valid_ids = set(
+                Template.objects.filter(space_id=space_id, id__in=template_ids, is_deleted=False).values_list(
+                    "id", flat=True
+                )
+            )
+            if valid_ids != set(template_ids):
+                return Response(
+                    exception=True,
+                    data={"detail": "template does not belong to the specified space"},
+                )
 
         failed_data = {}
         decision_templates = list(
@@ -515,6 +530,11 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         scope_type = request.query_params.get("scope_type")
         empty_scope = request.query_params.get("empty_scope")
         space_id = request.query_params.get("space_id")
+
+        # list_template 是 detail=False，权限只校验请求 space_id；
+        # queryset 必须同步收敛到该空间，避免枚举其他空间模板。
+        if space_id:
+            queryset = queryset.filter(space_id=space_id)
 
         if scope_type is None and scope_value is None and empty_scope:
             queryset = queryset.filter(scope_type__isnull=True, scope_value__isnull=True)
@@ -941,26 +961,29 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
 
         verify_data = serializer.validated_data.copy()
         verify_data["url"] = verify_data.pop("endpoint")
+        # webhook 库默认 verify=False；调试请求至少开启 TLS 证书校验。
+        verify_data["verify"] = True
+
+        valid_url, _allowed_domains = OutboundCallbackValidator.validate(verify_data["url"])
+        if not valid_url:
+            return Response({"detail": "webhook host is not allowed"}, exception=True)
 
         try:
             verify_result = verify_webhook_endpoint(verify_data)
-        except Exception as e:
-            message = str(e)
-            return Response({"detail": message}, exception=True)
+        except Exception:
+            logger.exception("[verify_webhook_configuration] request failed")
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.exe_data:
-            message = "HTTP请求处理失败：请求URL错误"
-            return Response({"detail": message}, exception=True)
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.ok:
             return Response({"detail": "success"})
-        else:
-            verify_response = verify_result.json_response()
-            error_content = (
-                verify_response.get("message") if isinstance(verify_response, dict) else str(verify_response)
-            )
-            message = f"HTTP请求处理失败：status_code={verify_result.response_status_code}, content={error_content}"
-            return Response({"detail": message}, exception=True)
+
+        logger.warning(
+            "[verify_webhook_configuration] remote status=%s", getattr(verify_result, "response_status_code", None)
+        )
+        return Response({"detail": "webhook request failed"}, exception=True)
 
 
 @method_decorator(login_exempt, name="dispatch")

@@ -59,6 +59,13 @@ def test_timezone_preferences_work_in_both_modes(multi, source):
         api.assert_not_called()
 
 
+def test_default_credential_cipher_uses_aead():
+    """新安装默认写 SM4-GCM，避免继续使用静态 IV 的 AES-CFB。"""
+    from django.conf import settings
+
+    assert settings.BKFLOW_CREDENTIAL_CIPHER == "SM4"
+
+
 @override_settings(ENABLE_MULTI_TENANT_MODE=False, BKFLOW_PLATFORM_API_MODE="apigw")
 def test_single_tenant_timezone_fetches_default_tenant_and_validates_response():
     """新单租户从平台取时区，非法结果回落到部署默认值。"""

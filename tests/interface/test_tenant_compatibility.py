@@ -15,6 +15,12 @@ from bkflow.interface.itsm.itsm import itsm_approve, itsm_approve_new
 from bkflow.space.models import Space
 
 
+def test_itsm_approve_requires_csrf():
+    """审批接口不能豁免 CSRF，避免外部站点代审批。"""
+    assert not getattr(itsm_approve_new, "csrf_exempt", False)
+    assert not getattr(itsm_approve, "csrf_exempt", False)
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("enabled", [False, True])
 def test_space_legacy_request(enabled):
@@ -62,6 +68,7 @@ def test_old_ticket_uses_legacy_service_after_upgrade(view):
     with patch("bkflow.interface.itsm.itsm.TaskComponentClient") as task_client, patch(
         "bkflow.interface.itsm.itsm.BKItsmClient"
     ) as legacy, patch("bkflow.interface.itsm.itsm.get_client_by_username") as modern:
+        task_client.return_value.get_task_detail.return_value = {"result": True, "data": {"space_id": 1}}
         task_client.return_value.get_task_node_detail.return_value = {
             "result": True,
             "data": {"outputs": [{"key": "sn", "value": "OLD-1"}]},
@@ -90,6 +97,7 @@ def test_new_ticket_uses_itsm4():
     with patch("bkflow.interface.itsm.itsm.TaskComponentClient") as tasks, patch(
         "bkflow.interface.itsm.itsm.get_client_by_username"
     ) as client:
+        tasks.return_value.get_task_detail.return_value = {"result": True, "data": {"space_id": 1}}
         tasks.return_value.get_task_node_detail.return_value = {
             "result": True,
             "data": {"outputs": [{"key": "id", "value": 17}, {"key": "sn", "value": "NEW-1"}]},

@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from bkflow.space.permissions import SpaceSuperuserPermission
@@ -37,6 +38,7 @@ from bkflow.template.debug.service import (
     DebugService,
     DebugStateError,
 )
+from bkflow.template.models import Template
 from bkflow.template.permissions import TemplateRelatedResourcePermission
 from bkflow.utils.permissions import AdminPermission
 from bkflow.utils.views import SimpleGenericViewSet
@@ -64,25 +66,41 @@ class DebugViewSet(TenantScopeMixin, SimpleGenericViewSet):
         "context_var": TemplateRelatedResourcePermission.MOCK_PERMISSION,
     }
 
+    @staticmethod
+    def _requested_space_id(request):
+        data = getattr(request, "data", None)
+        data = data if hasattr(data, "get") else {}
+        query = getattr(request, "query_params", None) or getattr(request, "GET", {})
+        return query.get("space_id") or data.get("space_id")
+
+    def _build_service(self, http_request, template_id, **kwargs):
+        """构造调试服务前确认模板属于已鉴权空间，避免 detail=False 跨空间执行。"""
+        if not http_request.user.is_superuser:
+            space_id = self._requested_space_id(http_request)
+            template = Template.objects.filter(id=template_id, is_deleted=False).only("space_id").first()
+            if template is None or not space_id or str(template.space_id) != str(space_id):
+                raise PermissionDenied("template does not belong to the specified space")
+        return DebugService(template_id=template_id, **kwargs)
+
     @action(methods=["GET"], detail=False)
     def context(self, request, *args, **kwargs):
         query = TemplateIdQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        svc = DebugService(template_id=query.validated_data["template_id"])
+        svc = self._build_service(request, query.validated_data["template_id"])
         return Response(svc.build_context_view())
 
     @action(methods=["GET"], detail=False)
     def input_schema(self, request, *args, **kwargs):
         query = TemplateIdQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        svc = DebugService(template_id=query.validated_data["template_id"])
+        svc = self._build_service(request, query.validated_data["template_id"])
         return Response({"fields": svc.input_schema()})
 
     @action(methods=["POST"], detail=False)
     def global_run(self, request, *args, **kwargs):
         ser = GlobalRunSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        svc = DebugService(template_id=ser.validated_data["template_id"], request=request)
+        svc = self._build_service(request, ser.validated_data["template_id"], request=request)
         try:
             data = svc.global_run(inputs=ser.validated_data["inputs"], operator=request.user.username)
         except DebugConflictError as e:
@@ -95,7 +113,7 @@ class DebugViewSet(TenantScopeMixin, SimpleGenericViewSet):
     def reset(self, request, *args, **kwargs):
         ser = ResetSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        svc = DebugService(template_id=ser.validated_data["template_id"])
+        svc = self._build_service(request, ser.validated_data["template_id"])
         try:
             reset_ids = svc.reset(node_ids=ser.validated_data.get("node_ids"))
         except DebugConflictError as e:
@@ -106,7 +124,7 @@ class DebugViewSet(TenantScopeMixin, SimpleGenericViewSet):
     def terminate(self, request, *args, **kwargs):
         ser = TerminateSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        svc = DebugService(template_id=ser.validated_data["template_id"])
+        svc = self._build_service(request, ser.validated_data["template_id"])
         try:
             data = svc.terminate(node_id=ser.validated_data.get("node_id"), operator=request.user.username)
         except DebugStateError as e:
@@ -117,14 +135,14 @@ class DebugViewSet(TenantScopeMixin, SimpleGenericViewSet):
     def history(self, request, *args, **kwargs):
         query = TemplateIdQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
-        svc = DebugService(template_id=query.validated_data["template_id"])
+        svc = self._build_service(request, query.validated_data["template_id"])
         return Response(svc.history())
 
     @action(methods=["POST"], detail=False)
     def reset_impact(self, request, *args, **kwargs):
         query = TemplateIdQuerySerializer(data=request.data)
         query.is_valid(raise_exception=True)
-        svc = DebugService(template_id=query.validated_data["template_id"])
+        svc = self._build_service(request, query.validated_data["template_id"])
         return Response(svc.reset_impact())
 
     @action(methods=["POST"], detail=False)
@@ -132,7 +150,7 @@ class DebugViewSet(TenantScopeMixin, SimpleGenericViewSet):
         ser = StepRunSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         vd = ser.validated_data
-        svc = DebugService(template_id=vd["template_id"], request=request)
+        svc = self._build_service(request, vd["template_id"], request=request)
         try:
             data = svc.step_run(
                 node_id=vd["node_id"],
@@ -155,7 +173,7 @@ class DebugViewSet(TenantScopeMixin, SimpleGenericViewSet):
         ser = NodeMockSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         vd = ser.validated_data
-        svc = DebugService(template_id=vd["template_id"])
+        svc = self._build_service(request, vd["template_id"])
         try:
             data = svc.node_mock(
                 node_id=vd["node_id"],
@@ -175,7 +193,7 @@ class DebugViewSet(TenantScopeMixin, SimpleGenericViewSet):
         ser = ContextVarSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         vd = ser.validated_data
-        svc = DebugService(template_id=vd["template_id"])
+        svc = self._build_service(request, vd["template_id"])
         try:
             data = svc.set_context_var(key=vd["key"], value=vd["value"])
         except DebugConflictError as e:

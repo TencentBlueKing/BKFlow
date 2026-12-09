@@ -40,11 +40,11 @@ modules:
             value: '10'
             description: GunicornThread数量
           - name: APP_INTERNAL_TOKEN
-            value: df1da1fc5b134858b0743838d7db256b
-            description: 应用模块内部调用token
+            value: ''
+            description: 应用模块内部调用token，必须由环境变量配置并轮换
           - name: DEFAULT_ENGINE_APP_INTERNAL_TOKEN
-            value: a35230d7a282485dba66a867e07d8125
-            description: default-engine模块内部调用token
+            value: ''
+            description: default-engine模块内部调用token，必须由环境变量配置并轮换
           - name: BK_APIGW_NETLOC_PATTERN
             value: ^bkapi.{hostname}
             description: 用于识别请求地址是否来自 APIGW
@@ -52,8 +52,8 @@ modules:
             value: '1'
             description: 是否使用插件服务
           - name: BKFLOW_DEFAULT_CALLBACK_KEY
-            value: jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY=
-            description: 默认回调KEY
+            value: ''
+            description: 回调加密密钥，必须由环境变量配置并轮换
       processes:
         - name: web
           procCommand: bin/start_web.sh
@@ -107,8 +107,8 @@ modules:
             value: '10'
             description: GunicornThread数量
           - name: INTERFACE_APP_INTERNAL_TOKEN
-            value: df1da1fc5b134858b0743838d7db256b
-            description: Interface模块内部调用token
+            value: ''
+            description: Interface模块内部调用token，必须由环境变量配置并轮换
           - name: PIP_VERSION
             value: 23.0.1
             description: pip版本
@@ -119,11 +119,11 @@ modules:
             value: '1'
             description: 是否使用插件服务
           - name: BKFLOW_DEFAULT_CALLBACK_KEY
-            value: jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY=
-            description: 默认回调KEY
+            value: ''
+            description: 回调加密密钥，必须由环境变量配置并轮换
           - name: APP_INTERNAL_TOKEN
-            value: a35230d7a282485dba66a867e07d8125
-            description: 应用模块内部调用token
+            value: ''
+            description: 应用模块内部调用token，必须由环境变量配置并轮换
       processes:
         - name: er-e
           procCommand: celery -A blueapps.core.celery worker -P threads -Q er_execute_${BKFLOW_MODULE_CODE} -n er_e_worker@%h -c 100 -l info

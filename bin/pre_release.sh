@@ -1,5 +1,41 @@
 #!/bin/bash
 # 必需的初始化失败时立即退出；不把后续命令的成功当作迁移成功。
+python - <<'PY'
+import os
+import sys
+from base64 import urlsafe_b64decode
+
+environment = (os.getenv("BKPAAS_ENVIRONMENT") or os.getenv("BK_ENV") or "development").lower()
+is_prod_or_stag = environment in ("prod", "stag", "production", "testing")
+if not is_prod_or_stag:
+    sys.exit(0)
+
+known_internal_tokens = {
+    "df1da1fc5b134858b0743838d7db256b",
+    "a35230d7a282485dba66a867e07d8125",
+}
+internal_token = os.getenv("APP_INTERNAL_TOKEN", "")
+if not internal_token or internal_token in known_internal_tokens:
+    sys.stderr.write("APP_INTERNAL_TOKEN 未配置或仍使用仓库默认值，请在当前环境轮换后重新发布。\n")
+    sys.exit(1)
+
+key = os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", "")
+if not key:
+    sys.stderr.write(
+        "缺少环境变量 BKFLOW_DEFAULT_CALLBACK_KEY。\n"
+        "请执行 python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\" 生成，"
+        "写入该环境变量后重新发布。\n"
+    )
+    sys.exit(1)
+try:
+    raw_key = urlsafe_b64decode(key.encode("utf-8"))
+except Exception:
+    raw_key = b""
+if len(raw_key) != 32:
+    sys.stderr.write("BKFLOW_DEFAULT_CALLBACK_KEY 必须是 44 位 URL-safe Base64，解码后为 32 字节。\n")
+    sys.exit(1)
+PY
+
 run_required() {
   "$@" || { status=$?; echo "required release step failed: $*" >&2; exit "$status"; }
 }

@@ -23,13 +23,16 @@ from rest_framework import permissions
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.permission.models import ResourceType, TokenPermissionType
 from bkflow.permission.services import get_valid_token
+from bkflow.template.permissions import resolve_scoped_request_data
 from bkflow.template.serializers.template import TemplateRelatedResourceSerializer
 
 logger = logging.getLogger("root")
 
 
 class DecisionTableUserPermission(permissions.BasePermission):
-    NEED_TEMPLATE_EDIT_ACTIONS = ["list", "create", "update", "partial_update", "delete", "evaluate"]
+    # DELETE 在 DRF 中的 action 名是 destroy；写操作必须按 EDIT/MOCK 收敛，
+    # 不能让 VIEW Token 因为动作名写错而删除决策表。
+    NEED_TEMPLATE_EDIT_ACTIONS = ["list", "create", "update", "partial_update", "destroy", "delete", "evaluate"]
 
     @staticmethod
     def _matches_template_id(resource_id, template_id):
@@ -40,8 +43,7 @@ class DecisionTableUserPermission(permissions.BasePermission):
             return False
 
     def has_permission(self, request, view):
-        data = request.query_params or request.data
-        ser = TemplateRelatedResourceSerializer(data=data)
+        ser = TemplateRelatedResourceSerializer(data=resolve_scoped_request_data(request))
         ser.is_valid(raise_exception=True)
         space_id, template_id = ser.validated_data["space_id"], ser.validated_data["template_id"]
         token = get_valid_token(request.token, request.user.username, space_id, request)
@@ -73,8 +75,7 @@ class DecisionTableUserPermission(permissions.BasePermission):
         return False
 
     def has_object_permission(self, request, view, obj):
-        data = request.query_params or request.data
-        ser = TemplateRelatedResourceSerializer(data=data)
+        ser = TemplateRelatedResourceSerializer(data=resolve_scoped_request_data(request))
         ser.is_valid(raise_exception=True)
         space_id, template_id = ser.validated_data["space_id"], ser.validated_data["template_id"]
         token = get_valid_token(request.token, request.user.username, space_id, request)

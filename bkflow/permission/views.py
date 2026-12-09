@@ -26,15 +26,23 @@ from rest_framework.response import Response
 from bkflow.permission.exceptions import TokenRenewalException
 from bkflow.permission.models import Token
 from bkflow.space.tenant import TenantScopeMixin
-from bkflow.utils.views import ReadOnlyViewSet
+from bkflow.utils.views import SimpleGenericViewSet
 
 
-class TokenViewSet(TenantScopeMixin, ReadOnlyViewSet):
+class TokenViewSet(TenantScopeMixin, SimpleGenericViewSet):
     queryset = Token.objects.all()
 
     def get_queryset(self):
-        """每次请求按当前时刻筛选有效票据。"""
-        return super().get_queryset().filter(expired_time__gt=timezone.now())
+        """只暴露当前登录用户自己的有效票据。"""
+        queryset = super().get_queryset().filter(expired_time__gt=timezone.now())
+        request = getattr(self, "request", None)
+        user = getattr(request, "user", None)
+        if user is None:
+            return queryset
+        username = getattr(user, "username", None)
+        if not username:
+            return queryset.none()
+        return queryset.filter(user=username)
 
     @swagger_auto_schema(
         method="POST",

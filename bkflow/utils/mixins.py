@@ -56,13 +56,15 @@ class BKFLOWDefaultPagination(LimitOffsetPagination):
 
 class BKFLOWNoMaxLimitPagination(LimitOffsetPagination):
     default_limit = 10
+    # limit=-1 仍允许全量拉取，但必须有硬上限，避免单个请求耗尽 worker 内存。
+    max_no_limit = 10000
 
     def paginate_queryset(self, queryset, request, view=None):
         # 当 limit = -1 的时候，返回所有数据
         if request.query_params.get(self.limit_query_param) == "-1":
-            data = list(queryset)
+            data = list(queryset[: self.max_no_limit])
             data_len = len(data)
-            setattr(self, "count", data_len)
+            setattr(self, "count", queryset.count())
             setattr(self, "limit", data_len)
             setattr(self, "offset", 0)
             return data

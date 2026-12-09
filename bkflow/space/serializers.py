@@ -61,6 +61,13 @@ class SpaceConfigSerializer(serializers.ModelSerializer):
         model = SpaceConfig
         fields = "__all__"
 
+    def get_fields(self):
+        fields = super().get_fields()
+        # 创建时允许写入 space_id；更新时只能使用数据库对象上的空间，禁止改挂配置。
+        if self.instance is not None:
+            fields["space_id"].read_only = True
+        return fields
+
     def validate(self, attrs):
         try:
             SpaceConfigHandler.validate(

@@ -125,7 +125,13 @@ def get_msg_types(request):
 def callback(request, token):
     try:
         f = Fernet(settings.CALLBACK_KEY)
-        back_load = f.decrypt(bytes(token, encoding="utf8")).decode().split(":")
+        back_load = (
+            f.decrypt(
+                bytes(token, encoding="utf8"), ttl=getattr(settings, "NODE_CALLBACK_TOKEN_TTL", 30 * 24 * 60 * 60)
+            )
+            .decode()
+            .split(":")
+        )
         # 不带 root_pipeline_id 的回调 payload
         [space_id, task_id, node_id, node_version] = back_load[:4]
     except Exception:

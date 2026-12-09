@@ -176,12 +176,13 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
 
     def update(self, request, *args, **kwargs):
         code = kwargs["code"]
-        if self._tenant_enabled():
+        # 无论是否开启多租户，都必须先取对象并执行负责人对象权限；
+        # 单租户下也不能让任意登录用户改写插件授权白名单。
+        plugin = self.get_object()
+        if not request.user.is_superuser and request.user.username not in plugin.managers:
             from rest_framework.exceptions import PermissionDenied
 
-            plugin = self.get_queryset().filter(code=code).first()
-            if not plugin or request.user.username not in plugin.managers:
-                raise PermissionDenied("只有插件负责人可以修改共享插件授权，租户管理员不能代管其他身份的插件")
+            raise PermissionDenied("只有插件负责人可以修改共享插件授权，租户管理员不能代管其他身份的插件")
         authorization, _ = BKPluginAuthorization.objects.get_or_create(code=code)
         ser = self.get_serializer(authorization, data=request.data, partial=True)
         ser.is_valid(raise_exception=True)

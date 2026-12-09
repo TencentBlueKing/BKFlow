@@ -22,7 +22,6 @@ import logging
 
 from django.conf import settings
 from django.http import JsonResponse
-from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from rest_framework import serializers
 
@@ -90,6 +89,11 @@ def _get_common_data(request):
     # 通过 TaskComponentClient 获取当前任务节点详情
     operator = request.user.username
     task_client = TaskComponentClient(space_id=serializer_data["space_id"])
+    task_detail = task_client.get_task_detail(task_id=serializer_data["task_id"])
+    if not task_detail.get("result") or str((task_detail.get("data") or {}).get("space_id")) != str(
+        serializer_data["space_id"]
+    ):
+        return JsonResponse({"result": False, "message": "任务不存在或不属于当前空间"}), None, None
     node_detail = task_client.get_task_node_detail(
         task_id=serializer_data["task_id"],
         node_id=serializer_data["node_id"],
@@ -179,7 +183,6 @@ def _approve_legacy(request, serializer_data, node_outputs):
     return JsonResponse({"result": True, "data": None})
 
 
-@csrf_exempt
 @require_POST
 def itsm_approve_new(request):
     error_response, serializer_data, node_outputs = _get_common_data(request)

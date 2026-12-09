@@ -207,6 +207,7 @@ def test_invalid_whole_token_rejected_by_every_consumer(template, engine, case):
     "grants,action,allowed",
     [
         ([Grant("TEMPLATE", "100", "VIEW")], "list", False),
+        ([Grant("TEMPLATE", "100", "VIEW")], "destroy", False),
         ([Grant("TEMPLATE", "100", "MOCK")], "list", True),
         ([Grant("TEMPLATE", "100", "EDIT")], "update", True),
         ([Grant("TEMPLATE", "00100", "EDIT")], "update", True),

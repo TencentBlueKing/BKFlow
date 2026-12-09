@@ -187,8 +187,7 @@
                 if (cur.type === 'number') {
                   acc[cur.key] = Number(cur.value);
                 } else if (cur.type === 'object') {
-                  // eslint-disable-next-line
-                  acc[cur.key] = eval(`(${cur.value})`)
+                  acc[cur.key] = JSON.parse(cur.value);
                 } else {
                   acc[cur.key] = cur.value;
                 }
@@ -196,7 +195,7 @@
               }, {});
               this.$emit('onConfirmInjectVar', context);
             }
-          });
+          }).catch(error => console.warn(error));
         } catch (error) {
           console.warn(error);
         }

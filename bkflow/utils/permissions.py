@@ -33,9 +33,8 @@ class AppInternalPermission(permissions.BasePermission):
 
     @staticmethod
     def _app_internal_token_validation(request):
-        if (
-            request.app_internal_token and request.app_internal_token == settings.APP_INTERNAL_TOKEN
-        ) or settings.APP_INTERNAL_VALIDATION_SKIP:
+        token = getattr(request, "app_internal_token", "")
+        if (token and token == settings.APP_INTERNAL_TOKEN) or settings.APP_INTERNAL_VALIDATION_SKIP:
             return True
         return False
 

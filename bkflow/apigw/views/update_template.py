@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 
+from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.conf import settings
 from django.db import transaction
@@ -59,6 +60,7 @@ from bkflow.utils.webhook import apply_webhook_configs, clear_scope_webhooks
 @login_exempt
 @csrf_exempt
 @require_POST
+@apigw_require
 @check_jwt_and_space
 @return_json_response
 def update_template(request, space_id, template_id):
@@ -217,6 +219,7 @@ def update_template(request, space_id, template_id):
 @login_exempt
 @csrf_exempt
 @require_POST
+@apigw_require
 @check_jwt_and_space
 @return_json_response
 def update_template_labels(request, space_id, template_id):

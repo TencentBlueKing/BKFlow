@@ -20,6 +20,7 @@ to the current version of the project delivered to anyone in the future.
 import json
 import logging
 import os
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -55,7 +56,9 @@ class PluginServiceApiClient:
     @data_parser
     @json_response_decoder
     def invoke(self, version, data, extra_headers: dict):
-        url, headers = self._prepare_apigw_api_request(path_params=["invoke", version], tenant_id=self.tenant_id)
+        url, headers = self._prepare_apigw_api_request(
+            path_params=["invoke", quote(str(version), safe="")], tenant_id=self.tenant_id
+        )
         return requests.post(url, data=json.dumps(data), headers={**headers, **extra_headers})
 
     @json_response_decoder
@@ -91,7 +94,7 @@ class PluginServiceApiClient:
     @json_response_decoder
     def get_detail(self, version):
         headers = self._build_tenant_header()
-        url = os.path.join(self.plugin_host, "detail", version)
+        url = os.path.join(self.plugin_host, "detail", quote(str(version), safe=""))
 
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get", headers=headers)
 
@@ -99,7 +102,7 @@ class PluginServiceApiClient:
     @json_response_decoder
     def get_schedule(self, trace_id):
         headers = self._build_tenant_header()
-        url = os.path.join(self.plugin_host, "schedule", trace_id)
+        url = os.path.join(self.plugin_host, "schedule", quote(str(trace_id), safe=""))
 
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get", headers=headers)
 
@@ -235,7 +238,7 @@ class PluginServiceApiClient:
     ):
         """可支持通过PaaS平台请求获取插件服务列表或插件详情"""
         url, auth_params, headers = PluginServiceApiClient._prepare_paas_request(
-            path_params=["system/bk_plugins", plugin_code if plugin_code else ""],
+            path_params=["system/bk_plugins", quote(str(plugin_code), safe="") if plugin_code else ""],
             environment=environment,
             tenant_id=tenant_id,
         )
@@ -274,7 +277,9 @@ class PluginServiceApiClient:
     def get_paas_logs(plugin_code, trace_id, scroll_id=None, environment=None, tenant_id=None):
         """通过PaaS平台查询插件服务日志"""
         url, auth_params, headers = PluginServiceApiClient._prepare_paas_request(
-            path_params=["system/bk_plugins", plugin_code, "logs"], environment=environment, tenant_id=tenant_id
+            path_params=["system/bk_plugins", quote(str(plugin_code), safe=""), "logs"],
+            environment=environment,
+            tenant_id=tenant_id,
         )
         data = {**auth_params, "trace_id": trace_id}
         if scroll_id:
@@ -383,9 +388,10 @@ class PluginServiceApiClient:
     @staticmethod
     def _request_api_and_error_retry(url, method, **kwargs):
         """请求API接口,失败进行重试"""
-        message = f"request url {url} with method {method} and kwargs {kwargs}".replace(
-            env.PAASV3_APIGW_API_TOKEN or env.PLUGIN_SERVICE_APIGW_APP_SECRET, "******"
-        )
+        message = f"request url {url} with method {method} and kwargs {kwargs}"
+        for secret in (env.PAASV3_APIGW_API_TOKEN, env.PLUGIN_SERVICE_APIGW_APP_SECRET):
+            if secret:
+                message = message.replace(secret, "******")
         result = None
         for invoke_num in range(1, env.BKAPP_INVOKE_PAAS_RETRY_NUM + 1):
             try:

@@ -17,9 +17,33 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from rest_framework.exceptions import PermissionDenied
+
 from bkflow.permission.permissions import BaseMockTokenPermission, BaseTokenPermission
 from bkflow.template.models import Template, TemplateSnapshot
 from bkflow.template.serializers.template import TemplateRelatedResourceSerializer
+
+
+def resolve_scoped_request_data(request):
+    """合并 query 与 body 的空间/模板坐标，并拒绝二者不一致的走私请求。
+
+    非 GET 请求以 body 为准；body 未提供时兼容旧客户端从 query 传参。
+    query 与 body 同时出现且值不同，直接拒绝，不能只按其中一处鉴权、
+    另一处执行业务。
+    """
+    query = getattr(request, "query_params", None) or getattr(request, "GET", {})
+    data = getattr(request, "data", None)
+    data = data if hasattr(data, "get") else {}
+    resolved = {}
+    for key in ("space_id", "template_id"):
+        query_value = query.get(key)
+        data_value = data.get(key)
+        if query_value is not None and data_value is not None and str(query_value) != str(data_value):
+            raise PermissionDenied(f"{key} mismatch between query and body")
+        value = data_value if data_value is not None else query_value
+        if value is not None:
+            resolved[key] = value
+    return resolved
 
 
 class TemplateResourceTargetMixin:
@@ -169,8 +193,7 @@ class TemplateRelatedResourcePermission(BaseMockTokenPermission):
         )
 
     def has_permission(self, request, view):
-        data = request.query_params or request.data
-        ser = TemplateRelatedResourceSerializer(data=data)
+        ser = TemplateRelatedResourceSerializer(data=resolve_scoped_request_data(request))
         ser.is_valid(raise_exception=True)
         space_id, template_id = ser.validated_data["space_id"], ser.validated_data["template_id"]
         action_perms = self.get_action_perm(view)

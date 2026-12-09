@@ -38,6 +38,14 @@ from bkflow.utils.webhook import clear_scope_webhooks
 @check_jwt_and_space
 @return_json_response
 def delete_template(request, space_id, template_id):
+    if not Template.objects.filter(space_id=space_id, id=template_id, is_deleted=False).exists():
+        return {
+            "result": False,
+            "data": {},
+            "code": err_code.VALIDATION_ERROR.code,
+            "message": _("模板不存在或不属于当前空间"),
+        }
+
     failed_data = {}
     decision_templates = DecisionTable.objects.filter(space_id=space_id, template_id=template_id, is_deleted=False)
     template_references = TemplateReference.objects.filter(subprocess_template_id=template_id)

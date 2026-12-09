@@ -19,6 +19,8 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 import os
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 
 from bkflow.contrib.diagnostics.config import resolve_switches
 
@@ -43,7 +45,7 @@ os.environ.setdefault("BKPAAS_MULTI_TENANT_MODE", os.getenv("ENABLE_MULTI_TENANT
 BKFLOW_PLATFORM_API_MODE = os.getenv("BKFLOW_PLATFORM_API_MODE", "apigw").lower()
 if BKFLOW_PLATFORM_API_MODE not in {"apigw", "legacy"}:
     raise ValueError("BKFLOW_PLATFORM_API_MODE must be apigw or legacy")
-BKFLOW_CREDENTIAL_CIPHER = os.getenv("BKFLOW_CREDENTIAL_CIPHER", "AES").upper()
+BKFLOW_CREDENTIAL_CIPHER = os.getenv("BKFLOW_CREDENTIAL_CIPHER", "SM4").upper()
 if BKFLOW_CREDENTIAL_CIPHER not in {"AES", "SM4"}:
     raise ValueError("BKFLOW_CREDENTIAL_CIPHER must be AES or SM4")
 BKFLOW_DOC_VERSION = os.getenv("BKFLOW_DOC_VERSION", "")
@@ -83,7 +85,7 @@ BKAPP_REDIS_DB = os.getenv("REDIS_DB")
 BKAPP_REDIS_SENTINEL_PASSWORD = os.getenv("REDIS_SENTINEL_PASSWORD")
 
 # 模块间调用相关配置
-APP_INTERNAL_VALIDATION_SKIP = bool(os.getenv("APP_INTERNAL_VALIDATION_SKIP", False))
+APP_INTERNAL_VALIDATION_SKIP = _env_bool("APP_INTERNAL_VALIDATION_SKIP", False)
 # 本模块被调用允许通过的 token
 APP_INTERNAL_TOKEN = os.getenv("APP_INTERNAL_TOKEN", "")
 # 任务模块调用 Interface 模块的 token
@@ -125,30 +127,67 @@ _OPEN_PLUGIN_CALLBACK_TOKEN_TTL = os.getenv("BKAPP_OPEN_PLUGIN_CALLBACK_TOKEN_TT
 OPEN_PLUGIN_CALLBACK_TOKEN_TTL = int(_OPEN_PLUGIN_CALLBACK_TOKEN_TTL) if _OPEN_PLUGIN_CALLBACK_TOKEN_TTL else None
 OPEN_PLUGIN_CALLBACK_REF_CLEAN_CRONTAB = os.getenv("BKAPP_OPEN_PLUGIN_CALLBACK_REF_CLEAN_CRONTAB", "0 * * * *")
 
-CALLBACK_KEY = os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", "").encode("utf-8")
+_KNOWN_CALLBACK_KEYS = {
+    "jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY=",
+}
+
+
+def _is_prod_or_stag():
+    environment = os.getenv("BKPAAS_ENVIRONMENT") or os.getenv("BK_ENV") or "development"
+    return environment.lower() in ("prod", "stag", "production", "testing")
+
+
+def _resolve_callback_key():
+    """生产/预发布必须显式配置并轮换回调密钥；开发和测试从应用密钥派生。"""
+    key = os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", "").strip()
+    if key:
+        if _is_prod_or_stag() and key in _KNOWN_CALLBACK_KEYS:
+            raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must be rotated outside local development")
+        return key.encode("utf-8")
+    if _is_prod_or_stag():
+        raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY is required in production/staging")
+    seed = os.getenv("BKPAAS_APP_SECRET") or "bkflow-dev-callback-key"
+    return urlsafe_b64encode(sha256(seed.encode("utf-8")).digest())
+
+
+CALLBACK_KEY = _resolve_callback_key()
 
 
 # 启动时校验关键敏感变量
 def _validate_critical_env_vars():
     """校验关键环境变量是否已配置，防止运行时错误"""
+    known_internal_token_defaults = {
+        "df1da1fc5b134858b0743838d7db256b",
+        "a35230d7a282485dba66a867e07d8125",
+    }
     critical_vars = {
         "APP_INTERNAL_TOKEN": APP_INTERNAL_TOKEN,
-        "BKFLOW_DEFAULT_CALLBACK_KEY": os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", ""),
+        "BKFLOW_DEFAULT_CALLBACK_KEY": CALLBACK_KEY,
     }
 
     missing_vars = [name for name, value in critical_vars.items() if not value]
+    default_vars = [
+        name
+        for name, value in critical_vars.items()
+        if name == "APP_INTERNAL_TOKEN" and value in known_internal_token_defaults
+    ]
 
-    if missing_vars:
+    environment = os.getenv("BKPAAS_ENVIRONMENT") or os.getenv("BK_ENV", "development")
+    is_prod_or_stag = environment.lower() in ("prod", "stag", "production", "testing")
+
+    if missing_vars or (is_prod_or_stag and default_vars):
         import sys
 
         error_msg = (
             f"Critical environment variables are missing or empty: {', '.join(missing_vars)}\n"
+            f"Critical environment variables still use repository defaults: {', '.join(default_vars)}\n"
             f"These variables are required for internal service communication and callbacks.\n"
             f"If KMS is enabled, ensure these variables are marked as 'sensitive' in the platform.\n"
             f"If KMS is not enabled, set them in app_desc.yaml or environment configuration."
         )
         print(f"ERROR: {error_msg}", file=sys.stderr)
-        # 不立即退出，让 Django 启动完成后在使用时报错，方便调试
+        if is_prod_or_stag:
+            raise RuntimeError(error_msg)
 
 
 # 执行校验
@@ -174,8 +213,8 @@ MEMBER_SELECTOR_DATA_HOST = os.getenv("MEMBER_SELECTOR_DATA_HOST", os.getenv("BK
 PLUGIN_DISTRIBUTOR_NAME = os.getenv("PLUGIN_DISTRIBUTOR_NAME", os.getenv("BKAPP_PLUGIN_DISTRIBUTOR_NAME"))
 
 # 跳过 APIGW 校验
-SKIP_APIGW_CHECK = bool(os.getenv("SKIP_APIGW_CHECK", False))
-BK_APIGW_REQUIRE_EXEMPT = bool(os.getenv("BK_APIGW_REQUIRE_EXEMPT", False))
+SKIP_APIGW_CHECK = _env_bool("SKIP_APIGW_CHECK", False)
+BK_APIGW_REQUIRE_EXEMPT = _env_bool("BK_APIGW_REQUIRE_EXEMPT", False)
 BK_APIGW_GRANT_APPS = os.getenv("BK_APIGW_GRANT_APPS").split(",") if os.getenv("BK_APIGW_GRANT_APPS") else []
 
 # APIGW API SERVER服务地址
@@ -185,7 +224,7 @@ BKAPP_APIGW_API_HOST = os.getenv("BKAPP_APIGW_API_HOST", "")
 DISABLE_REGISTER_BKFLOW_TO_BKNOTICE = bool(os.getenv("DISABLE_REGISTER_BKFLOW_TO_BKNOTICE", False))
 
 # ban 掉 admin 权限
-BLOCK_ADMIN_PERMISSION = bool(os.getenv("BLOCK_ADMIN_PERMISSION", False))
+BLOCK_ADMIN_PERMISSION = _env_bool("BLOCK_ADMIN_PERMISSION", False)
 
 # BKPAAS 相关环境变量
 BKPAAS_ENGINE_REGION = os.getenv("BKPAAS_ENGINE_REGION", "default")  # default = open
@@ -243,13 +282,18 @@ CLEAN_TASK_EXPIRED_DAYS = int(os.getenv("CLEAN_TASK_EXPIRED_DAYS", 180))
 CLEAN_TASK_CRONTAB = os.getenv("CLEAN_TASK_CRONTAB", "*/5 * * * *")
 
 # 是否开启蓝鲸插件二次授权检查
-ENABLE_BK_PLUGIN_AUTHORIZATION = os.getenv("ENABLE_BK_PLUGIN_AUTHORIZATION", False)  # 暂时关闭使用
+ENABLE_BK_PLUGIN_AUTHORIZATION = _env_bool("ENABLE_BK_PLUGIN_AUTHORIZATION", False)  # 暂时关闭使用
 # 蓝鲸插件同步频率，默认 10 分钟一次
 SYNC_BK_PLUGINS_CRONTAB = os.getenv("SYNC_BK_PLUGINS_INTERVAL", "*/10 * * * *")
 
 # 允许的HTTP插件域名
-ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = bool(int(os.getenv("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", 1)))
+ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = _env_bool("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", True)
 ALLOWED_HTTP_PLUGIN_DOMAINS = os.getenv("ALLOWED_HTTP_PLUGIN_DOMAINS", "")
+
+# 服务端出站回调/Webhook 地址校验
+ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK = _env_bool("ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK", True)
+ALLOWED_OUTBOUND_CALLBACK_DOMAINS = os.getenv("ALLOWED_OUTBOUND_CALLBACK_DOMAINS", "")
+ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP = _env_bool("ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP", False)
 
 # bamboo engine 配置
 PIPELINE_RERUN_MAX_TIMES = int(os.getenv("PIPELINE_RERUN_MAX_TIMES", 100))
@@ -327,6 +371,7 @@ REQUEST_RETRY_NUMBER = int(os.getenv("REQUEST_RETRY_NUMBER", 3))
 
 # 加密字段配置
 PRIVATE_SECRET = os.getenv("PRIVATE_SECRET", "")
+ITSM_SYSTEM_TOKEN = os.getenv("BKAPP_ITSM_SYSTEM_TOKEN", "")
 
 # 运营统计配置
 STATISTICS_ENABLED = os.getenv("STATISTICS_ENABLED", "true").lower() not in ("false", "0")
