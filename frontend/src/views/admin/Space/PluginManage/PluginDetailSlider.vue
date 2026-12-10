@@ -94,7 +94,7 @@
           <div class="info-row">
             <span class="info-label">{{ $t('所属分类：') }}</span>
             <span class="info-value with-icon">
-              {{ detail.plugin.directory_name || '--'}}
+              {{ detail.plugin.directory_name || '--' }}
             </span>
           </div>
           <div class="info-row">
@@ -247,7 +247,7 @@
                 </bk-popover>
                 <span
                   v-else
-                  class="empty-text">{{ $t('未引用') }}</span>
+                  class="empty-text">{{ draftCountText(row) }}</span>
               </template>
             </bk-table-column>
             <bk-table-column
@@ -363,11 +363,16 @@ export default {
         this.fetchReferences();
       }
     },
+    // 仅在抽屉打开且停留在「当前引用」Tab 时才因筛选变化刷新
     scope() {
+      if (!this.visible || this.activeTab !== 'reference') return;
       this.resetAndFetchReferences();
     },
     keyword(val) {
-      if (!val) this.resetAndFetchReferences();
+      if (!val) {
+        if (!this.visible || this.activeTab !== 'reference') return;
+        this.resetAndFetchReferences();
+      }
     },
   },
   methods: {
@@ -393,6 +398,7 @@ export default {
       this.scope = 'all';
       this.keyword = '';
       this.references = [];
+      this.detail = null;
       this.referencePagination.current = 1;
       this.referencePagination.count = 0;
       await this.fetchDetail();
@@ -452,19 +458,33 @@ export default {
     async handleExportCsv() {
       if (!this.plugin) return;
       try {
-        const { results } = await this.getPluginReferences({
+        const list = await this.fetchAllReferences({
           plugin_id: this.plugin.id,
           space_id: this.spaceId,
           scope: this.scope,
           keyword: this.keyword.trim(),
-          page: 1,
-          page_size: this.referencePagination.count || this.referencePagination.limit,
         });
-        this.buildAndDownloadCsv(results || []);
+        this.buildAndDownloadCsv(list);
       } catch (e) {
         console.error(e);
         this.$bkMessage({ message: this.$t('导出失败，请重试'), theme: 'error' });
       }
+    },
+    // 分页拉取全量引用：后端 page_size 上限 200，首页拿到总数后其余页并发请求
+    async fetchAllReferences(params) {
+      const pageSize = 200;
+      const first = await this.getPluginReferences({ ...params, page: 1, page_size: pageSize });
+      const count = (first && first.count) || 0;
+      const totalPages = Math.ceil(count / pageSize);
+      const requests = [];
+      for (let page = 2; page <= totalPages; page += 1) {
+        requests.push(this.getPluginReferences({ ...params, page, page_size: pageSize }));
+      }
+      const restPages = await Promise.all(requests);
+      return restPages.reduce(
+        (all, data) => all.concat((data && data.results) || []),
+        (first && first.results) || []
+      );
     },
     buildAndDownloadCsv(list) {
       const header = [
@@ -473,6 +493,11 @@ export default {
         this.$t('当前草稿'),
         this.$t('维护人'),
       ];
+      // null/undefined 转空串；= + - @ 开头加 ' 前缀，防止 Excel 将内容按公式执行
+      const sanitizeCell = (value) => {
+        const text = value === null || value === undefined ? '' : String(value);
+        return /^[=+\-@]/.test(text) ? `'${text}` : text;
+      };
       const rows = list.map(row => [
         row.flow_name,
         row.published_node_count > 0 ? `${row.published_node_count} ${this.$t('个节点')} ${row.published_version}` : this.$t('尚未发布'),
@@ -480,7 +505,7 @@ export default {
         row.maintainer,
       ]);
       const csv = [header, ...rows]
-        .map(cols => cols.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+        .map(cols => cols.map(cell => `"${sanitizeCell(cell).replace(/"/g, '""')}"`).join(','))
         .join('\n');
       const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
       const link = document.createElement('a');

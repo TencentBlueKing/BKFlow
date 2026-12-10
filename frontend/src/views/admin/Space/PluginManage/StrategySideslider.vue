@@ -90,7 +90,7 @@
           <div class="condition-group">
             <div
               v-for="(cond, index) in draft.conditions"
-              :key="index"
+              :key="cond._uid"
               class="condition-card">
               <div class="condition-tag">
                 {{ $t('启用条件') }} {{ conditionLetter(index) }}
@@ -203,6 +203,7 @@
       :class="['strategy-slider-footer', { 'is-divided': footerDivided }]">
       <bk-button
         theme="primary"
+        :loading="saving"
         @click="handleSave">
         {{ $t('保存') }}
       </bk-button>
@@ -234,6 +235,11 @@ export default {
       type: Array,
       default: () => [],
     },
+    // 保存请求进行中
+    saving: {
+      type: Boolean,
+      default: false,
+    },
   },
   data() {
     const emptyCondition = {
@@ -248,6 +254,8 @@ export default {
       strategyLoading: false,
       sources: [],
       footerDivided: false,
+      // 条件卡片本地唯一key,删除中间项时避免组件状态错位
+      conditionUidSeed: 0,
     };
   },
   computed: {
@@ -317,6 +325,7 @@ export default {
       const empty = emptyCondition || this.emptyCondition;
       const conditions = (val.conditions || []).length
         ? val.conditions.map(item => ({
+          _uid: this.nextConditionUid(),
           sources: [...(item.sources || [])],
           after_pass: item.after_pass === 'assign' && !this.hasAssignableCategory
             ? 'uncategorized'
@@ -324,7 +333,7 @@ export default {
           ai_scope: item.ai_scope || 'increment',
           assign_directory_id: this.directoryIdToPath(item.assign_directory_id),
         }))
-        : [tools.deepClone(empty)];
+        : [this.withConditionUid(tools.deepClone(empty))];
       return {
         mode: val.mode || 'review',
         visible_after_pass: val.visible_after_pass || 'uncategorized',
@@ -332,16 +341,26 @@ export default {
         conditions,
       };
     },
+    // 生成条件卡片本地唯一 key
+    nextConditionUid() {
+      this.conditionUidSeed += 1;
+      return `condition-${this.conditionUidSeed}`;
+    },
+    withConditionUid(condition) {
+      return { ...condition, _uid: this.nextConditionUid() };
+    },
     // 后端单个目录 id → 级联路径
     directoryIdToPath(directoryId) {
       if (directoryId === null || directoryId === undefined || directoryId === '') return [];
       const parent = (this.categories || []).find(cate => String(cate.id) === String(directoryId)
         || (cate.children || []).some(sub => String(sub.id) === String(directoryId)));
-      if (!parent) return [directoryId];
+      // 原指派目录可能已被删除：无法回显路径，置空交由必填校验提示重选，避免把失效 id 提交回后端
+      if (!parent) return [];
       const child = (parent.children || []).find(sub => String(sub.id) === String(directoryId));
       return child ? [parent.id, child.id] : [parent.id];
     },
     handleVisibleChange(val) {
+      if (this.saving && !val) return;
       this.$emit('update:visible', val);
     },
     async loadSources() {
@@ -381,7 +400,7 @@ export default {
     handleModeChange(value) {
       this.draft.mode = value;
       if (value === 'conditional' && !this.draft.conditions.length) {
-        this.draft.conditions.push(tools.deepClone(this.emptyCondition));
+        this.draft.conditions.push(this.withConditionUid(tools.deepClone(this.emptyCondition)));
       }
     },
     conditionLetter(index) {
@@ -408,7 +427,7 @@ export default {
       });
     },
     addCondition() {
-      this.draft.conditions.push(tools.deepClone(this.emptyCondition));
+      this.draft.conditions.push(this.withConditionUid(tools.deepClone(this.emptyCondition)));
     },
     removeCondition(index) {
       // conditional 模式至少保留一个启用条件，避免保存出 conditions: [] 的空策略
@@ -471,6 +490,7 @@ export default {
       this.$emit('save', body);
     },
     handleCancel() {
+      if (this.saving) return;
       this.$emit('update:visible', false);
     },
   },

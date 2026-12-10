@@ -213,7 +213,8 @@
       @selection-change="handleSelectionChange"
       @page-change="handlePageChange"
       @page-limit-change="handlePageLimitChange"
-      @filter-change="handleTableFilterChange">
+      @filter-change="handleTableFilterChange"
+      @sort-change="handleSortChange">
       <bk-table-column
         v-if="!isRecommend && hasSelection"
         type="selection"
@@ -503,6 +504,7 @@
             {{ $t('替换插件（选填）') }}
           </div>
           <bk-cascade
+            v-bkloading="{ isLoading: pluginsLoading }"
             v-model="replacePluginPath"
             class="replace-cascade"
             ext-popover-cls="disabled-cascade-popover"
@@ -566,7 +568,7 @@
                   class="info-name">{{ editingPlugin.plugin_name }}</span>
                 <span
                   v-if="editingPlugin.recommended"
-                  class="recommend-tag">推荐</span>
+                  class="recommend-tag">{{ $t('推荐') }}</span>
                 <span :class="['status-badge', `is-${editingPlugin.status}`]">
                   <bk-icon
                     v-if="['expired', 'not_enable', 'disabled'].includes(editingPlugin.status)"
@@ -620,6 +622,7 @@
               {{ $t('替换插件（选填）') }}
             </div>
             <bk-cascade
+              v-bkloading="{ isLoading: pluginsLoading }"
               v-model="replacePluginPath"
               class="replace-cascade"
               ext-popover-cls="disabled-cascade-popover"
@@ -776,10 +779,15 @@ export default {
       type: [String, Number],
       default: '',
     },
-    // 全量插件（用于停用确认弹窗的替换插件选项）
+    // 全量插件（用于停用确认弹窗的替换插件选项；打开弹窗时按需懒加载）
     plugins: {
       type: Array,
       default: () => [],
+    },
+    // 替换插件候选加载中
+    pluginsLoading: {
+      type: Boolean,
+      default: false,
     },
     // 分类原始树（用于停用确认弹窗的替换插件级联分组）
     categoryTree: {
@@ -807,6 +815,8 @@ export default {
         updated_by: [],
       },
       total: 0,
+      // 排序字段（ref_count / update_at），空串表示默认排序
+      ordering: '',
       pagination: {
         current: 1,
         count: 0,
@@ -875,15 +885,21 @@ export default {
       };
       (this.searchValues || []).forEach((chip) => {
         const { id, name, values } = chip || {};
+        const firstValue = Array.isArray(values) && values.length ? (values[0] || {}) : null;
         // 模糊匹配插件名称 / 最近修改人
         if (!fieldMap[id]) {
-           if (Array.isArray(values)) {
-            params.keyword.push(values[0].id);
-           } else {
-            params.keyword.push(name);
-           }
-        } else {
-          params[fieldMap[id]].push(values[0].id);
+          if (firstValue) {
+            if (firstValue.id !== undefined && firstValue.id !== '') params.keyword.push(firstValue.id);
+          } else {
+            const text = String(name || '').trim();
+            if (text) {
+              params.keyword.push(text);
+            }
+          }
+          return;
+        }
+        if (firstValue && firstValue.id !== undefined && firstValue.id !== '') {
+          params[fieldMap[id]].push(firstValue.id);
         }
       });
       return params;
@@ -912,6 +928,7 @@ export default {
       const params = {
         space_id: this.spaceId,
         directory_id: this.category || 'all',
+        recommended: this.isRecommend,
         page: this.pagination.current,
         page_size: this.pagination.limit,
       };
@@ -920,6 +937,7 @@ export default {
       if (sourceKeys.length) params.source_key = sourceKeys.join(',');
       if (keyword.length) params.keyword = keyword.join(',');
       if (search.searchCategory.length > 0) params.directory_id = search.searchCategory.join(',');
+      if (this.ordering) params.ordering = this.ordering;
       return params;
     },
     isRecommend() {
@@ -1033,16 +1051,16 @@ export default {
         filterMethod: this.filterMethod,
       };
       const plainStatusCol = { key: 'status-plain', id: 'status', label: this.$t('状态'), width: 150 };
-      const incomeCol = { id: 'update_at', label: this.$t('来源入库时间'), width: 200, sortable: true };
+      const incomeCol = { id: 'update_at', label: this.$t('来源入库时间'), width: 200, sortable: 'custom' };
       if (this.isRecommend) {
         return [
           { id: 'name', label: this.$t('插件'), width: 250 },
           typeCol,
           sourceCol,
           { id: 'category', label: this.$t('目录'), width: 250 },
-          { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
+          { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: 'custom' },
           { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
-          { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
+          { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: 'custom' },
           statusCol,
         ];
       }
@@ -1062,9 +1080,9 @@ export default {
           typeCol,
           sourceCol,
           { id: 'category', label: this.$t('原目录'), width: 250 },
-          { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
+          { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: 'custom' },
           { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
-          { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
+          { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: 'custom' },
           // incomeCol,
           plainStatusCol,
         ];
@@ -1074,9 +1092,9 @@ export default {
         typeCol,
         sourceCol,
         { id: 'category', label: this.$t('目录'), width: 250 },
-        { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: true },
+        { id: 'ref_count', label: this.$t('当前引用流程'), width: 130, sortable: 'custom' },
         { id: 'updated_by', label: this.$t('最近修改人'), width: 200, filters: this.updatedByFilters },
-        { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: true },
+        { id: 'update_at', label: this.$t('最近修改时间'), width: 200, sortable: 'custom' },
         plainStatusCol,
       ];
     },
@@ -1157,8 +1175,9 @@ export default {
       const last = this.replacePluginPath.length
         ? this.replacePluginPath[this.replacePluginPath.length - 1]
         : '';
-      if (!last) return '';
-      return (this.plugins || []).some(item => item.id === last) ? last : '';
+      // 未选择或选中项不在候选中时返回 null
+      if (!last) return null;
+      return (this.plugins || []).some(item => item.id === last) ? last : null;
     },
     // 编辑弹窗
     editingStatusInfo() {
@@ -1199,6 +1218,10 @@ export default {
     },
   },
   watch: {
+    // 替换插件候选懒加载完成后，重新回显已保存的替换插件路径
+    plugins() {
+      this.refreshReplacePluginPath();
+    },
     'editForm.category'(val, oldVal) {
       if (val !== EDIT_AI_RECOMMEND) return;
       this.handleEditAiRecommend(oldVal);
@@ -1252,7 +1275,6 @@ export default {
   methods: {
     ...mapActions('pluginManage', [
       'getPluginList',
-      'getRecommendList',
       'updatePlugin',
       'updateDisableConfig',
       'aiClassify',
@@ -1272,6 +1294,8 @@ export default {
       this.tableFilters = { type: [], source: [], updated_by: [] };
       const table = this.$refs.pluginTable;
       table && table.clearFilter && table.clearFilter();
+      table && table.clearSort && table.clearSort();
+      this.ordering = '';
       this.activeTab = 'enable';
       this.$nextTick(() => {
         if (this.skipAutoFetch) {
@@ -1311,12 +1335,8 @@ export default {
       this.pendingLocateTab = true;
     },
     async fetchList() {
-      if (this.isRecommend) {
-        this.pendingLocateTab = false;
-        await this.fetchRecommendList();
-        return;
-      }
-      const shouldLocateTab = this.pendingLocateTab;
+      // 推荐列表无状态 Tab，不参与搜索/筛选后的定位 Tab 逻辑
+      const shouldLocateTab = this.pendingLocateTab && !this.isRecommend;
       this.pendingLocateTab = false;
       this.loading = true;
       try {
@@ -1330,19 +1350,6 @@ export default {
         if (shouldLocateTab) {
           this.locateFirstAvailableTab();
         }
-      } finally {
-        this.loading = false;
-      }
-    },
-    async fetchRecommendList() {
-      this.loading = true;
-      try {
-        const results = await this.getRecommendList({ space_id: this.spaceId });
-        this.pluginList = results;
-        this.total = 0;
-        this.statusCounts = {};
-        this.filterOptions = { plugin_type: [], source_key: [], updated_by: [] };
-        this.$nextTick(this.syncFilterPanelOptions);
       } finally {
         this.loading = false;
       }
@@ -1371,6 +1378,15 @@ export default {
     },
     handleTabChange(value) {
       this.activeTab = value;
+    },
+    handleSortChange({ prop, order }) {
+      const sortableProps = ['ref_count', 'update_at'];
+      if (!order || !sortableProps.includes(prop)) {
+        this.ordering = '';
+      } else {
+        this.ordering = order === 'ascending' ? prop : `-${prop}`;
+      }
+      this.resetPageAndFetch();
     },
     handlePageChange(page) {
       this.pagination.current = page;
@@ -1545,6 +1561,8 @@ export default {
     },
     // 打开停用确认弹窗
     openDisabledDialog(row) {
+      // 替换插件候选为按需懒加载，打开弹窗时才拉取全量插件
+      this.$emit('request-all-plugins');
       this.disabledRow = row;
       this.disabledForm = { disable_reason: row.disable_reason || '' };
       this.replacePluginPath = this.findCascadePath(this.disabledCascadeList, row.replace_plugin_id);
@@ -1623,6 +1641,10 @@ export default {
         this.openDisabledConfigDialog(row);
         return;
       }
+      if (action.status === 'disabled') {
+        this.openDisabledDialog(row);
+        return;
+      }
       const target = this.pluginList.find(item => item.id === row.id);
       const prevStatus = target ? target.status : '';
       this.submitting = true;
@@ -1631,6 +1653,7 @@ export default {
           plugin_id: row.id,
           space_id: this.spaceId,
           status: mapBackendStatus(action.status),
+          target_directory_id: row.directory_id ? String(row.directory_id) : '',
         });
         if (target) {
           target.status = action.status;
@@ -1678,6 +1701,8 @@ export default {
     },
     // 打开停用配置弹窗
     openDisabledConfigDialog(row) {
+      // 替换插件候选为按需懒加载，打开弹窗时才拉取全量插件
+      this.$emit('request-all-plugins');
       this.editingPlugin = row;
       this.editMode = 'disabledConfig';
       this.editForm = {
@@ -1686,6 +1711,12 @@ export default {
         disable_reason: row.disable_reason || '',
       };
       this.editDialogVisible = true;
+      this.replacePluginPath = this.findCascadePath(this.disabledCascadeList, row.replace_plugin_id);
+    },
+    // 按当前弹窗上下文重新回显替换插件路径（候选懒加载完成后调用）
+    refreshReplacePluginPath() {
+      const row = this.cascadeSourcePlugin;
+      if (!row) return;
       this.replacePluginPath = this.findCascadePath(this.disabledCascadeList, row.replace_plugin_id);
     },
     // 在替换插件级联树中反查插件 id 的完整路径（用于回显已保存的替换插件）
@@ -1713,7 +1744,7 @@ export default {
             plugin_id: this.editingPlugin.id,
             space_id: this.spaceId,
             disable_reason: this.editForm.disable_reason,
-            replace_plugin_id: this.replacePluginId,
+            replace_plugin_id: this.replacePluginId || null,
           });
           this.$bkMessage({
             message: this.$t('保存成功'),
@@ -1754,10 +1785,10 @@ export default {
         });
         this.editDialogVisible = false;
         this.reload();
-        // 推荐名额 / 分类计数可能变化，通知父组件刷新概要
-        this.$emit('editSaved');
         if (this.isRecommend) {
           this.$emit('recommendChanged');
+        } else {
+          this.$emit('editSaved');
         }
       } catch (e) {
         this.$bkMessage({

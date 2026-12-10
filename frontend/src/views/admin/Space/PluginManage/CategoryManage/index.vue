@@ -480,6 +480,7 @@
       <template slot="footer">
         <bk-button
           theme="danger"
+          :disabled="deleteImpactLoading || !deleteImpactItems.length"
           @click="confirmDeleteChecked">
           {{ $t('确认删除') }}
         </bk-button>
@@ -771,14 +772,21 @@ export default {
       next();
       return;
     }
+    // 确认/取消/关闭只允许决议一次，避免导航守卫被重复调用
+    let resolved = false;
+    const resolve = (leave) => {
+      if (resolved) return;
+      resolved = true;
+      next(leave);
+    };
     this.$bkInfo({
       title: this.$t('确定离开当前页面？'),
       subTitle: this.$t('离开后未保存的修改将丢失'),
       maskClose: false,
       width: 450,
-      confirmFn: () => {
-        next();
-      },
+      confirmFn: () => resolve(true),
+      cancelFn: () => resolve(false),
+      closeFn: () => resolve(false),
     });
   },
   methods: {
@@ -861,6 +869,10 @@ export default {
         this.loading = false;
       }
     },
+    // 页面内统一消息提示：用 extCls 限定折行样式作用域，避免全局覆写 .bk-message-wrap
+    showMessage(options) {
+      this.$bkMessage({ extCls: 'category-manage-message', ...options });
+    },
     resetSelection() {
       this.selectedLevel1Id = UNCLASSIFIED;
       this.selectedSecondId = '';
@@ -924,7 +936,7 @@ export default {
       const isCate = item.type === 'level1' || item.type === 'level2';
       this.checkedCateIds = isCate ? [item.id] : [];
       this.checkedPluginIds = isCate ? [] : [item.id];
-      this.$bkMessage({
+      this.showMessage({
         theme: 'success',
         message: this.$t('已经定位到「{0}」', [item.name]),
         delay: 2000,
@@ -1161,7 +1173,7 @@ export default {
         const result = this.validateDrop({ kind: 'uncategorized', targetId: '' });
         if (!result.ok) {
           this.resetDnd();
-          if (result.reason) this.$bkMessage({ message: result.reason, theme: 'error' });
+          if (result.reason) this.showMessage({ message: result.reason, theme: 'error' });
           return;
         }
         this.executeDrop({ kind: 'uncategorized', targetId: '' });
@@ -1177,7 +1189,7 @@ export default {
         const result = this.validateDrop(intent);
         if (!result.ok) {
           this.resetDnd();
-          if (result.reason) this.$bkMessage({ message: result.reason, theme: 'error' });
+          if (result.reason) this.showMessage({ message: result.reason, theme: 'error' });
           return;
         }
         this.executeDrop(intent);
@@ -1405,14 +1417,18 @@ export default {
               changed = true;
             }
           }
-          // 混合勾选（目录 + 插件）：勾选中的插件一并改归属到目标目录
-          const checkedPluginSet = new Set(this.checkedPluginIds);
-          this.plugins.forEach((plugin) => {
-            if (checkedPluginSet.has(plugin.id) && plugin.directory_id !== intent.targetId) {
-              this.$set(plugin, 'directory_id', intent.targetId);
-              changed = true;
-            }
-          });
+          // 混合勾选（目录 + 插件）：仅当本次拖拽的是勾选组（组内有勾选目录）时，
+          // 勾选中的插件才一并改归属到目标目录；单独拖未勾选目录时不联动
+          const isGroupDrag = ids.some(id => this.checkedCateIds.includes(id));
+          if (isGroupDrag) {
+            const checkedPluginSet = new Set(this.checkedPluginIds);
+            this.plugins.forEach((plugin) => {
+              if (checkedPluginSet.has(plugin.id) && plugin.directory_id !== intent.targetId) {
+                this.$set(plugin, 'directory_id', intent.targetId);
+                changed = true;
+              }
+            });
+          }
         }
         if (changed) {
           // 视图跟随到目标目录，方便确认移动结果
@@ -1459,7 +1475,7 @@ export default {
       }
       if (!changed) return;
       this.dirty = true;
-      this.$bkMessage({ message: this.$t('移动成功'), theme: 'success' });
+      this.showMessage({ message: this.$t('移动成功'), theme: 'success' });
     },
     // 栏空白区落点高亮 class：同一时刻只有命中的那一栏高亮
     columnBodyCls(key) {
@@ -1530,18 +1546,20 @@ export default {
       } else if (!categoryId) {
         this.handleSelectLevelOne(UNCLASSIFIED);
       }
+      // 清空勾选前缓存混合勾选状态，供下方「移到未分类」提示判断
+      const hadCheckedCategory = this.hasCheckedCategory;
       this.checkedCateIds = [];
       this.checkedPluginIds = [];
       this.closeMovePopover();
       // 混合勾选移动到未分类：插件已移动，目录保持原位（目录必须挂在某个一级目录下）
-      if (!categoryId && this.hasCheckedCategory) {
+      if (!categoryId && hadCheckedCategory) {
         if (changed) this.dirty = true;
-        this.$bkMessage({ message: this.$t('插件已移动到未分类，目录不能移动到未分类，保持原位'), theme: 'warning' });
+        this.showMessage({ message: this.$t('插件已移动到未分类，目录不能移动到未分类，保持原位'), theme: 'warning' });
         return;
       }
       if (changed) {
         this.dirty = true;
-        this.$bkMessage({ message: this.$t('移动成功'), theme: 'success' });
+        this.showMessage({ message: this.$t('移动成功'), theme: 'success' });
       }
     },
     closeMovePopover() {
@@ -1572,37 +1590,115 @@ export default {
       this.deleteDialogVisible = true;
       this.deleteImpactItems = [];
       this.deleteImpactLoading = true;
-      // 勾选目录 id
-      const directoryIds = this.checkedCateIds.join(',');
-      try {
-        const impact = await this.getCategoryDeleteImpact({
-          space_id: this.spaceId,
-          directory_ids: directoryIds,
+      // 区分本地未保存目录与已有目录，避免临时 id 发给后端报 400
+      const checkedIdSet = new Set(this.checkedCateIds.map(String));
+      const localCates = [];
+      const collectLocal = (list) => {
+        list.forEach((cate) => {
+          if (checkedIdSet.has(String(cate.id))) localCates.push(cate);
+          collectLocal(cate.children || []);
         });
-        this.deleteImpactItems = (impact && impact.items) || [];
+      };
+      collectLocal(this.categories);
+      const remoteIds = this.checkedCateIds.filter(id => !/^new_/.test(String(id)));
+      try {
+        const requests = remoteIds.length
+          ? [this.getCategoryDeleteImpact({ space_id: this.spaceId, directory_ids: remoteIds.join(',') })]
+          : [];
+        const [remoteImpact] = await Promise.all(requests);
+        this.deleteImpactItems = [
+          ...localCates.map(cate => this.buildLocalDeleteImpact(cate, checkedIdSet)),
+          ...((remoteImpact && remoteImpact.items) || []),
+        ];
       } catch (e) {
         console.log(e);
       } finally {
         this.deleteImpactLoading = false;
       }
     },
+    // 本地未保存目录的删除影响
+    buildLocalDeleteImpact(cate, checkedIdSet) {
+      const children = cate.children || [];
+      // 直接子目录中不同时被删的，删除时会提升为一级目录
+      const promoteCandidates = children.filter(sub => !checkedIdSet.has(String(sub.id)));
+      // 提升后与未被删除的现有一级目录重名则冲突
+      const existingNames = this.categories
+        .filter(item => !checkedIdSet.has(String(item.id)))
+        .map(item => item.name);
+      const conflicts = promoteCandidates
+        .filter(sub => existingNames.includes(sub.name))
+        .map(sub => sub.name);
+      const pluginCount = this.plugins.filter(plugin => plugin.directory_id === String(cate.id)).length;
+      return {
+        id: String(cate.id),
+        name: cate.name,
+        local: true,
+        children_count: children.length,
+        children_effect: children.length ? this.$t('变成一级目录') : this.$t('无影响'),
+        plugin_count: pluginCount,
+        plugin_effect: pluginCount ? this.$t('移入「未分类插件」') : this.$t('无影响'),
+        conflicts,
+      };
+    },
     async confirmDeleteChecked() {
+      if (this.deleteImpactLoading || !this.deleteImpactItems.length) return;
       this.deleteDialogVisible = false;
-      const directoryIds = this.deleteImpactItems.map(item => String(item.id)).join(',');
+      // 本地未保存目录本地移除；已有目录走后端删除
+      const localIds = this.deleteImpactItems.filter(item => item.local).map(item => String(item.id));
+      const remoteIds = this.deleteImpactItems.filter(item => !item.local).map(item => String(item.id));
       this.checkedCateIds = [];
       this.checkedPluginIds = [];
       try {
-        await this.deleteCategory({
-          space_id: this.spaceId,
-          directory_ids: directoryIds,
-        });
-        await this.fetchData();
-        this.dirty = true;
-        this.$bkMessage({ message: this.$t('删除成功'), theme: 'success' });
+        if (remoteIds.length) {
+          const result = await this.deleteCategory({
+            space_id: this.spaceId,
+            directory_ids: remoteIds.join(','),
+          });
+          if (result && result.revision !== undefined) this.manageRevision = result.revision;
+        }
+        this.applyLocalDelete([...localIds, ...remoteIds], remoteIds);
+        this.showMessage({ message: this.$t('删除成功'), theme: 'success' });
       } catch (e) {
         console.log(e);
-        await this.fetchData();
+        this.showMessage({ message: this.$t('删除失败，请重试'), theme: 'error' });
       }
+    },
+    // 本地执行目录删除: 直接子目录提升为一级、直接挂载插件移入未分类、节点移出树
+    // syncedIds：删除已落库的目录（远程），其下插件的服务端归属已同步为未分类
+    applyLocalDelete(ids, syncedIds = []) {
+      const idSet = new Set(ids.map(String));
+      const syncedSet = new Set(syncedIds.map(String));
+      const removedIds = new Set();
+      const promoted = [];
+      const detach = (list) => {
+        const kept = [];
+        list.forEach((cate) => {
+          if (idSet.has(String(cate.id))) {
+            const collect = (node) => {
+              removedIds.add(String(node.id));
+              (node.children || []).forEach(collect);
+            };
+            collect(cate);
+            (cate.children || []).forEach((sub) => {
+              if (!idSet.has(String(sub.id))) promoted.push(sub);
+            });
+          } else {
+            cate.children = detach(cate.children || []);
+            kept.push(cate);
+          }
+        });
+        return kept;
+      };
+      this.categories = detach(this.categories);
+      this.categories.push(...promoted);
+      this.plugins.forEach((plugin) => {
+        if (removedIds.has(String(plugin.directory_id))) {
+          plugin.directory_id = '';
+          if (syncedSet.has(String(plugin.id))) {
+            this.originalAssignments[String(plugin.id)] = '';
+          }
+        }
+      });
     },
     handleCreateCategory(parentId, forceMode) {
       this.createMode = forceMode || (parentId ? 'child' : 'root');
@@ -1669,7 +1765,7 @@ export default {
       this.dirty = true;
       this.createDialogVisible = false;
       this.resetCreateForm();
-      this.$bkMessage({ message: this.$t('创建成功'), theme: 'success' });
+      this.showMessage({ message: this.$t('创建成功'), theme: 'success' });
     },
     cancelCreateCategory() {
       this.createDialogVisible = false;
@@ -1708,16 +1804,16 @@ export default {
           this.aiThreadId = res.thread_id;
         }
         if (res && res.result === 'empty') {
-          this.$bkMessage({ message: this.$t('AI 暂无分类方案，请重试'), theme: 'warning' });
+          this.showMessage({ message: this.$t('AI 暂无分类方案，请重试'), theme: 'warning' });
           return;
         }
         if (!res || res.result !== 'patch') {
-          this.$bkMessage({ message: res?.message || this.$t('AI 智能分类失败，请重试'), theme: 'error' });
+          this.showMessage({ message: res?.message || this.$t('AI 智能分类失败，请重试'), theme: 'error' });
           return;
         }
         this.applyAiSuggestion(res);
         this.aiPrompt = '';
-        this.$bkMessage({ message: this.$t('已完成 AI智能分类，如需调整或撤回，可重新点击 <AI智能分类>'), theme: 'success' });
+        this.showMessage({ message: this.$t('已完成 AI智能分类，如需调整或撤回，可重新点击 <AI智能分类>'), theme: 'success' });
       } finally {
         this.aiSmartLoading = false;
       }
@@ -1755,7 +1851,7 @@ export default {
         });
         if (next && next.revision !== undefined) this.manageRevision = next.revision;
         this.dirty = false;
-        this.$bkMessage({ message: this.$t('保存成功'), theme: 'success' });
+        this.showMessage({ message: this.$t('保存成功'), theme: 'success' });
         // 用真身数据替换本地树中的 new_xxx 临时id节点，避免下次保存把同一节点当新目录重复创建
         await this.fetchData();
       } finally {
@@ -2202,7 +2298,7 @@ export default {
       color: #8f9fbd;
 
       &.is-plugin {
-        color: #3fc06d;
+        color: #BECE9C;
       }
     }
 
@@ -2299,7 +2395,7 @@ export default {
       color: #8f9fbd;
 
       &.is-plugin {
-        color: #3fc06d;
+        color: #BECE9C;
       }
     }
 
@@ -2365,7 +2461,7 @@ export default {
 </style>
 
 <style lang="scss">
-.bk-message-wrap {
+.category-manage-message {
   .bk-message-content {
     white-space: normal;
     word-break: break-all;

@@ -116,14 +116,6 @@
             </div>
           </div>
         </div>
-        <!-- <div class="ps-warn">
-          <bk-icon
-            type="exclamation-circle"
-            class="ps-warn-icon" />
-          <span class="ps-warn-text">
-            {{ $t('接入系统通过网关 create_space / renew_space_config 写入本配置时会返回错误，请改用插件目录接口。') }}
-          </span>
-        </div> -->
       </div>
     </template>
   </div>
@@ -196,13 +188,6 @@
         };
         return map[this.mode] || this.$t('未配置');
       },
-      pluginNames() {
-        if (!Array.isArray(this.pluginCodes)) return [];
-        return this.pluginCodes.map((code) => {
-          const matched = this.candidates.find(item => item.id === code);
-          return matched ? matched.name : code;
-        });
-      },
     },
     watch: {
       value: {
@@ -219,6 +204,12 @@
           this.loadCandidates();
         },
         immediate: true,
+      },
+      isDeprecatedConfig(val) {
+        // 迁移状态由异步请求就绪：从只读态回到可编辑态时（如切换到未迁移空间），补一次值解析与候选加载
+        if (val) return;
+        this.parseValue(this.value);
+        this.loadCandidates();
       },
     },
     methods: {
@@ -394,29 +385,6 @@
       padding: 1px 8px;
       border-radius: 2px;
       background: #f0f4fa;
-      font-family: "PingFang SC";
-      font-size: 12px;
-      line-height: 20px;
-      color: #4e5e7a;
-      word-break: break-word;
-    }
-  }
-
-  .ps-warn {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-    border: 1px solid #ffce81;
-    border-radius: 6px;
-    background: #fff3e0;
-    .ps-warn-icon {
-      margin-top: 2px;
-      font-size: 14px !important;
-      color: #FAA41E;
-    }
-    .ps-warn-text {
-      flex: 1;
       font-family: "PingFang SC";
       font-size: 12px;
       line-height: 20px;
