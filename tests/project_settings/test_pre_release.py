@@ -11,6 +11,7 @@ def run_release(tmp_path, failed_step="", module="default", cache_table_exists=F
     executable = tmp_path / "python"
     executable.write_text(
         "#!/bin/bash\n"
+        'if [ "$1" != "manage.py" ]; then exit 0; fi\n'
         'echo "$2" >> "$STEP_LOG"\n'
         'if [ "$2" = "createcachetable" ] && [ "$CACHE_TABLE_EXISTS" = "1" ]; then\n'
         "  echo \"Cache table 'django_cache' already exists.\" >&2\n"
@@ -28,6 +29,7 @@ def run_release(tmp_path, failed_step="", module="default", cache_table_exists=F
             "STEP_LOG": str(log),
             "FAILED_STEP": failed_step,
             "BKPAAS_APP_MODULE_NAME": module,
+            "BKPAAS_ENVIRONMENT": "development",
             "CACHE_TABLE_EXISTS": "1" if cache_table_exists else "",
         },
         capture_output=True,

@@ -17,10 +17,13 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import hmac
 import json
 import os
+from base64 import urlsafe_b64encode
 from datetime import timedelta
 from enum import Enum
+from hashlib import sha256
 from urllib.parse import urlparse
 
 from bamboo_engine.config import Settings as BambooSettings
@@ -40,8 +43,33 @@ from config.default import (  # noqa; noqa、
     BKSAAS_DEFAULT_MODULE_NAME,
     INSTALLED_APPS,
     MIDDLEWARE,
+    SECRET_KEY,
     TEMPLATES,
 )
+
+# 仓库历史默认值；生产/预发布拒绝直接使用。
+_KNOWN_CALLBACK_KEYS = {
+    b"jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY=",
+}
+
+
+def _is_prod_or_stag():
+    environment = os.getenv("BKPAAS_ENVIRONMENT")
+    if environment:
+        return environment.lower() in ("prod", "stag", "production", "testing")
+    return os.getenv("BK_ENV", "development").lower() in ("production", "testing")
+
+
+def _resolve_callback_key():
+    """生产/预发布必须显式配置回调密钥；开发和测试从 SECRET_KEY 派生。"""
+    key = env.CALLBACK_KEY
+    if key:
+        if _is_prod_or_stag() and key in _KNOWN_CALLBACK_KEYS and not env.ALLOW_LEGACY_DEPLOY_SECRETS:
+            raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must be rotated outside local development")
+        return key
+    if _is_prod_or_stag():
+        raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY is required in production/staging")
+    return urlsafe_b64encode(sha256(SECRET_KEY.encode("utf-8")).digest())
 
 
 def _parse_crontab(cron_expr: str) -> crontab:
@@ -113,9 +141,12 @@ class BKFLOWModule(BaseModel):
 def check_engine_admin_permission(request, *args, **kwargs):
     from django.conf import settings  # noqa
 
+    token = getattr(request, "app_internal_token", None)
+    expected_token = getattr(settings, "APP_INTERNAL_TOKEN", "")
+    token_valid = bool(token and expected_token and hmac.compare_digest(str(token), str(expected_token)))
+
     if settings.ENABLE_MULTI_TENANT_MODE:
-        token = getattr(request, "app_internal_token", None)
-        if not token or token != settings.APP_INTERNAL_TOKEN:
+        if not token_valid:
             return False
         space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
         if not space_id or space_id == "0":
@@ -124,11 +155,7 @@ def check_engine_admin_permission(request, *args, **kwargs):
 
         return TaskInstance.objects.filter(instance_id=kwargs.get("instance_id"), space_id=space_id).exists()
 
-    if (
-        request.user.is_superuser
-        or (request.app_internal_token and request.app_internal_token == settings.APP_INTERNAL_TOKEN)
-        or settings.APP_INTERNAL_VALIDATION_SKIP
-    ):
+    if request.user.is_superuser or token_valid or settings.APP_INTERNAL_VALIDATION_SKIP:
         return True
     return False
 
@@ -413,7 +440,9 @@ elif env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.interface.value:
     AUTHENTICATION_BACKENDS += ("bkflow.interface.utils.APIGWUserModelBackend",)
     BK_APIGW_NAME = env.BK_APIGW_NAME
     BK_API_URL_TMPL = env.BK_APIGW_URL_TMPL
-    CALLBACK_KEY = env.CALLBACK_KEY
+    CALLBACK_KEY = _resolve_callback_key()
+    # Fernet 自带签发时间；等待类节点可能跨天，默认 30 天。
+    NODE_CALLBACK_TOKEN_TTL = int(os.getenv("BKFLOW_NODE_CALLBACK_TOKEN_TTL", 30 * 24 * 60 * 60))
     STATICFILES_DIRS = [os.path.join(BASE_DIR, "static")]
     BK_APIGW_REQUIRE_EXEMPT = env.BK_APIGW_REQUIRE_EXEMPT
 

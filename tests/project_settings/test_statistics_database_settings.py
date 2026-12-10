@@ -26,6 +26,8 @@ def load_database_settings(environment="stag", module="interface", overrides=Non
         "DJANGO_SETTINGS_MODULE": "settings",
         "BKPAAS_ENVIRONMENT": environment,
         "BKFLOW_MODULE_TYPE": module,
+        "APP_INTERNAL_TOKEN": "fixture-internal-token",
+        "BKFLOW_DEFAULT_CALLBACK_KEY": "pTTvRRyxCJsUbAB-6V31p_EnDMvbiFPEf3p4rICGCYM=",
         "STATISTICS_ENABLED": "false",
     }
     process_env.update(overrides or {})
