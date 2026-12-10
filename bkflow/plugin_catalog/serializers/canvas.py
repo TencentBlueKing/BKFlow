@@ -21,15 +21,18 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from bkflow.plugin_catalog.models import PluginType
-from bkflow.plugin_catalog.services.canvas_picker_service import PluginCanvasPickerService
+from bkflow.plugin_catalog.serializers.base import (
+    SourceKeyNormalizedMixin,
+    SpaceScopedSerializer,
+)
+from bkflow.plugin_catalog.services.canvas_service import PluginCanvasService
 
 
-class PluginPickerQuerySerializer(serializers.Serializer):
+class PluginPickerQuerySerializer(SpaceScopedSerializer):
     """
     画布统一选择列表入参。
     """
 
-    space_id = serializers.IntegerField(help_text=_("空间ID"))
     directory_id = serializers.CharField(
         help_text=_("all/recommend/uncategorized/具体目录id（含子级）"), required=False, default="all"
     )
@@ -41,7 +44,7 @@ class PluginPickerQuerySerializer(serializers.Serializer):
     )
     keyword = serializers.CharField(help_text=_("模糊匹配插件名称/描述"), required=False, allow_blank=True, default="")
     ordering = serializers.ChoiceField(
-        choices=list(PluginCanvasPickerService.ORDERING_CHOICES),
+        choices=list(PluginCanvasService.ORDERING_CHOICES),
         required=False,
         default="recommend",
         help_text=_(
@@ -50,3 +53,45 @@ class PluginPickerQuerySerializer(serializers.Serializer):
     )
     page = serializers.IntegerField(required=False, default=1, min_value=1)
     page_size = serializers.IntegerField(required=False, default=20, min_value=1, max_value=200)
+
+
+class PluginIdentityBaseSerializer(SourceKeyNormalizedMixin, serializers.Serializer):
+    """
+    插件身份：来源类型 + 来源 key + 插件 code。
+    """
+
+    plugin_type = serializers.ChoiceField(choices=[p for p, _label in PluginType.CHOICES])
+    source_key = serializers.CharField(required=False, allow_blank=True, default="")
+    plugin_code = serializers.CharField()
+
+
+class PluginIdentitySerializer(PluginIdentityBaseSerializer):
+    """
+    插件身份 + 版本（画布节点引用插件时用）。
+    """
+
+    plugin_version = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class PluginStatusQuerySerializer(SpaceScopedSerializer):
+    """
+    批量查询插件当前状态：节点配置面板打开时一次性查出画布内所有节点的插件状态。
+    """
+
+    items = PluginIdentitySerializer(many=True, help_text=_("画布内节点引用的插件身份列表"))
+
+
+class PluginVersionsQuerySerializer(SpaceScopedSerializer, PluginIdentityBaseSerializer):
+    """插件可选版本列表。
+
+    builtin/bk_plugin 的 source_key 恒为空串，无法放进 URL 路径段，
+    因此用 query 参数形式传插件身份。
+    """
+
+
+class PluginVersionDiffSerializer(SpaceScopedSerializer):
+    """版本切换/换插件的参数差异计算。"""
+
+    from_plugin = PluginIdentitySerializer()
+    to_plugin = PluginIdentitySerializer()
+    current_inputs = serializers.DictField(required=False, default=dict)

@@ -16,6 +16,7 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -24,17 +25,16 @@ from bkflow.plugin.permissions import (
     PluginSpaceSuperuserPermission,
     PluginTokenPermissions,
 )
-from bkflow.plugin_catalog.serializers.catalog import SpaceIdQuerySerializer
-from bkflow.plugin_catalog.serializers.node import (
-    PluginStatusesSerializer,
+from bkflow.plugin_catalog.serializers.base import SpaceScopedSerializer
+from bkflow.plugin_catalog.serializers.canvas import (
+    PluginPickerQuerySerializer,
+    PluginStatusQuerySerializer,
+    PluginVersionDiffSerializer,
     PluginVersionsQuerySerializer,
-    VersionDiffSerializer,
 )
-from bkflow.plugin_catalog.serializers.picker import PluginPickerQuerySerializer
-from bkflow.plugin_catalog.services.canvas_picker_service import PluginCanvasPickerService
-from bkflow.plugin_catalog.services.canvas_version_service import PluginCanvasVersionService
-from bkflow.plugin_catalog.services.guard_service import PluginCatalogGuardService
-from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
+from bkflow.plugin_catalog.services.canvas_service import PluginCanvasService
+from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.permissions import AdminPermission
 from bkflow.utils.views import SimpleGenericViewSet
@@ -42,18 +42,26 @@ from bkflow.utils.views import SimpleGenericViewSet
 logger = logging.getLogger("root")
 
 
-class PluginPickerViewSet(TenantScopeMixin, SimpleGenericViewSet):
+class PluginCanvasViewSet(TenantScopeMixin, SimpleGenericViewSet):
     """
-    画布统一选择列表：供流程画布的「选择插件」面板使用。
+    画布侧接口：选插件面板、节点配置面板、插件目录迁移状态。
     """
 
-    permission_classes = [AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions]
+    permission_classes = [
+        PluginSpaceConsistencyPermission,
+        AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions,
+    ]
 
-    def list(self, request, *args, **kwargs):
+    @swagger_auto_schema(
+        operation_summary="画布统一选择列表：可挑选的插件（筛选 / 搜索 / 排序 / 分页）",
+        query_serializer=PluginPickerQuerySerializer,
+    )
+    @action(detail=False, methods=["GET"], url_path="picker")
+    def picker(self, request, *args, **kwargs):
         ser = PluginPickerQuerySerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        result = PluginCanvasPickerService.list_pickable_plugins(
+        result = PluginCanvasService.list_pickable_plugins(
             space_id=data["space_id"],
             directory_id=data["directory_id"],
             plugin_type=data["plugin_type"],
@@ -64,38 +72,34 @@ class PluginPickerViewSet(TenantScopeMixin, SimpleGenericViewSet):
         )
         return Response(result)
 
-
-class PluginNodeViewSet(TenantScopeMixin, SimpleGenericViewSet):
-    """
-    节点配置面板相关接口：
-    批量查询插件当前状态（渲染「已停用」提示条）、
-    查询插件可选版本列表
-    计算版本切换/换插件时的参数差异。
-    """
-
-    permission_classes = [
-        PluginSpaceConsistencyPermission,
-        AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions,
-    ]
-
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="批量查询插件当前状态（渲染「已停用 / 已失效」提示条）",
+        request_body=PluginStatusQuerySerializer,
+    )
     @action(detail=False, methods=["POST"], url_path="statuses")
     def statuses(self, request, *args, **kwargs):
         """批量查询插件当前状态。"""
-        ser = PluginStatusesSerializer(data=request.data)
+        ser = PluginStatusQuerySerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        results = PluginCatalogGuardService.batch_get_status(
+        results = PluginGuardService.batch_get_status(
             space_id=data["space_id"], identities=data["items"]
         )
         return Response({"results": results})
 
+    @swagger_auto_schema(
+        method="get",
+        operation_summary="插件可选版本列表",
+        query_serializer=PluginVersionsQuerySerializer,
+    )
     @action(detail=False, methods=["GET"], url_path="versions")
     def versions(self, request, *args, **kwargs):
         """该插件可选版本列表。"""
         ser = PluginVersionsQuerySerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        result = PluginCanvasVersionService.list_versions(
+        result = PluginCanvasService.list_versions(
             space_id=data["space_id"],
             plugin_type=data["plugin_type"],
             source_key=data.get("source_key"),
@@ -103,13 +107,18 @@ class PluginNodeViewSet(TenantScopeMixin, SimpleGenericViewSet):
         )
         return Response(result)
 
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="版本切换 / 换插件的参数差异计算",
+        request_body=PluginVersionDiffSerializer,
+    )
     @action(detail=False, methods=["POST"], url_path="version_diff")
     def version_diff(self, request, *args, **kwargs):
         """版本切换/换插件的参数差异计算。"""
-        ser = VersionDiffSerializer(data=request.data)
+        ser = PluginVersionDiffSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        result = PluginCanvasVersionService.diff(
+        result = PluginCanvasService.version_diff(
             space_id=data["space_id"],
             from_identity=data["from_plugin"],
             to_identity=data["to_plugin"],
@@ -117,17 +126,14 @@ class PluginNodeViewSet(TenantScopeMixin, SimpleGenericViewSet):
         )
         return Response(result)
 
-
-class PluginCatalogMigrationViewSet(TenantScopeMixin, SimpleGenericViewSet):
-    """
-    画布侧只读查询空间是否已启用插件目录，用来判断选择插件时，是否启用新的插件管理
-    """
-
-    permission_classes = [AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions]
-
+    @swagger_auto_schema(
+        method="get",
+        operation_summary="空间是否已启用插件目录（只读）",
+        query_serializer=SpaceScopedSerializer,
+    )
     @action(detail=False, methods=["GET"], url_path="migration_status")
-    def status(self, request, *args, **kwargs):
-        ser = SpaceIdQuerySerializer(data=request.query_params)
+    def migration_status(self, request, *args, **kwargs):
+        ser = SpaceScopedSerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
-        return Response({"space_id": space_id, **PluginCatalogMigrationService.get_status_view(space_id)})
+        return Response({"space_id": space_id, **PluginMigrationService.get_status_view(space_id)})

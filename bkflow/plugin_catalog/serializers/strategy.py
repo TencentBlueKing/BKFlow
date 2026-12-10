@@ -17,28 +17,17 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-from django.utils.translation import gettext_lazy as _
-from rest_framework import serializers
+from bkflow.plugin_catalog.serializers.base import SpaceScopedSerializer
 
 
-class StrategyQuerySerializer(serializers.Serializer):
-    space_id = serializers.IntegerField(help_text=_("空间ID"))
-
-
-class StrategySaveSerializer(serializers.Serializer):
+class StrategySaveSerializer(SpaceScopedSerializer):
     """
     只强校验 space_id，策略本体（mode/visible_after_pass/conditions/fallback 等）整体透传给
     `PluginAdmissionStrategyConfig.validate()` 做结构校验，不在 serializer 层重复定义一遍字段，
     避免两处校验逻辑漂移。
     """
 
-    space_id = serializers.IntegerField(help_text=_("空间ID"))
-
     def to_internal_value(self, data):
         validated = super().to_internal_value(data)
         validated["strategy"] = {key: value for key, value in data.items() if key != "space_id"}
         return validated
-
-
-class SourceGroupQuerySerializer(serializers.Serializer):
-    space_id = serializers.IntegerField(help_text=_("空间ID"))

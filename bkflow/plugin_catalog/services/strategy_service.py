@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from bkflow.exceptions import ValidationError
-from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType
+from bkflow.plugin_catalog.models import PluginCatalogStatus
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.space.configs import PluginAdmissionStrategyConfig
 from bkflow.space.models import SpaceConfig
@@ -37,7 +37,7 @@ class AdmissionDecision:
     ai_scope: Optional[str] = None
 
 
-class PluginAdmissionStrategyService:
+class AdmissionStrategyService:
     """
     新插件接入策略的读取、保存与判定：决定新发现的插件默认落什么状态。
     """
@@ -58,11 +58,6 @@ class PluginAdmissionStrategyService:
     @classmethod
     def _validate_sources(cls, space_id, data):
         """校验条件组里的 `sources` 必须是该空间真实存在的来源。
-
-        `PluginAdmissionStrategyConfig.validate` 只能做结构性校验（拿不到 space_id），
-        而"来源 id 是否存在"是空间维度的：不存在的来源永远匹配不到，会让条件组
-        静默失效（前端看不出任何异常，插件却一直落待审核）。
-
         例外：当前已保存策略里出现过的 source 允许继续保留——来源后来被删除会留下
         悬空引用，此时不应该阻断管理员保存其它字段的调整。
         """
@@ -98,9 +93,9 @@ class PluginAdmissionStrategyService:
 
         只收 `whole=true` 的分组 id 和各分组的子项 id：
         - `whole=true`（内置插件 / 蓝鲸插件）：本身没有"来源"细分，整体就是一个可选单元，
-          它的 id（`builtin` / `bk_plugin`）就是 `_match_key` 的匹配键，可直接用。
+          它的 id（`builtin` / `bk_plugin`）就是来源匹配键，可直接用。
         - `whole=false`（API 插件）：还能再展开到具体来源，**分组 id 本身不能用作 source**——
-          `_match_key` 对 api 返回的是 `source_key`，传 `"api"` 匹配不到任何插件，条件组会静默失效。
+          来源匹配键对 api 返回的是 `source_key`，传 `"api"` 匹配不到任何插件，条件组会静默失效。
         """
         source_ids = set()
         for group in SourceGroupService.list_groups(space_id=space_id):
@@ -130,7 +125,7 @@ class PluginAdmissionStrategyService:
             )
 
         if mode == cls.Config.Mode.CONDITIONAL:
-            match_key = cls._match_key(plugin_type, source_key)
+            match_key = SourceGroupService.display_source_key(plugin_type, source_key)
             for condition in strategy.get("conditions") or []:
                 if match_key in (condition.get("sources") or []):
                     return cls._decide_after_pass(
@@ -154,16 +149,3 @@ class PluginAdmissionStrategyService:
             return AdmissionDecision(status=PluginCatalogStatus.PENDING_REVIEW, need_ai=True, ai_scope=ai_scope)
         # uncategorized 及其他未知值，一律兜底为"未分类直接可见"
         return AdmissionDecision(status=PluginCatalogStatus.ENABLE, directory_id=None)
-
-    @staticmethod
-    def _match_key(plugin_type, source_key):
-        """
-        策略条件组 `sources` 字段里存的是"来源匹配键"，与"直通来源"选择器里
-        各分组/子项的 `id` 保持一致：
-        - plugin_type == api 且 source_key 非空：匹配键 = source_key（如 "api_job"）
-        - builtin / bk_plugin（source_key 恒为空）：匹配键 = plugin_type 本身
-          （"builtin" / "bk_plugin"，对应"直通来源"里这两个分组自身的 id）
-        """
-        if plugin_type == PluginType.API and source_key:
-            return source_key
-        return plugin_type

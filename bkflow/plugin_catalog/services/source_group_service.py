@@ -33,13 +33,10 @@ logger = logging.getLogger(__name__)
 
 class SourceGroupService:
     """
-    来源分组只读聚合，不落库，供 06 新插件策略"直通来源"、08 目录批量管理"来源绑定目录"的
-    来源选择器使用。
-
-    分组层级固定两级：第一级 = plugin_type（builtin/bk_plugin/api），第二级（仅 api 分组有）
-    = 具体来源 source_key。builtin/bk_plugin 分组本身就是最小可选单元（它们没有"来源"细分概念，
-    source_key 恒为空），其 id 本身即是 06 策略条件组 `sources` 字段里用的匹配键，
-    与 PluginAdmissionStrategyService._match_key 的口径保持一致。
+    新插件策略需要的来源分组,分组层级固定两级：
+    第一级 = plugin_type（builtin/bk_plugin/api），
+    第二级（仅 api 分组有）= 具体来源 source_key。builtin/bk_plugin 分组本身就是最小可选单元（它们没有"来源"细分概念，
+      source_key 恒为空）
     """
 
     @classmethod
@@ -88,8 +85,7 @@ class SourceGroupService:
                     source_key = cls._effective_source_key(api_key, api_entry)
                     display_name = getattr(api_entry, "display_name", None) or api_key
                     # 兜底：source_key 在同一空间内本应唯一（UniformApiConfig.validate 已拦截），
-                    # 但历史脏数据可能绕过校验。重复时只保留第一个并记日志——两个 id 相同的选项
-                    # 会让前端"选了哪个"无法区分，且同步时这两个来源的插件会被合并成一份。
+                    # 但历史脏数据可能绕过校验。
                     if source_key in used_source_keys:
                         logger.warning(
                             "跳过重复 source_key 的 API 来源: space_id=%s, api_key=%s, source_key=%s",
@@ -99,9 +95,6 @@ class SourceGroupService:
                         )
                         continue
                     used_source_keys.add(source_key)
-                    # 自 PluginCatalogSyncService.sync_api 支持全量分页直取（不再按 wrapper_version
-                    # 过滤）后，所有 API 来源均可被 SpacePluginCatalogEntry 精细化管理到单个插件，
-                    # 所有 API 来源都支持精细化管理到单个插件，因此这里恒为 whole=False。
                     children.append(
                         {
                             "id": source_key,
@@ -123,7 +116,7 @@ class SourceGroupService:
         return source_key if isinstance(source_key, str) and source_key else api_key
 
     @staticmethod
-    def display_source_id(plugin_type, source_key):
+    def display_source_key(plugin_type, source_key):
         """对外的「来源」标识：与本服务返回的来源分组 id 同口径。
 
         库里 `builtin` / `bk_plugin` 的 `source_key` 恒为空串（这两类本身没有来源细分），
@@ -133,13 +126,6 @@ class SourceGroupService:
         - `builtin`   -> `"builtin"`
         - `bk_plugin` -> `"bk_plugin"`
         - `api`       -> 该来源的 `source_key`（如 `"api_job"`）
-
-        与 `PluginAdmissionStrategyService._match_key` 同口径，也与 `GET
-        /api/plugin_catalog/strategy/sources/` 返回的 id 一致——前端拿同一份 id 就能同时用于
-        「来源」列展示、来源筛选、以及新插件策略条件组的 `sources` 选择。
-
-        注意：库里存的 `source_key` 不变（保持空串），只改对外表达，否则会破坏
-        `unique_together(space_id, plugin_type, source_key, plugin_code)` 与存量数据的一致性。
         """
         if plugin_type == PluginType.API and source_key:
             return source_key
@@ -148,10 +134,10 @@ class SourceGroupService:
     @staticmethod
     def normalize_source_key(plugin_type, source_key):
         """把对外口径的「来源 id」翻译回库里的 `source_key`。
-
-        对外 id 是「来源匹配键」，库里 `builtin` / `bk_plugin` 的 `source_key` 恒为空串，
-        所以这两类统一归一成空串；api 的来源 id 就是库里的 `source_key`，原样返回。
-        用于入参归一化：前端传 `"builtin"` 或 `""` 都能查到同一条记录。
+        对外 id 是「来源匹配键」，
+        1.库里 `builtin` / `bk_plugin` 的 `source_key` 恒为空串，；
+        2.api 的来源 id 就是库里的 `source_key`，原样返回。
+        前端传 `"builtin"` 或 `""` 都能查到同一条记录。
         """
         if plugin_type in (PluginType.BUILTIN, PluginType.BK_PLUGIN):
             return ""
@@ -159,7 +145,7 @@ class SourceGroupService:
 
     @classmethod
     def builtin_display_names(cls):
-        """内置插件 code -> 展示名称，供目录管理/插件列表等后续步骤复用，避免重复查询逻辑。"""
+        """内置插件 code -> 展示名称，供目录管理/插件列表等后续步骤复用"""
         names = {}
         for code, name in (
             ComponentModel.objects.filter(status=True).exclude(code__in=WRAPPER_CODES).values_list("code", "name")
@@ -169,19 +155,8 @@ class SourceGroupService:
 
     @classmethod
     def collect_builtin_metadata(cls):
-        """采集内置插件的 `(name, desc, version_info)`，返回 `{plugin_code: (name, desc, version_info)}`。
-
-        `version_info` 是该组件的**全部版本**（同一 `code` 在组件表里可能有多行不同 `version`），
-        归一成与 API 来源一致的版本口径（`versions` / `default_version` / `latest_version`），
-        写入统一插件目录后，画布侧不再实时查组件表。
-
-        `desc` 取自 pipeline 组件类的 `desc` 属性（组件类在进程启动时已注册进
-        `ComponentLibrary.components`，取 desc 不需要实例化，开销可忽略），
-        定位组件类需要 `code + version`，所以一次查询把三个字段一起取回，
-        避免"先查 code 列表、再查 name、再查 version"的三次重复查询。
-
-        不纳入目录管理的功能性内置插件（`CATALOG_EXCLUDED_BUILTIN_CODES`，如子画布插件）
-        在这里就被排除掉——它们由画布自己的入口单独选择，不写入目录条目表。
+        """
+        采集内置插件的 `(name, desc, version_info)`，返回 `{plugin_code: (name, desc, version_info)}`。
         """
         result = {}
         versions_by_code = {}
@@ -201,8 +176,7 @@ class SourceGroupService:
 
     @staticmethod
     def _builtin_version_info(versions):
-        """内置组件的版本信息，形状与 API 来源一致。
-
+        """内置组件的版本信息
         `default_version` 与 `latest_version` 都取最后一个版本——与画布侧原先实时查组件表
         时（`versions[-1]`）的口径保持一致。
         """
@@ -243,7 +217,6 @@ class SourceGroupService:
     @classmethod
     def source_display_names(cls, space_id):
         """对外「来源 id」-> 来源展示名，供列表页渲染「来源」列。
-
         - builtin   → `builtin`   -> "BKFlow"
         - bk_plugin → `bk_plugin` -> "PaaS"
         - api       → 该来源的 source_key -> 用户在统一 API 配置里起的来源名（display_name）

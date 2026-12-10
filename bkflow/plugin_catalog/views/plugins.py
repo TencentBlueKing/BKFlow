@@ -1,4 +1,4 @@
-﻿"""
+"""
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
 Copyright (C) 2024 THL A29 Limited,
@@ -19,25 +19,24 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from bkflow.plugin_catalog.models import SpacePluginCatalogEntry
 from bkflow.plugin_catalog.permissions import PLUGIN_CATALOG_ADMIN_PERMISSIONS
-from bkflow.plugin_catalog.serializers.catalog import (
-    AiClassifySerializer,
-    BatchCategorySerializer,
-    BatchStatusSerializer,
-    EntryListQuerySerializer,
-    EntryStatusSerializer,
-    EntryUpdateSerializer,
-    PluginDetailQuerySerializer,
-    ReasonSerializer,
-    ReferenceListQuerySerializer,
-    SpaceIdQuerySerializer,
+from bkflow.plugin_catalog.serializers.base import SpaceScopedSerializer
+from bkflow.plugin_catalog.serializers.plugins import (
+    PluginAiClassifySerializer,
+    PluginBatchCategorySerializer,
+    PluginBatchStatusSerializer,
+    PluginDisableReasonSerializer,
+    PluginListQuerySerializer,
+    PluginReferenceListQuerySerializer,
+    PluginStatusUpdateSerializer,
+    PluginUpdateSerializer,
 )
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
-from bkflow.plugin_catalog.services.plugin_query_service import PluginQueryService
 from bkflow.plugin_catalog.services.plugin_service import PluginService
 from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 from bkflow.plugin_catalog.views.base import PluginCatalogErrorMixin, request_id
@@ -56,11 +55,15 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
     queryset = SpacePluginCatalogEntry.objects.all()
     lookup_value_regex = r"\d+"
 
+    @swagger_auto_schema(
+        operation_summary="插件列表：过滤、筛选、分页",
+        query_serializer=PluginListQuerySerializer,
+    )
     def list(self, request, *args, **kwargs):
         """
         列表页数据，过滤筛选
         """
-        ser = EntryListQuerySerializer(data=request.query_params)
+        ser = PluginListQuerySerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         common_filters = {
@@ -72,15 +75,15 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             # recommended 是独立维度，与 directory_id 叠加使用
             "recommended": data["recommended"],
         }
-        result = PluginQueryService.list_entries(
+        result = PluginService.list_entries(
             status=data["status"],
             ordering=data["ordering"],
             page=data["page"],
             page_size=data["page_size"],
             **common_filters,
         )
-        result["status_counts"] = PluginQueryService.get_status_counts(**common_filters)
-        result["filter_options"] = PluginQueryService.get_filter_options(
+        result["status_counts"] = PluginService.get_status_counts(**common_filters)
+        result["filter_options"] = PluginService.get_filter_options(
             space_id=data["space_id"],
             directory_id=data["directory_id"],
             status=data["status"],
@@ -91,21 +94,31 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         )
         return Response(result)
 
+    @swagger_auto_schema(
+        method="get",
+        operation_summary="插件摘要：目录树与各状态数量",
+        query_serializer=SpaceScopedSerializer,
+    )
     @action(detail=False, methods=["GET"], url_path="summary")
     def summary(self, request, *args, **kwargs):
         """
         插件摘要，请求一个大概的数据，包括左边的目录和数量
         """
-        ser = SpaceIdQuerySerializer(data=request.query_params)
+        ser = SpaceScopedSerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
-        return Response(PluginQueryService.get_summary(space_id=ser.validated_data["space_id"]))
+        return Response(PluginService.get_summary(space_id=ser.validated_data["space_id"]))
 
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="批量修改一批插件的目录",
+        request_body=PluginBatchCategorySerializer,
+    )
     @action(detail=False, methods=["POST"], url_path="batch_category")
     def batch_category(self, request, *args, **kwargs):
         """
         列表页批量修改一批插件的目录
         """
-        ser = BatchCategorySerializer(data=request.data)
+        ser = PluginBatchCategorySerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         result = PluginService.batch_category(
@@ -117,12 +130,17 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         )
         return Response(result)
 
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="批量更新插件状态",
+        request_body=PluginBatchStatusSerializer,
+    )
     @action(detail=False, methods=["POST"], url_path="batch_status")
     def batch_status(self, request, *args, **kwargs):
         """
         批量更新插件状态
         """
-        ser = BatchStatusSerializer(data=request.data)
+        ser = PluginBatchStatusSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         result = PluginService.batch_status(
@@ -134,12 +152,17 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         )
         return Response(result)
 
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="编辑插件（目录 / 推荐），只提交要改的字段",
+        request_body=PluginUpdateSerializer,
+    )
     @action(detail=True, methods=["POST"], url_path="update_plugin")
     def update_plugin(self, request, pk=None):
         """
         列表页，编辑插件
         """
-        ser = EntryUpdateSerializer(data=request.data)
+        ser = PluginUpdateSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         extra = {}
@@ -154,14 +177,19 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             request_id=request_id(request),
             **extra,
         )
-        return Response(PluginQueryService.serialize_entries(data["space_id"], [entry])[0])
+        return Response(PluginService.serialize_entries(data["space_id"], [entry])[0])
 
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="更新单个插件状态（含状态流转时的目录变更）",
+        request_body=PluginStatusUpdateSerializer,
+    )
     @action(detail=True, methods=["POST"], url_path="status")
     def status(self, request, pk=None):
         """
         列表页，更新单个插件状态，包括状态流转之间的目录更改
         """
-        ser = EntryStatusSerializer(data=request.data)
+        ser = PluginStatusUpdateSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         extra = {}
@@ -178,23 +206,33 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             request_id=request_id(request),
             **extra,
         )
-        return Response(PluginQueryService.serialize_entries(data["space_id"], [entry])[0])
+        return Response(PluginService.serialize_entries(data["space_id"], [entry])[0])
 
+    @swagger_auto_schema(
+        method="get",
+        operation_summary="插件详情：基本信息 + 引用统计 + 引用列表",
+        query_serializer=SpaceScopedSerializer,
+    )
     @action(detail=True, methods=["GET"], url_path="detail")
     def plugin_detail(self, request, pk=None):
         """
         插件详情：基本信息 + 引用统计 + 首页引用列表
         """
-        ser = PluginDetailQuerySerializer(data=request.query_params)
+        ser = SpaceScopedSerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         return Response(PluginReferenceService.get_plugin_detail(space_id=ser.validated_data["space_id"], entry_id=pk))
 
+    @swagger_auto_schema(
+        method="get",
+        operation_summary="插件当前引用流程列表",
+        query_serializer=PluginReferenceListQuerySerializer,
+    )
     @action(detail=True, methods=["GET"], url_path="references")
     def references(self, request, pk=None):
         """
         当前引用流程列表
         """
-        ser = ReferenceListQuerySerializer(data=request.query_params)
+        ser = PluginReferenceListQuerySerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         result = PluginReferenceService.list_references(
@@ -208,12 +246,17 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         )
         return Response(result)
 
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="编辑未启用配置（未启用原因 + 建议替换插件）",
+        request_body=PluginDisableReasonSerializer,
+    )
     @action(detail=True, methods=["POST"], url_path="reason")
     def reason(self, request, pk=None):
         """
         编辑未启用配置：未启用原因 + 建议替换插件
         """
-        ser = ReasonSerializer(data=request.data)
+        ser = PluginDisableReasonSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         entry = PluginService.update_reason(
@@ -224,14 +267,19 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             operator=request.user.username,
             request_id=request_id(request),
         )
-        return Response(PluginQueryService.serialize_entries(data["space_id"], [entry])[0])
+        return Response(PluginService.serialize_entries(data["space_id"], [entry])[0])
 
+    @swagger_auto_schema(
+        method="post",
+        operation_summary="AI 分类建议（只给建议、不写库）",
+        request_body=PluginAiClassifySerializer,
+    )
     @action(detail=False, methods=["POST"], url_path="ai_classify")
     def ai_classify(self, request, *args, **kwargs):
         """
         AI 分类建议（只给建议、不写库），前端编辑某个插件的目录时，调用ai分类
         """
-        ser = AiClassifySerializer(data=request.data)
+        ser = PluginAiClassifySerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         result = AiClassifyService.classify_by_entry_ids(
@@ -240,12 +288,17 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         )
         return Response(result)
 
+    @swagger_auto_schema(
+        method="delete",
+        operation_summary="取消插件推荐",
+        query_serializer=SpaceScopedSerializer,
+    )
     @action(detail=True, methods=["DELETE"], url_path="recommend")
     def recommend_cancel(self, request, pk=None):
         """
         取消插件推荐
         """
-        ser = SpaceIdQuerySerializer(data=request.data or request.query_params)
+        ser = SpaceScopedSerializer(data=request.data or request.query_params)
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
         entry = PluginService.cancel_recommend(
@@ -254,4 +307,4 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             operator=request.user.username,
             request_id=request_id(request),
         )
-        return Response(PluginQueryService.serialize_entries(space_id, [entry])[0])
+        return Response(PluginService.serialize_entries(space_id, [entry])[0])

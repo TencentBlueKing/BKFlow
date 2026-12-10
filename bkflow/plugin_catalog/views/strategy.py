@@ -24,13 +24,10 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from bkflow.plugin_catalog.permissions import PLUGIN_CATALOG_ADMIN_PERMISSIONS
-from bkflow.plugin_catalog.serializers.strategy import (
-    SourceGroupQuerySerializer,
-    StrategyQuerySerializer,
-    StrategySaveSerializer,
-)
+from bkflow.plugin_catalog.serializers.base import SpaceScopedSerializer
+from bkflow.plugin_catalog.serializers.strategy import StrategySaveSerializer
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
-from bkflow.plugin_catalog.services.strategy_service import PluginAdmissionStrategyService
+from bkflow.plugin_catalog.services.strategy_service import AdmissionStrategyService
 from bkflow.plugin_catalog.views.base import PluginCatalogErrorMixin
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.views import SimpleGenericViewSet
@@ -43,28 +40,28 @@ class StrategyViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGenericVi
 
     permission_classes = PLUGIN_CATALOG_ADMIN_PERMISSIONS
 
-    @swagger_auto_schema(operation_summary="查询当前新插件策略", query_serializer=StrategyQuerySerializer)
+    @swagger_auto_schema(operation_summary="查询当前新插件策略", query_serializer=SpaceScopedSerializer)
     def list(self, request, *args, **kwargs):
-        ser = StrategyQuerySerializer(data=request.query_params)
+        ser = SpaceScopedSerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
-        strategy = PluginAdmissionStrategyService.get_strategy(space_id)
-        return Response(strategy or dict(PluginAdmissionStrategyService.Config.default_value))
+        strategy = AdmissionStrategyService.get_strategy(space_id)
+        return Response(strategy or dict(AdmissionStrategyService.Config.default_value))
 
     @swagger_auto_schema(operation_summary="保存新插件策略", request_body=StrategySaveSerializer)
     def create(self, request, *args, **kwargs):
         ser = StrategySaveSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        result = PluginAdmissionStrategyService.save_strategy(
+        result = AdmissionStrategyService.save_strategy(
             space_id=data["space_id"], data=data["strategy"], operator=request.user.username
         )
         return Response(result)
 
-    @swagger_auto_schema(method="get", operation_summary="来源分组列表", query_serializer=SourceGroupQuerySerializer)
+    @swagger_auto_schema(method="get", operation_summary="来源分组列表", query_serializer=SpaceScopedSerializer)
     @action(detail=False, methods=["GET"], url_path="sources")
     def sources(self, request, *args, **kwargs):
-        ser = SourceGroupQuerySerializer(data=request.query_params)
+        ser = SpaceScopedSerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         groups = SourceGroupService.list_groups(space_id=data["space_id"])

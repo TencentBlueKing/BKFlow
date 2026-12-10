@@ -24,13 +24,13 @@ from rest_framework import serializers
 from bkflow.plugin.constants import WRAPPER_CODES
 from bkflow.plugin_catalog.constants import EXPIRED_REASON
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType, SpacePluginCatalogEntry
-from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 
 logger = logging.getLogger(__name__)
 
 
-class PluginCatalogGuardService:
+class PluginGuardService:
     """
     流程保存拦截：校验本次保存是否新增了「已停用」插件的节点。
 
@@ -43,10 +43,6 @@ class PluginCatalogGuardService:
     def extract_node_plugin_identities(cls, pipeline_tree):
         """
         从 pipeline_tree 中提取每个 ServiceActivity 节点引用的插件身份。
-
-        覆盖 builtin/bk_plugin/api 三类（不是只覆盖开放插件），因此独立实现，
-        不去改 `OpenPluginSnapshotService.collect_plugin_references` 的职责边界
-        （那个只处理 uniform_api 开放插件）。
 
         :return: {node_id: {"plugin_type", "source_key", "plugin_code", "plugin_version",
                             "node_name", "resolved"}}
@@ -113,7 +109,7 @@ class PluginCatalogGuardService:
             return
 
         # 未完成插件目录迁移的空间没有目录数据，本校验自然不生效（保持原有保存行为不变）
-        if not PluginCatalogMigrationService.is_ready(space_id):
+        if not PluginMigrationService.is_ready(space_id):
             return
 
         current = cls.extract_node_plugin_identities(pipeline_tree)
@@ -189,7 +185,7 @@ class PluginCatalogGuardService:
                 results.append(
                     {
                         "plugin_type": key[0],
-                        "source_key": SourceGroupService.display_source_id(key[0], key[1]),
+                        "source_key": SourceGroupService.display_source_key(key[0], key[1]),
                         "plugin_code": key[2],
                         "status": PluginCatalogStatus.ENABLE,
                         "disable_reason": "",
@@ -204,7 +200,7 @@ class PluginCatalogGuardService:
                 if replace_entry is not None:
                     replace_plugin = {
                         "plugin_type": replace_entry.plugin_type,
-                        "source_key": SourceGroupService.display_source_id(
+                        "source_key": SourceGroupService.display_source_key(
                             replace_entry.plugin_type, replace_entry.source_key
                         ),
                         "plugin_code": replace_entry.plugin_code,
@@ -214,7 +210,7 @@ class PluginCatalogGuardService:
             results.append(
                 {
                     "plugin_type": key[0],
-                    "source_key": SourceGroupService.display_source_id(key[0], key[1]),
+                    "source_key": SourceGroupService.display_source_key(key[0], key[1]),
                     "plugin_code": key[2],
                     "status": entry.status,
                     # 「不启用」提示条只需要一行文案，前端不用按状态分支取字段：
@@ -244,9 +240,6 @@ class PluginCatalogGuardService:
         """
         取某个流程当前的基线树：优先当前草稿快照（更新草稿场景），
         其次当前已发布版本（从已发布版本再次编辑场景），都没有则返回 None。
-
-        实现放在 `Template.get_baseline_pipeline_tree()`（模板侧的领域逻辑），
-        这里只做转发，避免 plugin_catalog 反向依赖 template.models 形成循环导入。
         """
         if template is None:
             return None
@@ -257,9 +250,8 @@ class PluginCatalogGuardService:
     @staticmethod
     def _identity_key(identity):
         """插件身份三元组（库内口径）。
-
         `source_key` 先归一化：对外口径里 builtin / bk_plugin 的来源 id 是类型名，
-        库里恒为空串，直接比对会匹配不上（节点里可能存了任一口径）。
+        库里恒为空串
         """
         plugin_type = identity.get("plugin_type")
         return (
@@ -282,7 +274,7 @@ class PluginCatalogGuardService:
         「未启用」包含已停用（管理员停用/审核不通过）与已失效两种情形，
         都不允许在流程里新增使用；存量节点不受影响，仍可编辑运行。
         """
-        identities = {PluginCatalogGuardService._identity_key(identity) for _, identity in newly_added}
+        identities = {PluginGuardService._identity_key(identity) for _, identity in newly_added}
         if not identities:
             return {}
         entries = SpacePluginCatalogEntry.objects.filter(
@@ -304,7 +296,7 @@ class PluginCatalogGuardService:
             if replace_entry is not None:
                 replace_plugin = {
                     "plugin_type": replace_entry.plugin_type,
-                    "source_key": SourceGroupService.display_source_id(
+                    "source_key": SourceGroupService.display_source_key(
                         replace_entry.plugin_type, replace_entry.source_key
                     ),
                     "plugin_code": replace_entry.plugin_code,
@@ -313,7 +305,7 @@ class PluginCatalogGuardService:
         return {
             "plugin_type": identity["plugin_type"],
             # 对外统一给「来源 id」口径（builtin/bk_plugin → 自身类型名），与插件状态接口一致
-            "source_key": SourceGroupService.display_source_id(
+            "source_key": SourceGroupService.display_source_key(
                 identity["plugin_type"], identity.get("source_key") or ""
             ),
             "plugin_code": identity["plugin_code"],

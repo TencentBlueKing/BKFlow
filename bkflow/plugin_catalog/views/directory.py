@@ -24,12 +24,11 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from bkflow.plugin_catalog.permissions import PLUGIN_CATALOG_ADMIN_PERMISSIONS
+from bkflow.plugin_catalog.serializers.base import SpaceScopedSerializer
 from bkflow.plugin_catalog.serializers.directory import (
-    AiClassifySerializer,
-    ExecuteDeleteSerializer,
-    ManageSaveSerializer,
-    PreviewDeleteSerializer,
-    SpaceIdQuerySerializer,
+    DirectoryAiClassifySerializer,
+    DirectoryDeleteSerializer,
+    DirectoryManageSaveSerializer,
 )
 from bkflow.plugin_catalog.services.directory_service import DirectoryService
 from bkflow.plugin_catalog.views.base import PluginCatalogErrorMixin, request_id
@@ -44,17 +43,17 @@ class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGe
 
     permission_classes = PLUGIN_CATALOG_ADMIN_PERMISSIONS
 
-    @swagger_auto_schema(method="get", operation_summary="整页目录数据", query_serializer=SpaceIdQuerySerializer)
+    @swagger_auto_schema(method="get", operation_summary="整页目录数据", query_serializer=SpaceScopedSerializer)
     @action(detail=False, methods=["GET"], url_path="manage_data")
     def manage_data(self, request, *args, **kwargs):
-        ser = SpaceIdQuerySerializer(data=request.query_params)
+        ser = SpaceScopedSerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         return Response(DirectoryService.get_manage_data(space_id=ser.validated_data["space_id"]))
 
-    @swagger_auto_schema(method="post", operation_summary="整页保存目录", request_body=ManageSaveSerializer)
+    @swagger_auto_schema(method="post", operation_summary="整页保存目录", request_body=DirectoryManageSaveSerializer)
     @action(detail=False, methods=["POST"], url_path="manage_save")
     def manage_save(self, request, *args, **kwargs):
-        ser = ManageSaveSerializer(data=request.data)
+        ser = DirectoryManageSaveSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         result = DirectoryService.save_manage_data(
@@ -67,20 +66,20 @@ class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGe
         )
         return Response(result)
 
-    @swagger_auto_schema(method="post", operation_summary="删除目录前的影响预览", request_body=PreviewDeleteSerializer)
+    @swagger_auto_schema(method="post", operation_summary="删除目录前的影响预览", request_body=DirectoryDeleteSerializer)
     @action(detail=False, methods=["POST"], url_path="preview_delete")
     def preview_delete(self, request, *args, **kwargs):
-        ser = PreviewDeleteSerializer(data=request.data)
+        ser = DirectoryDeleteSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         return Response(
             DirectoryService.preview_delete(space_id=data["space_id"], directory_ids=data["directory_ids"])
         )
 
-    @swagger_auto_schema(method="post", operation_summary="执行删除目录", request_body=ExecuteDeleteSerializer)
+    @swagger_auto_schema(method="post", operation_summary="执行删除目录", request_body=DirectoryDeleteSerializer)
     @action(detail=False, methods=["POST"], url_path="execute_delete")
     def execute_delete(self, request, *args, **kwargs):
-        ser = ExecuteDeleteSerializer(data=request.data)
+        ser = DirectoryDeleteSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         result = DirectoryService.execute_delete(
@@ -94,15 +93,15 @@ class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGe
     @swagger_auto_schema(
         method="post",
         operation_summary="AI 智能分类建议",
-        query_serializer=SpaceIdQuerySerializer,
-        request_body=AiClassifySerializer,
+        query_serializer=SpaceScopedSerializer,
+        request_body=DirectoryAiClassifySerializer,
     )
     @action(detail=False, methods=["POST"], url_path="ai_classify")
     def ai_classify(self, request, *args, **kwargs):
         # 空间 id 走 query；body 可选带用户需求和智能体会话 id
-        space_ser = SpaceIdQuerySerializer(data=request.query_params)
+        space_ser = SpaceScopedSerializer(data=request.query_params)
         space_ser.is_valid(raise_exception=True)
-        body_ser = AiClassifySerializer(data=request.data)
+        body_ser = DirectoryAiClassifySerializer(data=request.data)
         body_ser.is_valid(raise_exception=True)
         return Response(
             DirectoryService.ai_classify(

@@ -19,11 +19,16 @@ to the current version of the project delivered to anyone in the future.
 
 from django.core.management.base import BaseCommand, CommandError
 
-from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.space.models import Space
 
 
 class Command(BaseCommand):
+    """
+    python manage.py initialize_plugin_catalog --dry-run --all-spaces   # 先预览，不写库
+    python manage.py initialize_plugin_catalog --all-spaces             # 正式执行
+    python manage.py initialize_plugin_catalog --space-id 205
+    """
     help = (
         "预览/执行空间插件目录的存量初始化迁移。"
         "单空间失败不影响其他空间；已 ready=True 的空间重跑直接跳过。"
@@ -74,11 +79,11 @@ class Command(BaseCommand):
         for sid in space_ids:
             try:
                 if backfill:
-                    result = PluginCatalogMigrationService.backfill_references(
+                    result = PluginMigrationService.backfill_references(
                         space_id=sid, operator="admin", dry_run=dry_run
                     )
                 else:
-                    result = PluginCatalogMigrationService.initialize_space(
+                    result = PluginMigrationService.initialize_space(
                         space_id=sid, operator="admin", dry_run=dry_run
                     )
             except Exception as exc:  # noqa: BLE001 单空间失败不影响其他空间继续执行

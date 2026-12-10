@@ -31,9 +31,8 @@ from bkflow.plugin_catalog.models import (
     SpacePluginCatalogEntry,
 )
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
-from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
-from bkflow.plugin_catalog.services.source_sync_state_service import SourceSyncStateService
-from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
+from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
+from bkflow.plugin_catalog.services.sync_service import PluginSyncService
 
 logger = logging.getLogger("celery")
 
@@ -45,8 +44,8 @@ def sync_bk_plugin_catalog_task(space_id, trigger="auth_change"):
     """
     try:
         ai_scoped_keys = {}
-        result = PluginCatalogSyncService.sync_bk_plugin(space_id, ai_collector=ai_scoped_keys)
-        PluginCatalogSyncService._dispatch_auto_classify(space_id, ai_scoped_keys)
+        result = PluginSyncService.sync_bk_plugin(space_id, ai_collector=ai_scoped_keys)
+        PluginSyncService._dispatch_auto_classify(space_id, ai_scoped_keys)
         logger.info("蓝鲸插件目录同步完成: space_id=%s, trigger=%s, result=%s", space_id, trigger, result)
         return result
     except Exception:
@@ -70,10 +69,10 @@ def sync_space_plugin_catalog_task(space_id, trigger="schedule", source_keys=Non
 
     # 非重试下重置状态同步表记录信息
     if trigger != "retry":
-        SourceSyncStateService.reset_for_new_round(space_id, source_keys=source_keys)
+        PluginSyncService.reset_for_new_round(space_id, source_keys=source_keys)
 
     try:
-        result = PluginCatalogSyncService.sync_space_catalog(
+        result = PluginSyncService.sync_space_catalog(
             space_id=space_id, source_keys=source_keys
         )
         logger.info("空间插件目录同步完成: space_id=%s, trigger=%s, result=%s", space_id, trigger, result)
@@ -92,7 +91,7 @@ def _dispatch_fast_retry(space_id):
     为采集失败的来源投递一次**快速重试**（同一个 task，`trigger=retry`）。
     只重试「失败且未耗尽」的来源；耗尽的（同一故障已重试满 3 次）等下一轮周期调度。
     """
-    pending = SourceSyncStateService.pending_retry_sources(space_id)
+    pending = PluginSyncService.pending_retry_sources(space_id)
     if not pending:
         return 0
 
@@ -179,7 +178,7 @@ def apply_automatic_classification_task(space_id, plugin_keys, request_id, ai_sc
                 # 增量范围：只处理待审核的；已被人工处理过（不再是待审核）的不覆盖
                 skipped.append(plugin_key)
                 continue
-            before_value = CatalogChangeRecordService.entry_snapshot(entry)
+            before_value = ChangeRecordService.entry_snapshot(entry)
             entry.status = PluginCatalogStatus.ENABLE
             entry.directory_id = directory_id
             entry.ever_enabled = True
@@ -194,7 +193,7 @@ def apply_automatic_classification_task(space_id, plugin_keys, request_id, ai_sc
                 ]
             )
             # AI 自动分类的变更也写入记录（同事务），便于排障追溯"这个插件为什么被改到这个目录"
-            CatalogChangeRecordService.record_entry_change(
+            ChangeRecordService.record_entry_change(
                 space_id=space_id,
                 entry=entry,
                 before_value=before_value,

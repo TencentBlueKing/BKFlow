@@ -42,7 +42,7 @@ from bkflow.plugin.services.uniform_api_meta import (
     UniformAPIMetaError,
     extract_uniform_api_meta_data,
 )
-from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
@@ -91,7 +91,7 @@ class PluginSchemaService:
         未迁移空间沿用原有的黑白名单/授权/开放插件开关逻辑。
         """
         if self._catalog_managed is None:
-            self._catalog_managed = PluginCatalogMigrationService.is_ready(self.space_id)
+            self._catalog_managed = PluginMigrationService.is_ready(self.space_id)
         return self._catalog_managed
 
     def _get_catalog_visible_identities(self):

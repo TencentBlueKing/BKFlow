@@ -19,11 +19,7 @@ to the current version of the project delivered to anyone in the future.
 from django.urls import include, re_path
 from rest_framework.routers import DefaultRouter
 
-from bkflow.plugin_catalog.views.canvas import (
-    PluginCatalogMigrationViewSet,
-    PluginNodeViewSet,
-    PluginPickerViewSet,
-)
+from bkflow.plugin_catalog.views.canvas import PluginCanvasViewSet
 from bkflow.plugin_catalog.views.directory import DirectoryManageViewSet
 from bkflow.plugin_catalog.views.plugins import PluginAdminViewSet
 from bkflow.plugin_catalog.views.strategy import StrategyViewSet
@@ -38,11 +34,9 @@ router.register(r"directories", DirectoryManageViewSet, basename="plugin_catalog
 router.register(r"strategy", StrategyViewSet, basename="plugin_catalog_strategy")
 
 # ---------------------------------------------------------------------------
-# 画布侧只读接口：`canvas/` 前缀
+# 画布侧接口：`canvas/` 前缀（选插件面板 / 节点配置面板 / 迁移状态）
 # ---------------------------------------------------------------------------
-router.register(r"canvas/picker", PluginPickerViewSet, basename="plugin_catalog_picker")
-router.register(r"canvas", PluginCatalogMigrationViewSet, basename="plugin_catalog_migration")
-router.register(r"canvas", PluginNodeViewSet, basename="plugin_catalog_node")
+router.register(r"canvas", PluginCanvasViewSet, basename="plugin_catalog_canvas")
 
 urlpatterns = [
     re_path(r"^", include(router.urls)),

@@ -31,7 +31,7 @@ from bkflow.plugin_catalog.models import (
     SpacePluginCatalogEntry,
 )
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
-from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
+from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.space.configs import PluginCatalogRevisionConfig, SpaceConfigValueType
 from bkflow.space.models import SpaceConfig
@@ -50,7 +50,6 @@ class DirectoryService:
 
     REVISION_CONFIG = PluginCatalogRevisionConfig
 
-    # ---------------------------------------------------------------- 查询 ----
 
     @classmethod
     def get_manage_data(cls, space_id):
@@ -81,9 +80,8 @@ class DirectoryService:
                 {
                     "id": entry.id,
                     "plugin_type": entry.plugin_type,
-                    "source_key": SourceGroupService.display_source_id(entry.plugin_type, entry.source_key),
+                    "source_key": SourceGroupService.display_source_key(entry.plugin_type, entry.source_key),
                     "plugin_code": entry.plugin_code,
-                    # 插件名 / 描述取自目录条目表（来源同步写入的副本），不再实时查外部只读表
                     "plugin_name": entry.plugin_name or entry.plugin_code,
                     "plugin_desc": entry.plugin_desc or "",
                     "directory_id": str(entry.directory_id) if entry.directory_id else "",
@@ -96,7 +94,6 @@ class DirectoryService:
     def _get_revision_value(cls, space_id):
         return SpaceConfig.get_config(space_id=space_id, config_name=cls.REVISION_CONFIG.name)
 
-    # ---------------------------------------------------------------- 保存 ----
 
     @classmethod
     def save_manage_data(
@@ -128,7 +125,7 @@ class DirectoryService:
 
             # 整页保存里真正变的是插件归属：逐条记插件变更（带业务身份），目录树本身不记
             for entry, before_value in changed_entries:
-                CatalogChangeRecordService.record_entry_change(
+                ChangeRecordService.record_entry_change(
                     space_id=space_id,
                     entry=entry,
                     before_value=before_value,
@@ -150,7 +147,6 @@ class DirectoryService:
         )
         if config is None:
             # 首次整理该空间目录，配置行尚不存在；在当前事务内创建即隐式持有该行的锁，
-            # 不需要额外再 select_for_update 一次。
             config = SpaceConfig.objects.create(
                 space_id=space_id,
                 name=cls.REVISION_CONFIG.name,
@@ -297,7 +293,7 @@ class DirectoryService:
             entry = entries.get(int(eid_str))
             if entry is None:
                 continue
-            before_value = CatalogChangeRecordService.entry_snapshot(entry)
+            before_value = ChangeRecordService.entry_snapshot(entry)
             if not directory_raw:
                 new_directory_id = None
             else:
@@ -319,8 +315,6 @@ class DirectoryService:
         if to_update:
             SpacePluginCatalogEntry.objects.bulk_update(to_update, ["directory_id", "updated_by", "update_at"])
         return changed_entries
-
-    # ---------------------------------------------------------------- 删除 ----
 
     @classmethod
     def preview_delete(cls, space_id, directory_ids):
@@ -535,7 +529,7 @@ class DirectoryService:
                     SpacePluginCatalogEntry.objects.filter(space_id=space_id, directory_id=directory.id)
                 )
                 before_map = {
-                    entry.id: CatalogChangeRecordService.entry_snapshot(entry) for entry in moved_entries
+                    entry.id: ChangeRecordService.entry_snapshot(entry) for entry in moved_entries
                 }
                 now = timezone.now()
                 for entry in moved_entries:
@@ -550,7 +544,7 @@ class DirectoryService:
                 directory.delete()
 
                 for entry in moved_entries:
-                    CatalogChangeRecordService.record_entry_change(
+                    ChangeRecordService.record_entry_change(
                         space_id=space_id,
                         entry=entry,
                         before_value=before_map[entry.id],
@@ -710,7 +704,6 @@ class DirectoryService:
         return {
             "result": plan.get("result", AiClassifyService.RESULT_EMPTY),
             "message": plan.get("message", ""),
-            # 智能体会话 id：用户接着追问时传回本接口的 thread_id
             "thread_id": plan.get("thread_id", ""),
             "revision": base["revision"],
             "directories": directories,

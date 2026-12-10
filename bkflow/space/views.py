@@ -44,7 +44,7 @@ from bkflow.apigw.serializers.space import CreateSpaceSerializer
 from bkflow.constants import WebhookScopeType
 from bkflow.exceptions import APIRequestError, ValidationError
 from bkflow.plugin.services.open_plugin_catalog import OpenPluginCatalogService
-from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.plugin_catalog.tasks import sync_space_plugin_catalog_task
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
@@ -300,12 +300,9 @@ class SpaceViewSet(TenantScopeMixin, AdminModelViewSet):
                 space_id=space_id,
                 configs={"superusers": [request.user.username], "flow_versioning": "true"},
             )
-            # 新空间插件目录必然是空库，初始化同步执行即可，不需要 dry-run/重跑能力。
-            # 初始化失败不阻塞空间创建：插件目录只是空间的管理视图，缺失时可由
-            # `manage.py initialize_plugin_catalog --space-id <id>` 补做，
-            # 避免把空间创建这条核心链路拖垮。
+            # 新空间插件目录必然是空库，初始化插件同步目录执行即可
             try:
-                PluginCatalogMigrationService.initialize_space(space_id=space_id, operator=request.user.username)
+                PluginMigrationService.initialize_space(space_id=space_id, operator=request.user.username)
             except Exception:
                 logger.exception(
                     "新空间插件目录初始化失败，可由 initialize_plugin_catalog 命令补做: space_id=%s", space_id
@@ -531,15 +528,14 @@ class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewS
     )
     @action(detail=False, methods=["GET"], url_path="plugin_catalog_migration")
     def plugin_catalog_migration(self, request, *args, **kwargs):
-        """09 · 空间配置-空间插件引导页的只读入口，返回 ready/migrated_at/legacy_snapshot。
-
+        """
         `legacy_snapshot` 已加工成前端可直接渲染成「迁移前的配置（只读）」表格的结构
         （过滤方式 / 操作 / 按 scope 覆盖 / 快照），前端不用再解析旧配置的原始 JSON。
         """
         ser = SpaceConfigBaseQuerySerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
-        return Response({"space_id": space_id, **PluginCatalogMigrationService.get_status_view(space_id)})
+        return Response({"space_id": space_id, **PluginMigrationService.get_status_view(space_id)})
 
     def _ensure_config_writable(self, space_id, config_name):
         """
@@ -548,7 +544,7 @@ class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewS
         """
         if config_name != SpacePluginConfig.name:
             return
-        if PluginCatalogMigrationService.is_ready(space_id):
+        if PluginMigrationService.is_ready(space_id):
             raise ValidationError("本空间已启用插件目录，插件的可见/隐藏/下架与分类请前往「插件管理」维护")
 
     def _trigger_plugin_catalog_sync(self, space_id):

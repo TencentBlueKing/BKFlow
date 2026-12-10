@@ -78,10 +78,10 @@ def _dispatch_plugin_catalog_sync():
     - **加载时机**：本模块是 celery worker 启动时加载的任务模块，顶层挂上 plugin_catalog
       全家桶，等于让每个 worker 进程都强制加载它的 models / services。
     """
-    from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
+    from bkflow.plugin_catalog.services.sync_service import PluginSyncService
     from bkflow.plugin_catalog.tasks import sync_space_plugin_catalog_task
 
-    space_ids = sorted(set(PluginCatalogSyncService.iter_ready_spaces()))
+    space_ids = sorted(set(PluginSyncService.iter_ready_spaces()))
     for space_id in space_ids:
         sync_space_plugin_catalog_task.delay(space_id=space_id, trigger="schedule")
 
