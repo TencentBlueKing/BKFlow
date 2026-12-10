@@ -128,6 +128,11 @@ export function buildCategoryNameMap(categories = []) {
   return map;
 }
 
+// 归一化: 后端 directory_id 为整型，目录树/下拉选项 id 已统一字符串化
+export function normalizePluginDirectoryId(plugin) {
+  return { ...plugin, directory_id: plugin.directory_id ? String(plugin.directory_id) : '' };
+}
+
 // 插件是否属于指定分类：all 全部 / recommend 空间推荐 / uncategorized 未分类 / 具体分类 id（父级包含其子级）
 export function matchPluginCategory(row, category, categories = []) {
   if (!category || category === 'all') return true;
