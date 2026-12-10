@@ -34,12 +34,6 @@ export default {
         params: data,
       }).then(unwrap);
     },
-    // 空间推荐列表
-    getRecommendList({}, data) {
-      return axios.get('api/plugin_catalog/plugins/recommend/', {
-        params: { space_id: data.space_id },
-      }).then(unwrap);
-    },
     // 编辑插件
     updatePlugin({}, data) {
       const { plugin_id: pluginId, ...params } = data;
