@@ -52,7 +52,7 @@
 import CategorySidebar from './CategorySidebar.vue';
 import PluginList from './PluginList.vue';
 import PluginManageHeader from './PluginManageHeader.vue';
-import { CATEGORY_ICONS, buildCategoryNameMap, flattenCategories, getStatusChangeMessage, mapBackendStatus } from './shared';
+import { CATEGORY_ICONS, buildCategoryNameMap, flattenCategories, getStatusChangeMessage, mapBackendStatus, normalizePluginDirectoryId } from './shared';
 import { mapActions } from 'vuex';
 
 export default {
@@ -192,7 +192,7 @@ export default {
     async fetchAllPlugins() {
       const pageSize = 200;
       const first = await this.getPluginList({ space_id: this.spaceId, page: 1, page_size: pageSize });
-      const results = (first.results || []).map(this.normalizePluginDirectoryId);
+      const results = (first.results || []).map(normalizePluginDirectoryId);
       const total = first.count || 0;
       if (results.length >= total) return results;
       const pages = Math.ceil(total / pageSize);
@@ -207,13 +207,9 @@ export default {
       }
       const rest = await Promise.all(requests);
       rest.forEach((next) => {
-        results.push(...(next.results || []).map(this.normalizePluginDirectoryId));
+        results.push(...(next.results || []).map(normalizePluginDirectoryId));
       });
       return results;
-    },
-    // 归一化: 后端 directory_id 为整型，目录树 id 已统一字符串化
-    normalizePluginDirectoryId(plugin) {
-      return { ...plugin, directory_id: plugin.directory_id ? String(plugin.directory_id) : '' };
     },
     handleCategorySelect(id) {
       this.selectedCategory = id;
@@ -232,6 +228,8 @@ export default {
       this.loadSummary();
     },
     handleEditSaved() {
+      // 编辑保存可能变更目录归属，失效全量插件缓存（停用弹窗「替换插件」候选）
+      this.allPluginsSpaceId = '';
       this.loadSummary();
     },
     async handleCategoryQuickChange({ row, categoryId }) {
@@ -242,6 +240,7 @@ export default {
           directory_id: categoryId,
           recommended: !!row.recommended,
         });
+        this.allPluginsSpaceId = '';
         await this.loadSummary();
         this.reloadPluginList();
         this.$bkMessage({
@@ -259,6 +258,7 @@ export default {
           ids: rows.map(item => item.id),
           directory_id: categoryId,
         });
+        this.allPluginsSpaceId = '';
         await this.loadSummary();
         this.reloadPluginList();
         this.$bkMessage({
@@ -288,6 +288,7 @@ export default {
           });
         }
         await this.updatePluginStatus(data);
+        this.allPluginsSpaceId = '';
         await this.loadSummary();
         this.reloadPluginList();
         this.$bkMessage({
@@ -305,6 +306,7 @@ export default {
           ids: rows.map(item => item.id),
           status: mapBackendStatus(status),
         });
+        this.allPluginsSpaceId = '';
         await this.loadSummary();
         this.reloadPluginList();
         this.$bkMessage({

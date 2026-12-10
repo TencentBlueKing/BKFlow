@@ -1595,7 +1595,10 @@ export default {
       const localCates = [];
       const collectLocal = (list) => {
         list.forEach((cate) => {
-          if (checkedIdSet.has(String(cate.id))) localCates.push(cate);
+          // 仅收集本地未保存目录（临时 id 前缀 new_）
+          if (checkedIdSet.has(String(cate.id)) && /^new_/.test(String(cate.id))) {
+            localCates.push(cate);
+          }
           collectLocal(cate.children || []);
         });
       };
@@ -1663,22 +1666,26 @@ export default {
         this.showMessage({ message: this.$t('删除失败，请重试'), theme: 'error' });
       }
     },
-    // 本地执行目录删除: 直接子目录提升为一级、直接挂载插件移入未分类、节点移出树
-    // syncedIds：删除已落库的目录（远程），其下插件的服务端归属已同步为未分类
+    // 本地执行目录删除
+    // syncedIds：被删目录中已落库目录的id,本地基线同步置空
     applyLocalDelete(ids, syncedIds = []) {
       const idSet = new Set(ids.map(String));
       const syncedSet = new Set(syncedIds.map(String));
       const removedIds = new Set();
       const promoted = [];
+      // 仅标记真正被勾选删除的目录节点（含被删目录下被勾选的后代）
+      // 未勾选的直接子目录不标记，仅提升为一级，其下插件归属保持不变
+      const markRemoved = (node) => {
+        removedIds.add(String(node.id));
+        (node.children || []).forEach((child) => {
+          if (idSet.has(String(child.id))) markRemoved(child);
+        });
+      };
       const detach = (list) => {
         const kept = [];
         list.forEach((cate) => {
           if (idSet.has(String(cate.id))) {
-            const collect = (node) => {
-              removedIds.add(String(node.id));
-              (node.children || []).forEach(collect);
-            };
-            collect(cate);
+            markRemoved(cate);
             (cate.children || []).forEach((sub) => {
               if (!idSet.has(String(sub.id))) promoted.push(sub);
             });
@@ -1692,13 +1699,22 @@ export default {
       this.categories = detach(this.categories);
       this.categories.push(...promoted);
       this.plugins.forEach((plugin) => {
-        if (removedIds.has(String(plugin.directory_id))) {
+        const prevDirId = String(plugin.directory_id || '');
+        if (removedIds.has(prevDirId)) {
           plugin.directory_id = '';
-          if (syncedSet.has(String(plugin.id))) {
+          // 远端目录删除后服务端已将其下插件置为未分类，基线同步置空，避免保存时误判为归属变更
+          if (syncedSet.has(prevDirId)) {
             this.originalAssignments[String(plugin.id)] = '';
           }
         }
       });
+      // 勾选中的目录若已被删除，选中态回退，避免第二/三栏停留在已删除目录上
+      if (removedIds.has(String(this.selectedLevel1Id))) {
+        this.selectedLevel1Id = UNCLASSIFIED;
+        this.selectedSecondId = '';
+      } else if (removedIds.has(String(this.selectedSecondId))) {
+        this.selectedSecondId = '';
+      }
     },
     handleCreateCategory(parentId, forceMode) {
       this.createMode = forceMode || (parentId ? 'child' : 'root');

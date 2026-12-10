@@ -743,6 +743,7 @@ import {
   getRowActions,
   getStatusChangeMessage,
   mapBackendStatus,
+  normalizePluginDirectoryId,
   MAX_RECOMMEND,
   CATEGORY_ICONS,
 } from './shared';
@@ -906,9 +907,9 @@ export default {
     },
     queryParams() {
       const search = this.searchParams;
-      // 「未启用」Tab 聚合 disabled + expired 两态
+      // 「未启用」Tab 聚合 disabled + expired 两态；推荐页无状态 Tab，需覆盖全状态
       const statusMap = { not_enable: ['disabled', 'expired'] };
-      const status = statusMap[this.activeTab] || (this.activeTab ? [this.activeTab] : []);
+      const status = this.isRecommend ? [] : (statusMap[this.activeTab] || (this.activeTab ? [this.activeTab] : []));
       // 搜索框与列筛选叠加
       const mergeValues = (searchValues = [], tableValues = []) => (
         [...new Set([...(searchValues || []), ...(tableValues || [])])]
@@ -1342,7 +1343,8 @@ export default {
       try {
         const res = await this.getPluginList(this.queryParams);
         const { count, results, status_counts: statusCounts, filter_options: filterOptions } = res;
-        this.pluginList = results;
+        // 目录id统一为字符串
+        this.pluginList = (results || []).map(normalizePluginDirectoryId);
         this.total = count;
         this.statusCounts = statusCounts || {};
         this.filterOptions = filterOptions || { plugin_type: [], source_key: [], updated_by: [] };
@@ -1380,6 +1382,8 @@ export default {
       this.activeTab = value;
     },
     handleSortChange({ prop, order }) {
+      // resetAllFiltersAndFetch 中 clearSort 可能触发本回调，此时由重置流程统一发起请求，避免重复
+      if (this.skipAutoFetch) return;
       const sortableProps = ['ref_count', 'update_at'];
       if (!order || !sortableProps.includes(prop)) {
         this.ordering = '';
