@@ -182,12 +182,14 @@
       },
       async loadConfigs() {
         if (!this.spaceId) return;
-        this.loadPluginCatalogMigration();
+        // 重置上一空间的迁移状态，避免切换间隙沿用旧值误导子组件
+        this.pluginCatalogMigration = null;
         try {
           this.listLoading = true;
           const [dataResp, metaResp] = await Promise.all([
             this.getSpaceConfigData({ space_id: this.spaceId }),
             this.getSpaceConfigMeta({ space_id: this.spaceId }),
+            this.loadPluginCatalogMigration(),
           ]);
           const stored = dataResp.data || [];
           this.configList = Object.values(metaResp.data).map((meta) => {

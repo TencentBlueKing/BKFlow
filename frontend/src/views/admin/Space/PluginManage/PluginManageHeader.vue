@@ -24,11 +24,13 @@
       :visible.sync="isStrategySliderShow"
       :space-id="spaceId"
       :categories="categories"
+      :saving="saving"
       @save="handleSave" />
   </div>
 </template>
 
 <script>
+import { mapActions } from 'vuex';
 import StrategySideslider from './StrategySideslider.vue';
 
 export default {
@@ -49,15 +51,32 @@ export default {
   data() {
     return {
       isStrategySliderShow: false,
+      saving: false,
     };
   },
   methods: {
+    ...mapActions('pluginManage', [
+      'savePluginStrategy',
+    ]),
     openStrategy() {
       this.isStrategySliderShow = true;
     },
-    handleSave(strategyDraft) {
-      this.isStrategySliderShow = false;
-      this.$emit('save', strategyDraft);
+    async handleSave(strategyDraft) {
+      if (this.saving) return;
+      this.saving = true;
+      try {
+        const saved = await this.savePluginStrategy({
+          space_id: this.spaceId,
+          ...strategyDraft,
+        });
+        this.isStrategySliderShow = false;
+        this.$emit('save', saved);
+        this.$bkMessage({ message: this.$t('新插件策略保存成功'), theme: 'success' });
+      } catch (e) {
+        console.error(e);
+      } finally {
+        this.saving = false;
+      }
     },
   },
 };
