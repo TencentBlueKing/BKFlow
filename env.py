@@ -31,6 +31,10 @@ def _env_bool(name, default=False):
     return default if raw is None else raw.strip().lower() in _TRUE_ENV_VALUES
 
 
+ENGINE_ADMIN_CROSS_SPACE_COMPAT = _env_bool("ENGINE_ADMIN_CROSS_SPACE_COMPAT", True)
+BKFLOW_NO_LIMIT_MAX = int(os.getenv("BKFLOW_NO_LIMIT_MAX", 10000))
+
+
 def _diagnostics_csv(name, default=""):
     """把逗号分隔的流程诊断配置解析为非空字符串列表。"""
     return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]

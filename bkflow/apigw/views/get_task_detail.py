@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.views.decorators.csrf import csrf_exempt
@@ -40,6 +41,6 @@ def get_task_detail(request, space_id, task_id):
         return {"result": False, "data": {}, "code": 500, "message": result.get("message", "Failed to get task detail")}
     result["data"]["webhook_delivery_history"] = get_webhook_delivery_history_by_delivery_id(str(task_id))
     template_id = result["data"].get("template_id")
-    template = Template.objects.filter(id=template_id).first() if template_id else None
+    template = Template.objects.filter(id=template_id, space_id=space_id).first() if template_id else None
     result["data"]["template_name"] = template.name if template else ""
     return result

@@ -77,7 +77,12 @@ def _matches_scope(grant, space_id, resource_id, target_resource_type, is_compos
         else:
             return template.scope_type == scope_type and template.scope_value == scope_value
     task = _task_detail(space_id, resource_id)
-    return task is not None and task.get("scope_type") == scope_type and task.get("scope_value") == scope_value
+    if task is None:
+        return False
+    task_space_id = task.get("space_id")
+    if task_space_id is not None and str(task_space_id) != str(space_id):
+        return False
+    return task.get("scope_type") == scope_type and task.get("scope_value") == scope_value
 
 
 def matches_resource(grant, space_id, resource_id, target_resource_type=None, is_composite=False) -> bool:

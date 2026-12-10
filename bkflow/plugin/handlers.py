@@ -49,14 +49,14 @@ class UniformApiPluginHandler:
             app_code=credential["bk_app_code"], app_secret=credential["bk_app_secret"]
         )
 
-        # 使用并发请求插件信息
-        # TODO: 优化并发请求可能导致的 CPU 飙升 (缓存部分插件信息)
-        with concurrent.futures.ThreadPoolExecutor() as executor:
+        # 使用并发请求插件信息，限制线程数，避免高扇出请求耗尽线程。
+        plugins = self.data.get(PluginType.UNIFORM_API.value, []) or []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(plugins)))) as executor:
             future_to_plugin_code = {
                 executor.submit(
                     self.fetch_plugin_data, client, plugin["plugin_code"], plugin["meta_url"], header
                 ): plugin["plugin_code"]
-                for plugin in self.data.get(PluginType.UNIFORM_API.value, [])
+                for plugin in plugins
             }
 
             for future in concurrent.futures.as_completed(future_to_plugin_code):

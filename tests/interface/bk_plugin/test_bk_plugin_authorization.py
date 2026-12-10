@@ -112,6 +112,19 @@ class TestBKPlugin(TestCase):
         assert response.data["data"]["status"] == AuthStatus.unauthorized.value
         assert response.data["data"]["config"][WHITE_LIST] == ["1", "2", "3"]
 
+    def test_non_manager_cannot_update_authorization(self):
+        """单租户下非插件负责人不能改授权白名单。"""
+        url = f"/api/bk_plugin/manager/{self.plugin_one.code}/"
+        request = self.factory.patch(
+            url, data={"status": AuthStatus.unauthorized.value, "config": {WHITE_LIST: ["1"]}}, format="json"
+        )
+        request.user = self.visitor_user
+        view_func = BKPluginManagerViewSet.as_view({"patch": "partial_update"})
+
+        response = view_func(request=request, code=self.plugin_one.code)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
     def test_fill_plugin_info(self):
         plugin = BKPlugin.objects.fill_plugin_info(remote_plugin_one)
         assert plugin.managers == ["test_user1", "test_user2"]

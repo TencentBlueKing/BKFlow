@@ -16,8 +16,10 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import logging
 
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -56,13 +58,15 @@ class BKFLOWDefaultPagination(LimitOffsetPagination):
 
 class BKFLOWNoMaxLimitPagination(LimitOffsetPagination):
     default_limit = 10
+    # limit=-1 仍允许全量拉取，但必须有硬上限，避免单个请求耗尽 worker 内存。
+    max_no_limit = getattr(settings, "BKFLOW_NO_LIMIT_MAX", 10000)
 
     def paginate_queryset(self, queryset, request, view=None):
         # 当 limit = -1 的时候，返回所有数据
         if request.query_params.get(self.limit_query_param) == "-1":
-            data = list(queryset)
+            data = list(queryset[: self.max_no_limit])
             data_len = len(data)
-            setattr(self, "count", data_len)
+            setattr(self, "count", queryset.count())
             setattr(self, "limit", data_len)
             setattr(self, "offset", 0)
             return data

@@ -103,12 +103,11 @@ class CredentialConfigViewSet(TenantScopeMixin, AdminModelViewSet):
     ordering = ["-create_at"]  # 默认按创建时间倒序
 
     def get_object(self):
-        serializer = CredentialBaseQuerySerializer(data=self.request.query_params)
-        serializer.is_valid(raise_exception=True)
-        space_id = serializer.validated_data.get("space_id")
-
         pk = self.kwargs.get(self.lookup_field)
-        obj = self.queryset.get(pk=pk, space_id=space_id)
+        obj = self.get_queryset().get(pk=pk)
+        # 覆写 get_object 后必须显式执行对象级权限，否则带 pk 的请求会在
+        # has_permission 阶段被放行，跨空间覆写/删除凭证。
+        self.check_object_permissions(self.request, obj)
         return obj
 
     def get_queryset(self):
@@ -524,10 +523,13 @@ class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewS
         instance = self.get_object()
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
+        # 更新时空间归属以数据库对象为准，禁止通过请求体把配置迁到其他空间。
+        space_id = instance.space_id
+        serializer.validated_data["space_id"] = space_id
 
         try:
             SpaceConfig.objects.update_space_config(
-                space_id=request.data["space_id"], data=serializer.validated_data, instance=instance
+                space_id=space_id, data=serializer.validated_data, instance=instance
             )
             return Response(serializer.validated_data)
         except Exception as e:
@@ -536,10 +538,12 @@ class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewS
             return Response(exception=True, data={"detail": err_msg})
 
     def destroy(self, request, *args, **kwargs):
-        pk = kwargs.get("pk")
         try:
-            SpaceConfig.objects.delete_space_config(pk=pk)
-            return Response(pk)
+            instance = self.get_object()
+            SpaceConfig.objects.delete_space_config(pk=instance.pk)
+            return Response(instance.pk)
+        except PermissionDenied:
+            raise
         except Exception as e:
             err_msg = f"删除空间配置失败: {str(e)}"
             logger.error(err_msg)
@@ -552,6 +556,18 @@ class SpaceConfigViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewSet):
     permission_classes = [SpaceConfigExemptionPermission | AdminPermission | SpaceSuperuserPermission]
     pagination_class = BKFLOWDefaultPagination
     tenant_lookup_as_space_id_actions = ("check_space_config",)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == "list":
+            # 列表只返回请求空间下的配置；权限类校验的是请求 space_id 的超管身份，
+            # 不能让 queryset 继续返回全平台配置。
+            space_id = self.request.query_params.get("space_id")
+            if space_id:
+                queryset = queryset.filter(space_id=space_id)
+            elif not getattr(getattr(self.request, "user", None), "is_superuser", False):
+                return queryset.none()
+        return queryset
 
     def process_config(self, config_dict):
         if not config_dict.get("default_value"):
