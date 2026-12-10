@@ -1039,6 +1039,7 @@ const en = {
   复制包含的子流程: 'Copy included subflows',
   '当前流程被以下流程引用:': 'The current process is referenced by the following processes:',
   删除失败: 'Delete failed',
+  '删除失败，请重试': 'Delete failed, please retry',
   '包含 x 个流程': 'Contains {num} processes',
   子流程数量: 'Number of subflows',
   查看父流程: 'View parent process',
