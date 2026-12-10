@@ -69,6 +69,8 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             "plugin_type": data["plugin_type"],
             "source_key": data["source_key"],
             "keyword": data["keyword"],
+            # recommended 是独立维度，与 directory_id 叠加使用
+            "recommended": data["recommended"],
         }
         result = PluginQueryService.list_entries(
             status=data["status"],
@@ -84,6 +86,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             status=data["status"],
             plugin_type=data["plugin_type"],
             source_key=data["source_key"],
+            recommended=data["recommended"],
             keyword=data["keyword"],
         )
         return Response(result)
@@ -130,15 +133,6 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             request_id=request_id(request),
         )
         return Response(result)
-
-    @action(detail=False, methods=["GET"], url_path="recommend")
-    def recommend_list(self, request, *args, **kwargs):
-        """
-        推荐的列表页
-        """
-        ser = SpaceIdQuerySerializer(data=request.query_params)
-        ser.is_valid(raise_exception=True)
-        return Response(PluginService.list_recommend(space_id=ser.validated_data["space_id"]))
 
     @action(detail=True, methods=["POST"], url_path="update_plugin")
     def update_plugin(self, request, pk=None):
@@ -225,7 +219,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         entry = PluginService.update_reason(
             space_id=data["space_id"],
             entry_id=pk,
-            reason=data.get("reason", ""),
+            disable_reason=data.get("disable_reason", ""),
             replace_plugin_id=data.get("replace_plugin_id"),
             operator=request.user.username,
             request_id=request_id(request),

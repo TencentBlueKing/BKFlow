@@ -190,14 +190,37 @@ class PluginQueryService:
 
     @classmethod
     def _apply_directory_filter(cls, queryset, space_id, directory_id):
-        if not directory_id or directory_id == "all":
+        """目录筛选：支持多值（逗号分隔），多值之间是 OR。
+
+        取值分两类，可混传：
+        - 虚拟节点：all（不过滤）/ recommend（只推荐）/ uncategorized（未分类）
+        - 具体目录 id：展开成「自身 + 其二级子目录」
+
+        `directory_id` 传单个字符串时按单值处理，兼容旧调用方。
+        """
+        values = directory_id if isinstance(directory_id, (list, tuple)) else [directory_id]
+        values = [str(value).strip() for value in values if str(value or "").strip()]
+        if not values or "all" in values:
             return queryset
-        if directory_id == "recommend":
-            return queryset.filter(recommended=True)
-        if directory_id == "uncategorized":
-            return queryset.filter(directory__isnull=True)
-        scope_ids = cls._directory_scope_ids(space_id, directory_id)
-        return queryset.filter(directory_id__in=scope_ids) if scope_ids else queryset.none()
+
+        condition = Q()
+        has_condition = False
+        for value in values:
+            if value == "recommend":
+                condition |= Q(recommended=True)
+                has_condition = True
+            elif value == "uncategorized":
+                condition |= Q(directory__isnull=True)
+                has_condition = True
+            else:
+                scope_ids = cls._directory_scope_ids(space_id, value)
+                if scope_ids:
+                    condition |= Q(directory_id__in=scope_ids)
+                    has_condition = True
+        if not has_condition:
+            # 所有取值都非法（比如传了非数字目录 id）→ 与旧行为一致：空结果
+            return queryset.none()
+        return queryset.filter(condition)
 
     @staticmethod
     def _display_source_key(entry):
@@ -254,7 +277,7 @@ class PluginQueryService:
         return queryset.filter(condition)
 
     @classmethod
-    def _base_queryset(cls, space_id, directory_id=None, status=None, plugin_type=None, source_key=None):
+    def _base_queryset(cls, space_id, directory_id=None, status=None, plugin_type=None, source_key=None, recommended=None):
         queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
         queryset = cls._apply_directory_filter(queryset, space_id, directory_id)
 
@@ -266,6 +289,10 @@ class PluginQueryService:
         if plugin_type:
             queryset = queryset.filter(plugin_type__in=plugin_type)
         queryset = cls._apply_source_filter(queryset, source_key)
+        # recommended 是独立维度：None 表示不限（不传该参数时不能按 False 过滤，
+        # 否则普通列表会被误清空）
+        if recommended is not None:
+            queryset = queryset.filter(recommended=recommended)
         return queryset
 
     @classmethod
@@ -276,13 +303,19 @@ class PluginQueryService:
         status=None,
         plugin_type=None,
         source_key=None,
+        recommended=None,
         keyword=None,
         ordering="-update_at",
         page=1,
         page_size=None,
     ):
         queryset = cls._base_queryset(
-            space_id, directory_id=directory_id, status=status, plugin_type=plugin_type, source_key=source_key
+            space_id,
+            directory_id=directory_id,
+            status=status,
+            plugin_type=plugin_type,
+            source_key=source_key,
+            recommended=recommended,
         )
         # 关键词过滤下推 SQL：插件名 / 描述 / 最近修改人都落在目录条目表里，
         # 可以直接用 icontains 过滤，不用把全量条目捞到内存再筛。
@@ -312,7 +345,9 @@ class PluginQueryService:
         }
 
     @classmethod
-    def get_status_counts(cls, space_id, directory_id=None, plugin_type=None, source_key=None, keyword=None):
+    def get_status_counts(
+        cls, space_id, directory_id=None, plugin_type=None, source_key=None, recommended=None, keyword=None
+    ):
         """
         除 status 外其余条件过滤后，按四态分别计数（pending_review / enable / disabled / expired）。
 
@@ -320,11 +355,13 @@ class PluginQueryService:
         - `all`：四态求和
         - `not_enable`：`disabled + expired`，对应前端的「不启用」Tab
         """
-        queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
-        queryset = cls._apply_directory_filter(queryset, space_id, directory_id)
-        if plugin_type:
-            queryset = queryset.filter(plugin_type__in=plugin_type)
-        queryset = cls._apply_source_filter(queryset, source_key)
+        queryset = cls._base_queryset(
+            space_id,
+            directory_id=directory_id,
+            plugin_type=plugin_type,
+            source_key=source_key,
+            recommended=recommended,
+        )
         # 与 list_entries 用同一个关键词过滤器 → Tab 计数与列表结果口径一致
         queryset = cls._apply_keyword_filter(queryset, keyword)
 
@@ -344,6 +381,7 @@ class PluginQueryService:
         status=None,
         plugin_type=None,
         source_key=None,
+        recommended=None,
         keyword=None,
     ):
         """列表页列筛选项：在分页前从当前过滤结果中聚合可选值。
@@ -365,6 +403,9 @@ class PluginQueryService:
                 queryset = cls._apply_source_filter(queryset, source_key)
             if "keyword" not in skip:
                 queryset = cls._apply_keyword_filter(queryset, keyword)
+            # recommended 是固定条件（不参与候选值互斥计算）
+            if recommended is not None:
+                queryset = queryset.filter(recommended=recommended)
             return queryset
 
         type_values = sorted(
