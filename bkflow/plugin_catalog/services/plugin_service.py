@@ -32,7 +32,7 @@ from bkflow.plugin_catalog.models import (
     SpacePluginCatalogEntry,
 )
 from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
-from bkflow.plugin_catalog.services.plugin_query_service import MAX_RECOMMEND, PluginQueryService
+from bkflow.plugin_catalog.services.plugin_query_service import MAX_RECOMMEND
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +215,7 @@ class PluginService:
         cls,
         space_id,
         entry_id,
-        reason="",
+        disable_reason="",
         replace_plugin_id=None,
         operator="admin",
         operate_source=CatalogChangeSource.WEB,
@@ -230,12 +230,12 @@ class PluginService:
         if entry.status != PluginCatalogStatus.DISABLED:
             raise ValidationError(f"当前状态「{entry.status}」不支持编辑未启用配置")
 
-        reason = reason or ""
-        if len(reason) > 200:
+        disable_reason = disable_reason or ""
+        if len(disable_reason) > 200:
             raise ValidationError("原因不能超过 200 字")
 
         before_value = CatalogChangeRecordService.entry_snapshot(entry)
-        entry.disable_reason = reason
+        entry.disable_reason = disable_reason
         update_fields = ["disable_reason"]
         if replace_plugin_id:
             entry.replace_plugin = cls._resolve_replace_plugin(space_id, entry.id, replace_plugin_id)
@@ -249,7 +249,7 @@ class PluginService:
             operate_type=CatalogChangeType.UPDATE_REASON,
             operator=operator,
             method="plugins/reason",
-            reason=reason,
+            reason=disable_reason,
             operate_source=operate_source,
             request_id=request_id,
         )
@@ -396,9 +396,3 @@ class PluginService:
             request_id=request_id,
         )
 
-    @classmethod
-    def list_recommend(cls, space_id):
-        entries = SpacePluginCatalogEntry.objects.filter(
-            space_id=space_id, recommended=True, is_deleted=False
-        ).order_by("id")
-        return PluginQueryService.serialize_entries(space_id, list(entries))

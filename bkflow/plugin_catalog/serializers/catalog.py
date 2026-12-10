@@ -60,10 +60,22 @@ class EntryListQuerySerializer(serializers.Serializer):
     """插件列表查询参数。数组型参数统一用逗号分隔：`?status=enable,disabled`。"""
 
     space_id = serializers.IntegerField(help_text=_("空间ID"))
-    directory_id = serializers.CharField(
-        help_text=_("目录筛选：all(全部) / recommend(空间推荐) / uncategorized(未分类) / 具体目录 id"),
+    directory_id = _StringListField(
         required=False,
-        default="all",
+        default=list,
+        help_text=_(
+            "目录筛选，多值用逗号分隔（多值 OR）："
+            "all(全部) / recommend(空间推荐) / uncategorized(未分类) / 具体目录 id；"
+            "具体目录会自动包含其二级子目录"
+        ),
+    )
+    recommended = serializers.BooleanField(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text=_(
+            "是否只返回空间推荐的插件；不传表示不限。"
+        ),
     )
     status = _MultiChoiceField(
         choices=[status for status, _label in PluginCatalogStatus.CHOICES] + ["all"],
@@ -159,7 +171,8 @@ class ReasonSerializer(serializers.Serializer):
     """编辑未启用配置（未启用原因 + 建议替换插件），仅「未启用」态可改。"""
 
     space_id = serializers.IntegerField(help_text=_("空间ID"))
-    reason = serializers.CharField(
+    # 字段名与模型字段 `disable_reason`、状态流转接口（EntryStatusSerializer）保持一致
+    disable_reason = serializers.CharField(
         required=False,
         allow_blank=True,
         default="",
