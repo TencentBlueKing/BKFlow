@@ -33,6 +33,7 @@
         :category-tree="categories"
         :space-id="spaceId"
         :plugins="plugins"
+        :plugins-loading="pluginsLoading"
         :recommend-total="counts.recommend || 0"
         :strategy-mode="strategyMode"
         @editSaved="handleEditSaved"
@@ -41,7 +42,8 @@
         @categoryChange="handleCategoryQuickChange"
         @batchCategoryChange="handleBatchCategoryChange"
         @batchStatusChange="handleBatchStatusChange"
-        @openStrategy="handleOpenStrategy" />
+        @openStrategy="handleOpenStrategy"
+        @request-all-plugins="ensureAllPlugins" />
     </div>
   </div>
 </template>
@@ -71,6 +73,11 @@ export default {
       strategyMode: 'review',
       selectedCategory: 'all',
       categoriesLoading: false,
+      // 全量插件（替换插件候选）按需懒加载状态
+      pluginsLoading: false,
+      allPluginsSpaceId: '',
+      summaryRequestSeq: 0,
+      allPluginsRequestSeq: 0,
     };
   },
   computed: {
@@ -94,6 +101,9 @@ export default {
   watch: {
     spaceId() {
       this.selectedCategory = 'all';
+      // 切换空间后全量插件缓存失效
+      this.allPluginsSpaceId = '';
+      this.plugins = [];
       this.$nextTick(() => {
         this.loadSummary();
         this.reloadPluginList();
@@ -111,71 +121,99 @@ export default {
       'updatePluginStatus',
       'batchUpdatePluginStatus',
       'batchUpdatePluginCategory',
-      'savePluginStrategy',
       'getDirectoryManagePage',
       'saveDirectoryManage',
     ]),
-    // summary + 全量插件
+    // summary：目录树 / 三态计数 / 策略摘要 / 推荐计数（全量插件改为停用弹窗按需懒加载）
     async loadSummary() {
+      this.summaryRequestSeq += 1;
+      const seq = this.summaryRequestSeq;
       this.categoriesLoading = true;
       try {
-        const [summary, allPlugins] = await Promise.all([
-          // 插件概要：目录树 / 三态计数 / 策略摘要 / 推荐计数
-          this.getPluginSummary({ space_id: this.spaceId }),
-          this.fetchAllPlugins(),
-        ]);
-      // ready=false：该空间尚未启用插件目录，避免把空数据展示成「没有插件」
-      if (summary.ready === false) {
-        this.categories = [];
-        this.counts = { all: 0, recommend: 0, uncategorized: 0, tree: {} };
-        this.plugins = [];
-        this.$bkMessage({
-          message: this.$t('本空间尚未启用插件目录，请联系负责人执行初始化命令'),
-          theme: 'warning',
+        const summary = await this.getPluginSummary({ space_id: this.spaceId });
+        if (seq !== this.summaryRequestSeq) return;
+        // ready=false：该空间尚未启用插件目录，避免把空数据展示成「没有插件」
+        if (summary.ready === false) {
+          this.categories = [];
+          this.counts = { all: 0, recommend: 0, uncategorized: 0, tree: {} };
+          this.plugins = [];
+          this.allPluginsSpaceId = '';
+          this.$bkMessage({
+            message: this.$t('本空间尚未启用插件目录，请联系负责人执行初始化命令'),
+            theme: 'warning',
+          });
+          return;
+        }
+        const treeCounts = {};
+        const normalizeTree = nodes => (nodes || []).map((node) => {
+          treeCounts[String(node.id)] = node.count || 0;
+          return {
+            ...node,
+            id: String(node.id),
+            children: normalizeTree(node.children),
+          };
         });
-        return;
-      }
-      const plugins = allPlugins;
-      const treeCounts = {};
-      const normalizeTree = nodes => (nodes || []).map((node) => {
-        treeCounts[String(node.id)] = node.count || 0;
-        return {
-          ...node,
-          id: String(node.id),
-          children: normalizeTree(node.children),
+        this.categories = normalizeTree(summary.directory_tree || []);
+        this.strategyMode = (summary.strategy_summary || {}).mode || 'review';
+        this.counts = {
+          all: summary.total_count || 0,
+          recommend: summary.recommend_count || 0,
+          uncategorized: summary.uncategorized_count || 0,
+          tree: treeCounts,
         };
-      });
-      this.categories = normalizeTree(summary.directory_tree || []);
-      this.strategyMode = (summary.strategy_summary || {}).mode || 'review';
-      this.counts = {
-        all: summary.total_count || plugins.length,
-        recommend: summary.recommend_count || 0,
-        uncategorized: summary.uncategorized_count || 0,
-        tree: treeCounts,
-      };
-      this.plugins = plugins;
       } catch (e) {
         console.error(e);
       } finally {
-        this.categoriesLoading = false;
+        if (seq === this.summaryRequestSeq) {
+          this.categoriesLoading = false;
+        }
       }
     },
-    // 全量拉取插件（停用弹窗「替换插件」候选依赖全量数据）：按页并行取全，避免单页 page_size 上限导致候选静默缺失
+    // 全量插件按需加载（停用弹窗「替换插件」候选依赖）：打开弹窗时才拉取，同空间内复用缓存
+    async ensureAllPlugins() {
+      if (this.allPluginsSpaceId === this.spaceId || this.pluginsLoading) return;
+      this.pluginsLoading = true;
+      this.allPluginsRequestSeq += 1;
+      const seq = this.allPluginsRequestSeq;
+      try {
+        const plugins = await this.fetchAllPlugins();
+        if (seq !== this.allPluginsRequestSeq) return;
+        this.plugins = plugins;
+        this.allPluginsSpaceId = this.spaceId;
+      } catch (e) {
+        console.error(e);
+      } finally {
+        if (seq === this.allPluginsRequestSeq) {
+          this.pluginsLoading = false;
+        }
+      }
+    },
+    // 全量拉取插件（仅停用弹窗「替换插件」候选使用，打开弹窗时按需调用）：按页并行取全
     async fetchAllPlugins() {
       const pageSize = 200;
       const first = await this.getPluginList({ space_id: this.spaceId, page: 1, page_size: pageSize });
-      const results = first.results || [];
+      const results = (first.results || []).map(this.normalizePluginDirectoryId);
       const total = first.count || 0;
       if (results.length >= total) return results;
       const pages = Math.ceil(total / pageSize);
-      const pagePromises = Array.from({ length: pages - 1 }, (_, i) => this.getPluginList({
-        space_id: this.spaceId,
-        page: i + 2,
-        page_size: pageSize,
-      }));
-      const rest = await Promise.all(pagePromises);
-      rest.forEach(next => results.push(...(next.results || [])));
+      // 依次请求第 2 页到最后一页，并发执行
+      const requests = [];
+      for (let page = 2; page <= pages; page += 1) {
+        requests.push(this.getPluginList({
+          space_id: this.spaceId,
+          page,
+          page_size: pageSize,
+        }));
+      }
+      const rest = await Promise.all(requests);
+      rest.forEach((next) => {
+        results.push(...(next.results || []).map(this.normalizePluginDirectoryId));
+      });
       return results;
+    },
+    // 归一化: 后端 directory_id 为整型，目录树 id 已统一字符串化
+    normalizePluginDirectoryId(plugin) {
+      return { ...plugin, directory_id: plugin.directory_id ? String(plugin.directory_id) : '' };
     },
     handleCategorySelect(id) {
       this.selectedCategory = id;
@@ -277,21 +315,9 @@ export default {
         console.error(e);
       }
     },
-    async handleStrategySave(strategyBody) {
-      try {
-        const saved = await this.savePluginStrategy({
-          space_id: this.spaceId,
-          ...strategyBody,
-        });
-        if (saved && saved.mode) {
-          this.strategyMode = saved.mode;
-        }
-        this.$bkMessage({
-          message: this.$t('新插件策略保存成功'),
-          theme: 'success',
-        });
-      } catch (e) {
-        console.error(e);
+    handleStrategySave(saved) {
+      if (saved && saved.mode) {
+        this.strategyMode = saved.mode;
       }
     },
     handleBatchManage() {

@@ -34,7 +34,7 @@
       :key="group.id"
       class="panel-group">
       <div
-        :class="['panel-option is-top', { active: activeId === group.id }]"
+        :class="['panel-option is-top', { active: String(activeId) === String(group.id) }]"
         @click="handleSelect(group.id)">
         <span class="option-name">{{ group.name }}</span>
       </div>
@@ -44,7 +44,7 @@
         <div
           v-for="sub in group.children"
           :key="sub.id"
-          :class="['panel-option is-sub', { active: activeId === sub.id }]"
+          :class="['panel-option is-sub', { active: String(activeId) === String(sub.id) }]"
           @click="handleSelect(sub.id)">
           <span class="option-name">{{ sub.name }}</span>
         </div>
