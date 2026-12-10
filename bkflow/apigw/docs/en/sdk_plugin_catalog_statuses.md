@@ -54,13 +54,13 @@ Request URL: `POST /sdk/plugin_catalog/plugins/statuses/`
         "results": [
             {
                 "plugin_type": "bk_plugin",
-                "source_key": "",
+                "source_key": "bk_plugin",
                 "plugin_code": "wecom_bot",
                 "status": "disabled",
-                "reason": "Migrated to Send Notification plugin",
+                "disable_reason": "Migrated to Send Notification plugin",
                 "replace_plugin": {
-                    "plugin_type": "bk_plugin", "source_key": "", "plugin_code": "send_notify",
-                    "name": "Send Notification", "status": "enable"
+                    "plugin_type": "bk_plugin", "source_key": "bk_plugin", "plugin_code": "send_notify",
+                    "plugin_name": "Send Notification", "status": "enable"
                 }
             }
         ]
@@ -83,7 +83,15 @@ Request URL: `POST /sdk/plugin_catalog/plugins/statuses/`
 
 | Field | Type | Description |
 |------------|--------|------|
-| plugin_type / source_key / plugin_code | string | Plugin identity triple |
+| plugin_type / source_key / plugin_code | string | Plugin identity triple; `source_key` uses the external "source id" convention (builtin/bk_plugin return their own type name, api returns the source key) and can be passed straight back to this endpoint |
 | status | string | Status: enable/pending_review/disabled/expired |
-| reason | string | Text to display directly in the banner; empty string for other statuses |
+| disable_reason | string | Text to display directly in the banner; empty string for other statuses |
 | replace_plugin | object/null | Suggested replacement identity, display name and status; null if none |
+
+#### replace_plugin fields
+
+| Field | Type | Description |
+|------------|--------|------|
+| plugin_type / source_key / plugin_code | string | Plugin identity triple; `source_key` uses the external "source id" convention |
+| plugin_name | string | Display name of the suggested replacement |
+| status | string | Current status of the suggested replacement; not present in the `replace_plugin` returned by the save-blocking response |

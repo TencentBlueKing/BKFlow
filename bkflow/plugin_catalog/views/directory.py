@@ -32,20 +32,15 @@ from bkflow.plugin_catalog.serializers.directory import (
     SpaceIdQuerySerializer,
 )
 from bkflow.plugin_catalog.services.directory_service import DirectoryService
-from bkflow.plugin_catalog.views.base import PluginCatalogErrorMixin
+from bkflow.plugin_catalog.views.base import PluginCatalogErrorMixin, request_id
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.views import SimpleGenericViewSet
 
 logger = logging.getLogger("root")
 
 
-def _request_id(request):
-    """取请求链路 ID，便于变更记录与网关/前端日志对齐；未启用时返回空串。"""
-    return getattr(request, "request_id", "") or ""
-
-
 class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGenericViewSet):
-    """目录批量管理：整页编辑副本模式下的目录树维护、删除预览与执行、AI 分类建议。"""
+    """插件管理->目录批量管理页面下的接口"""
 
     permission_classes = PLUGIN_CATALOG_ADMIN_PERMISSIONS
 
@@ -68,7 +63,7 @@ class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGe
             assignments=data["assignments"],
             expected_revision=data["expected_revision"],
             operator=request.user.username,
-            request_id=_request_id(request),
+            request_id=request_id(request),
         )
         return Response(result)
 
@@ -92,7 +87,7 @@ class DirectoryManageViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGe
             space_id=data["space_id"],
             directory_ids=data["directory_ids"],
             operator=request.user.username,
-            request_id=_request_id(request),
+            request_id=request_id(request),
         )
         return Response(result)
 

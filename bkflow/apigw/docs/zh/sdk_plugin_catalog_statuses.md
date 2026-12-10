@@ -54,13 +54,13 @@
         "results": [
             {
                 "plugin_type": "bk_plugin",
-                "source_key": "",
+                "source_key": "bk_plugin",
                 "plugin_code": "wecom_bot",
                 "status": "disabled",
-                "reason": "已统一迁移到「发送通知」插件，旧机器人即将停用",
+                "disable_reason": "已统一迁移到「发送通知」插件，旧机器人即将停用",
                 "replace_plugin": {
-                    "plugin_type": "bk_plugin", "source_key": "", "plugin_code": "send_notify",
-                    "name": "发送通知", "status": "enable"
+                    "plugin_type": "bk_plugin", "source_key": "bk_plugin", "plugin_code": "send_notify",
+                    "plugin_name": "发送通知", "status": "enable"
                 }
             }
         ]
@@ -83,7 +83,15 @@
 
 | 字段 | 类型 | 描述 |
 |------------|--------|------|
-| plugin_type / source_key / plugin_code | string | 插件身份三元组 |
+| plugin_type / source_key / plugin_code | string | 插件身份三元组；`source_key` 为对外「来源 id」口径（builtin/bk_plugin 返回自身类型名，api 返回来源 key），可直接回传本接口 |
 | status | string | 状态：enable/pending_review/disabled/expired |
-| reason | string | 提示条直接展示的原因文案；其他状态为空串 |
+| disable_reason | string | 提示条直接展示的原因文案；其他状态为空串 |
 | replace_plugin | object/null | 建议替换插件的身份、展示名与当前状态；无替代为 null |
+
+#### replace_plugin 字段说明
+
+| 字段 | 类型 | 描述 |
+|------------|--------|------|
+| plugin_type / source_key / plugin_code | string | 插件身份三元组；`source_key` 为对外「来源 id」口径 |
+| plugin_name | string | 建议替换插件的展示名 |
+| status | string | 建议替换插件当前状态；保存拦截接口的 `replace_plugin` 不含此字段 |

@@ -47,7 +47,9 @@ GET /sdk/plugin_catalog/plugins/versions/?space_id=1&plugin_type=api&source_key=
     "data": {
         "versions": ["v1.2.0", "v1.3.0"],
         "default_version": "v1.2.0",
-        "latest_version": "v1.3.0"
+        "latest_version": "v1.3.0",
+        "status": "enable",
+        "disable_reason": ""
     },
     "message": "",
     "code": "0"
@@ -67,6 +69,10 @@ GET /sdk/plugin_catalog/plugins/versions/?space_id=1&plugin_type=api&source_key=
 
 | Field | Type | Description |
 |------------|--------|------|
-| versions | array | Available versions; empty array for bk_plugin which has no version model |
-| default_version | string | Default version |
-| latest_version | string | Latest version |
+| versions | array | Available versions; V2/V3 protocol plugins have no version set and only return their single version (one-element array); builtin plugins return all versions of that component; empty array for bk_plugin which has no local version model |
+| default_version | string | Default version; for V2/V3 protocol plugins it is their single version |
+| latest_version | string | Latest version; for V2/V3 protocol plugins it is their single version |
+| status | string | Plugin status in the space plugin catalog: enable / disabled (stopped) / expired (no longer in the source) / pending_review; an empty string means the plugin is not in the catalog (space not migrated yet) and does not mean it is unavailable |
+| disable_reason | string | Reason why the plugin is not enabled: a fixed text for expired plugins, the reason filled in by the administrator for stopped plugins; only set when status is disabled or expired |
+
+When the plugin is not enabled (stopped / expired / pending_review), `versions` is an empty array - unavailable plugins provide no version switching.

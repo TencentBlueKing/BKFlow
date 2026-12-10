@@ -310,9 +310,12 @@ class PluginCatalogSyncService:
         """
         同步单一来源类型的插件目录条目。
 
-        :param plugins: `{plugin_code: (name, desc)}`——由调用方（各来源的采集逻辑）准备好。
+        :param plugins: `{plugin_code: (name, desc)}` 或 `{plugin_code: (name, desc, version_info)}`
+            ——由调用方（各来源的采集逻辑）准备好。
             元信息跟着数据一次取回，本方法不再自己去外部只读表补查，避免同一份数据查两遍；
             API 插件的元信息直接来自现场响应（V2/V3/V4 都有），不依赖只收录 V4 的缓存表。
+            版本信息（`version_info`）对 API 来源与内置组件有：API 来源 V4 给完整版本集合、
+            V2/V3 归一成"仅当前版本"（单元素数组），内置组件给该组件的全部版本。
         :param ai_collector: 可选的收集器（`{scope: [plugin_key, ...]}`），用于把本次新发现、
             且策略判定为「AI 自动决定分类」的插件收集起来，由调用方统一投递 AI 分类任务。
         """
@@ -383,21 +386,30 @@ class PluginCatalogSyncService:
 
     @classmethod
     def _refresh_metadata(cls, entries, metadata, method=""):
-        """刷新已存在条目的来源元信息（插件名 + 描述）。
+        """刷新已存在条目的来源元信息（插件名 + 描述 + 版本信息）。
 
         只更新变化的行，避免每次同步都把所有条目重写一遍。
         实际发生字段变化且传入 `method` 时，写一条插件同步变更记录。
         """
         to_update = []
         for entry in entries:
-            name, desc = metadata.get(entry.plugin_code, (None, None))
-            if name is None and desc is None:
+            meta = metadata.get(entry.plugin_code, (None, None))
+            name, desc = meta[0], meta[1]
+            version_info = meta[2] if len(meta) > 2 else None
+            if name is None and desc is None and version_info is None:
                 continue
             changed = []
             if name is not None and entry.plugin_name != name:
                 changed.append("plugin_name")
             if desc is not None and entry.plugin_desc != desc:
                 changed.append("plugin_desc")
+            if version_info is not None:
+                if list(entry.versions or []) != list(version_info["versions"]):
+                    changed.append("versions")
+                if entry.default_version != version_info["default_version"]:
+                    changed.append("default_version")
+                if entry.latest_version != version_info["latest_version"]:
+                    changed.append("latest_version")
             if not changed:
                 continue
             before_value = CatalogChangeRecordService.entry_snapshot(entry) if method else None
@@ -405,10 +417,17 @@ class PluginCatalogSyncService:
                 entry.plugin_name = name
             if "plugin_desc" in changed:
                 entry.plugin_desc = desc
+            if "versions" in changed:
+                entry.versions = list(version_info["versions"])
+            if "default_version" in changed:
+                entry.default_version = version_info["default_version"]
+            if "latest_version" in changed:
+                entry.latest_version = version_info["latest_version"]
             to_update.append((entry, before_value, changed))
         if to_update:
             SpacePluginCatalogEntry.objects.bulk_update(
-                [item[0] for item in to_update], ["plugin_name", "plugin_desc"]
+                [item[0] for item in to_update],
+                ["plugin_name", "plugin_desc", "versions", "default_version", "latest_version"],
             )
             if method:
                 for entry, before_value, changed in to_update:
@@ -424,11 +443,16 @@ class PluginCatalogSyncService:
         策略判定为「AI 自动决定分类」时（`decision.need_ai`），条目先落"待审核"占位，
         并把插件身份收集到 `ai_collector` 里（`{scope: [plugin_key, ...]}`），
         由 `sync_space_catalog` 统一投递自动分类任务——**不在这里逐个投递**。
+
+        `metadata` 为 `(name, desc)` 或 `(name, desc, version_info)`；版本信息对 API 来源
+        （V4 给完整版本集合，V2/V3 归一成"仅当前版本"）与内置组件（全部版本）有意义，
+        蓝鲸标准插件没有本地版本模型，保持留空。
         """
         decision = PluginAdmissionStrategyService.decide(
             space_id=space_id, plugin_type=plugin_type, source_key=source_key
         )
-        plugin_name, plugin_desc = metadata
+        plugin_name, plugin_desc = metadata[0], metadata[1]
+        version_info = metadata[2] if len(metadata) > 2 else None
         entry = SpacePluginCatalogEntry.objects.create(
             space_id=space_id,
             plugin_type=plugin_type,
@@ -436,6 +460,9 @@ class PluginCatalogSyncService:
             plugin_code=plugin_code,
             plugin_name=plugin_name or "",
             plugin_desc=plugin_desc or "",
+            versions=list(version_info["versions"]) if version_info else [],
+            default_version=version_info["default_version"] if version_info else "",
+            latest_version=version_info["latest_version"] if version_info else "",
             status=decision.status,
             directory_id=decision.directory_id,
             ever_enabled=decision.status == PluginCatalogStatus.ENABLE,

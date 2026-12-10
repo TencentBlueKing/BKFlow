@@ -90,7 +90,7 @@ class EntryListQuerySerializer(serializers.Serializer):
         help_text=_("关键词筛选，多值用逗号分隔；多值 OR，匹配插件名称或最近修改人"),
     )
     ordering = serializers.ChoiceField(
-        choices=["-update_at", "update_at", "-ref_count", "ref_count", "name", "-name"],
+        choices=["-update_at", "update_at", "-ref_count", "ref_count", "plugin_name", "-plugin_name"],
         required=False,
         default="-update_at",
     )

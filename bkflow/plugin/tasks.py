@@ -51,9 +51,8 @@ def sync_open_plugin_catalog_source(space_id, source_key):
 @shared_task(ignore_result=True)
 def dispatch_open_plugin_catalog_sync():
     """
-    为已配置的开放插件来源分别投递同步任务；并为已完成「插件目录」迁移的空间追加投递
-    bkflow.plugin_catalog 的统一插件目录同步任务（builtin/bk_plugin/api 三类），
-    复用本周期入口，不新增 Beat 调度。
+    为已配置的开放插件(api插件)来源分别投递同步任务；
+    并为已完成「插件目录」迁移的空间追加投递
     """
     sync_sources = sorted(set(OpenPluginCatalogService.iter_configured_sources()))
 
@@ -68,11 +67,16 @@ def dispatch_open_plugin_catalog_sync():
 
 
 def _dispatch_plugin_catalog_sync():
-    """为已完成插件目录迁移的空间投递统一插件目录同步任务。延迟 import 避免
-    bkflow.plugin 对 bkflow.plugin_catalog 产生模块级依赖/循环导入。
+    """为已完成插件目录迁移的空间投递统一插件目录同步任务。
 
-    这是**周期调度**入口（Beat 30 分钟一轮，`trigger=schedule`）；失败后的快速重试
-    由任务自身投递自己（同一个任务，`trigger=retry`），不新增 Beat 入口。
+    这里用**函数内延迟 import**，不要提到模块顶部：
+    - **依赖方向**：`bkflow.plugin`（开放插件）是下层，`bkflow.plugin_catalog`（统一插件
+      目录）是上层，上层本来就依赖下层（`plugin_catalog/services/sync_service.py` 引的是
+      `bkflow.plugin.services.open_plugin_catalog`）。下层再在模块级依赖上层就是依赖倒置；
+      将来 plugin_catalog 侧任何一处加一句模块级 `from bkflow.plugin.tasks import ...`
+      就会成环，而这种环的报错很难定位。
+    - **加载时机**：本模块是 celery worker 启动时加载的任务模块，顶层挂上 plugin_catalog
+      全家桶，等于让每个 worker 进程都强制加载它的 models / services。
     """
     from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
     from bkflow.plugin_catalog.tasks import sync_space_plugin_catalog_task

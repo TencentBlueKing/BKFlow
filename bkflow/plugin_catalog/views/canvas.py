@@ -45,8 +45,6 @@ logger = logging.getLogger("root")
 class PluginPickerViewSet(TenantScopeMixin, SimpleGenericViewSet):
     """
     画布统一选择列表：供流程画布的「选择插件」面板使用。
-
-    权限沿用 bkflow/plugin 模块既有组合，画布编辑态常见是 token 鉴权。
     """
 
     permission_classes = [AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions]
@@ -69,10 +67,10 @@ class PluginPickerViewSet(TenantScopeMixin, SimpleGenericViewSet):
 
 class PluginNodeViewSet(TenantScopeMixin, SimpleGenericViewSet):
     """
-    节点配置面板相关接口：批量查询插件当前状态（渲染「已停用」提示条）、
-    查询插件可选版本列表、计算版本切换/换插件时的参数差异。
-
-    节点配置面板属于画布编辑态，权限沿用画布侧的组合。
+    节点配置面板相关接口：
+    批量查询插件当前状态（渲染「已停用」提示条）、
+    查询插件可选版本列表
+    计算版本切换/换插件时的参数差异。
     """
 
     permission_classes = [
@@ -121,12 +119,8 @@ class PluginNodeViewSet(TenantScopeMixin, SimpleGenericViewSet):
 
 
 class PluginCatalogMigrationViewSet(TenantScopeMixin, SimpleGenericViewSet):
-    """画布侧只读查询空间是否已启用插件目录。
-
-    面向画布前端的普通编排用户，权限沿用画布侧 picker/node 的组合，
-    即持有效 BKFLOW_TOKEN 即可读取。
-
-    仅提供只读状态查询，不提供任何触发迁移的入口（迁移仍只有运维命令一条通道）。
+    """
+    画布侧只读查询空间是否已启用插件目录，用来判断选择插件时，是否启用新的插件管理
     """
 
     permission_classes = [AdminPermission | PluginSpaceSuperuserPermission | PluginTokenPermissions]
@@ -136,5 +130,4 @@ class PluginCatalogMigrationViewSet(TenantScopeMixin, SimpleGenericViewSet):
         ser = SpaceIdQuerySerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
-        # 与 4.1 空间配置接口返回完全一致的内容（ready/migrated_at/migrated_by/legacy_snapshot）
         return Response({"space_id": space_id, **PluginCatalogMigrationService.get_status_view(space_id)})

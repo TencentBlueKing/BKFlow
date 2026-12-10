@@ -40,16 +40,11 @@ from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
 from bkflow.plugin_catalog.services.plugin_query_service import PluginQueryService
 from bkflow.plugin_catalog.services.plugin_service import PluginService
 from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
-from bkflow.plugin_catalog.views.base import PluginCatalogErrorMixin
+from bkflow.plugin_catalog.views.base import PluginCatalogErrorMixin, request_id
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.views import SimpleGenericViewSet
 
 logger = logging.getLogger("root")
-
-
-def _request_id(request):
-    """取请求链路 ID，便于变更记录与网关/前端日志对齐；未启用时返回空串。"""
-    return getattr(request, "request_id", "") or ""
 
 
 class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGenericViewSet):
@@ -115,7 +110,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             ids=data["ids"],
             directory_id=data.get("directory_id"),
             operator=request.user.username,
-            request_id=_request_id(request),
+            request_id=request_id(request),
         )
         return Response(result)
 
@@ -132,7 +127,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             ids=data["ids"],
             status=data["status"],
             operator=request.user.username,
-            request_id=_request_id(request),
+            request_id=request_id(request),
         )
         return Response(result)
 
@@ -162,7 +157,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             space_id=data["space_id"],
             entry_id=pk,
             operator=request.user.username,
-            request_id=_request_id(request),
+            request_id=request_id(request),
             **extra,
         )
         return Response(PluginQueryService.serialize_entries(data["space_id"], [entry])[0])
@@ -186,7 +181,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             user.username,
             disable_reason=data.get("disable_reason", ""),
             replace_plugin_id=data.get("replace_plugin_id"),
-            request_id=_request_id(request),
+            request_id=request_id(request),
             **extra,
         )
         return Response(PluginQueryService.serialize_entries(data["space_id"], [entry])[0])
@@ -233,7 +228,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             reason=data.get("reason", ""),
             replace_plugin_id=data.get("replace_plugin_id"),
             operator=request.user.username,
-            request_id=_request_id(request),
+            request_id=request_id(request),
         )
         return Response(PluginQueryService.serialize_entries(data["space_id"], [entry])[0])
 
@@ -263,6 +258,6 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             space_id=space_id,
             entry_id=pk,
             operator=request.user.username,
-            request_id=_request_id(request),
+            request_id=request_id(request),
         )
         return Response(PluginQueryService.serialize_entries(space_id, [entry])[0])

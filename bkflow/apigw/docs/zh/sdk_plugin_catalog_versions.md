@@ -47,7 +47,9 @@ GET /sdk/plugin_catalog/plugins/versions/?space_id=1&plugin_type=api&source_key=
     "data": {
         "versions": ["v1.2.0", "v1.3.0"],
         "default_version": "v1.2.0",
-        "latest_version": "v1.3.0"
+        "latest_version": "v1.3.0",
+        "status": "enable",
+        "disable_reason": ""
     },
     "message": "",
     "code": "0"
@@ -67,6 +69,10 @@ GET /sdk/plugin_catalog/plugins/versions/?space_id=1&plugin_type=api&source_key=
 
 | 字段 | 类型 | 描述 |
 |------------|--------|------|
-| versions | array | 可选版本列表；bk_plugin 当前无版本模型返回空数组 |
-| default_version | string | 默认版本 |
-| latest_version | string | 最新版本 |
+| versions | array | 可选版本列表；V2/V3 协议插件没有版本集合，只返回其唯一版本（单元素数组）；内置插件返回该组件的全部版本；bk_plugin 当前无本地版本模型返回空数组 |
+| default_version | string | 默认版本；V2/V3 协议插件下为其唯一版本 |
+| latest_version | string | 最新版本；V2/V3 协议插件下为其唯一版本 |
+| status | string | 插件在空间插件目录里的状态：enable（已启用）/ disabled（已停用）/ expired（已失效）/ pending_review（待审核）；空串表示该插件不在插件目录里（老空间未迁移目录），不代表不可用 |
+| disable_reason | string | 不启用的原因文案：已失效固定为「来源中已不存在该插件」，已停用为管理员填写的原因；仅 status 为 disabled / expired 时有值 |
+
+插件处于「不启用」状态（已停用 / 已失效 / 待审核）时，`versions` 返回空数组——不可用的插件不提供版本切换。

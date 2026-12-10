@@ -89,6 +89,13 @@ Request URL: `POST /sdk/plugin_catalog/plugins/version_diff/`
 | added | array | Keys of all other input parameters (new / key changed / name changed) |
 | inputs | object | Input parameters of the old version with current values, keyed by old-version parameter key |
 
+### Error notes
+
+When the from plugin or the to plugin is not enabled (stopped / expired), the endpoint returns an error:
+`result` is `false` and `message` explains why, e.g. "The from plugin is currently unavailable (no longer in the
+source), cannot calculate the version differences". This is the same set of plugin states as the one blocked when
+saving a flow.
+
 #### inputs[].xxx fields
 
 | Field | Type | Description |

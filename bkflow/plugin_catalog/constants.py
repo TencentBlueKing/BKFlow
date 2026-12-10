@@ -51,4 +51,7 @@ class SyncReason:
 SYNC_METADATA_FIELD_LABELS = {
     "plugin_name": "插件名称",
     "plugin_desc": "插件描述",
+    "versions": "可选版本列表",
+    "default_version": "默认版本",
+    "latest_version": "最新版本",
 }

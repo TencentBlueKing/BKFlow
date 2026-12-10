@@ -21,5 +21,4 @@ from bkflow.space.permissions import SpaceSuperuserPermission
 from bkflow.utils.permissions import AdminPermission
 
 # 插件管理台管理动作的统一权限组合：系统管理员 或 空间管理员，
-# 各个管理页面均复用这一组合，不单独为每个 ViewSet 重复拼接。
 PLUGIN_CATALOG_ADMIN_PERMISSIONS = [AdminPermission | SpaceSuperuserPermission]

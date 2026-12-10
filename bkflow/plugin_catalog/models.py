@@ -52,7 +52,6 @@ class PluginCatalogStatus:
         **不写入** `disable_reason`（失效属于来源事实，不得占用人工填写的原因字段，
         也不得覆盖人工填写的停用原因）。
 
-    `SpacePluginCatalogEntry.pre_invalid_status` 记住失效前的状态，来源重新出现后唤醒回该状态。
     """
 
     PENDING_REVIEW = "pending_review"
@@ -85,11 +84,6 @@ class PluginDirectory(models.Model):
     """
     空间插件目录（分类树），空间内最多两级。
     一级目录 parent 为空；二级目录的 parent 指向所属一级目录，且不可再有子级。
-    "未分类/全部/空间推荐" 为前端虚拟节点，不在本表中落库，
-    SpacePluginCatalogEntry.directory 为空即表示未分类。
-    不继承 CommonModel：目录是纯结构数据，删除为真实 DELETE，不保留软删痕迹，
-    具体删除策略（提升子目录/并入其他一级目录/全部回到未分类）见目录管理服务。
-
     排序语义：`order` 是**目录之间**的排序（同一父目录下的同级目录），不是目录内插件的排序。
     """
 
@@ -134,12 +128,9 @@ class PluginDirectory(models.Model):
 class SpacePluginCatalogEntry(CommonModel):
     """
     空间插件目录条目：某个插件在某个空间内的统一管理身份卡片，
-    覆盖 builtin/bk_plugin/api 三类 plugin_type；api 类型统一覆盖 Uniform API 的
-    V2/V3/V4 全部协议版本（来源现场拉取，不经过只服务画布展示缓存的 OpenPluginCatalogIndex），
-    承载分类、状态机、推荐与停用/下架/失效信息。
-
+    覆盖 builtin/bk_plugin/api 三类 plugin_type；
+    api 类型统一覆盖 Uniform API 的 V2/V3/V4 全部协议版本
     插件身份三元组 (space_id, plugin_type, source_key, plugin_code) 唯一。
-    对外展示的 refCount/nodeCount 等引用统计不落在本表，查询时聚合 TemplatePluginReference。
     """
 
     space_id = models.IntegerField(_("空间ID"), db_index=True)
@@ -164,6 +155,37 @@ class SpacePluginCatalogEntry(CommonModel):
         help_text=_(
             "来源侧的插件描述（用途说明），由来源同步写入并在每次同步时刷新；"
             "内置插件取自 pipeline 组件的 desc，蓝鲸插件取 introduction，API 插件取 description"
+        ),
+    )
+
+    versions = models.JSONField(
+        _("可选版本列表"),
+        default=list,
+        blank=True,
+        help_text=_(
+            "可选版本列表，由来源同步写入并在每次同步时刷新；"
+            "API 来源 V4 协议为完整版本集合、V2/V3 协议只有唯一版本（单元素数组），"
+            "内置插件为该组件的全部版本；蓝鲸标准插件没有本地版本模型，保持空数组"
+        ),
+    )
+    default_version = models.CharField(
+        _("默认版本"),
+        max_length=64,
+        blank=True,
+        default="",
+        help_text=_(
+            "默认版本，由来源同步写入并在每次同步时刷新；"
+            "API 来源 V2/V3 协议没有版本集合，此处存唯一版本"
+        ),
+    )
+    latest_version = models.CharField(
+        _("最新版本"),
+        max_length=64,
+        blank=True,
+        default="",
+        help_text=_(
+            "最新版本，由来源同步写入并在每次同步时刷新；"
+            "蓝鲸标准插件的版本由远程 meta 接口提供，不在本地维护，保持空串"
         ),
     )
 
@@ -328,16 +350,6 @@ class CatalogChangeSource:
 class PluginChangeRecord(BaseOperateRecord):
     """
     插件变更记录：谁在什么时候把某个插件条目改成了什么。
-
-    只记录针对插件条目本身的操作（状态流转、归类、推荐、AI 分类等）；
-    目录本身的增删改不在这里记录——那属于目录批量管理页的整页编辑，
-    由该页面自己维护操作人与 revision。
-
-    按设计文档要求「只写不读」：不提供查询接口、不新增审计页面，
-    数据用于排障追溯与上线回退时的差异核对，可直接查表消费。
-
-    与 `SpacePluginCatalogEntry` 上的 `updated_by` 的区别：那些字段只保留
-    **最后一次**修改者，这里保留**每一次**变更的前后值（before_value / after_value）。
     """
 
     operate_type = models.CharField(_("操作类型"), max_length=64, choices=CatalogChangeType.CHOICES)
@@ -345,8 +357,6 @@ class PluginChangeRecord(BaseOperateRecord):
 
     space_id = models.IntegerField(_("空间ID"), db_index=True)
 
-    # 插件业务身份：与 SpacePluginCatalogEntry 的四元组身份一致，便于排障时直接按业务身份查
-    # （instance_id 是条目数字 id，软删/重建后可能对不上，这里冗余一份稳定身份）
     plugin_type = models.CharField(_("插件类型"), max_length=32, blank=True, default="")
     source_key = models.CharField(_("来源标识"), max_length=64, blank=True, default="")
     plugin_code = models.CharField(_("插件标识"), max_length=128, blank=True, default="")
@@ -363,7 +373,6 @@ class PluginChangeRecord(BaseOperateRecord):
         verbose_name_plural = _("插件变更记录")
         app_label = "plugin_catalog"
         indexes = [
-            # 排障口径：查某空间某插件（按业务身份）的变更历史，按时间倒序
             models.Index(fields=["space_id", "plugin_type", "source_key", "plugin_code", "operate_date"]),
         ]
 
@@ -378,14 +387,6 @@ class SourceSyncState(models.Model):
     - **代次**：`config_generation` 是来源配置的代次标识（配置内容哈希），
       `collect_generation` 是采集代次（每次发起采集 +1）。采集期间配置被改/删时，
       旧结果晚到会因代次不一致被丢弃，不会被当成当前结果使用（避免误判插件失效）。
-    - **有限重试**：`retry_count` / `next_retry_at` / `exhausted` 记录"还能不能快速重试"。
-      耗尽后同一故障不重新开启快速重试，回到低频检查，只有新的成功证据才能恢复。
-    - **按覆盖范围失效**：任何采集失败统一重试 3 次（1/2/4 分钟退避），耗尽后该来源下
-    的插件按覆盖范围失效；`last_error_type` 只记录错误类型便于排障，不参与失效判定。
-
-
-    与缓存表 / 队列消息的区别：这些状态**持久化在库里**，进程重启不丢，
-    也不依赖某条队列消息还在不在（设计文档明确"不以缓存锁或队列消息代替"）。
     """
 
     space_id = models.IntegerField(_("空间ID"), db_index=True)
