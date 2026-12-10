@@ -928,6 +928,7 @@ export default {
       const params = {
         space_id: this.spaceId,
         directory_id: this.category || 'all',
+        recommended: this.isRecommend,
         page: this.pagination.current,
         page_size: this.pagination.limit,
       };
@@ -1174,8 +1175,9 @@ export default {
       const last = this.replacePluginPath.length
         ? this.replacePluginPath[this.replacePluginPath.length - 1]
         : '';
-      if (!last) return '';
-      return (this.plugins || []).some(item => item.id === last) ? last : '';
+      // 未选择或选中项不在候选中时返回 null
+      if (!last) return null;
+      return (this.plugins || []).some(item => item.id === last) ? last : null;
     },
     // 编辑弹窗
     editingStatusInfo() {
@@ -1273,7 +1275,6 @@ export default {
   methods: {
     ...mapActions('pluginManage', [
       'getPluginList',
-      'getRecommendList',
       'updatePlugin',
       'updateDisableConfig',
       'aiClassify',
@@ -1334,12 +1335,8 @@ export default {
       this.pendingLocateTab = true;
     },
     async fetchList() {
-      if (this.isRecommend) {
-        this.pendingLocateTab = false;
-        await this.fetchRecommendList();
-        return;
-      }
-      const shouldLocateTab = this.pendingLocateTab;
+      // 推荐列表无状态 Tab，不参与搜索/筛选后的定位 Tab 逻辑
+      const shouldLocateTab = this.pendingLocateTab && !this.isRecommend;
       this.pendingLocateTab = false;
       this.loading = true;
       try {
@@ -1353,19 +1350,6 @@ export default {
         if (shouldLocateTab) {
           this.locateFirstAvailableTab();
         }
-      } finally {
-        this.loading = false;
-      }
-    },
-    async fetchRecommendList() {
-      this.loading = true;
-      try {
-        const results = await this.getRecommendList({ space_id: this.spaceId });
-        this.pluginList = results;
-        this.total = 0;
-        this.statusCounts = {};
-        this.filterOptions = { plugin_type: [], source_key: [], updated_by: [] };
-        this.$nextTick(this.syncFilterPanelOptions);
       } finally {
         this.loading = false;
       }
