@@ -219,7 +219,7 @@
 
             // 设置host
             const { origin } = window.location;
-            const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${pluginCode}/`;
+            const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${pluginCode}/`;
             $.context.bk_plugin_api_host[pluginCode] = hostUrl;
             if (!canApply()) return;
             // 输入参数

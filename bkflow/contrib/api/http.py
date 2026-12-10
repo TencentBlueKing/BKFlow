@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import logging
+from collections.abc import Mapping
 
 import curlify
 import requests
@@ -212,10 +213,20 @@ def _http_request(
         if resp.request is None:
             resp.request = requests.Request(method, url, headers=headers, data=data, cookies=cookies).prepare()
 
+        sanitized_request = resp.request.copy() if hasattr(resp.request, "copy") else resp.request
+        request_headers = getattr(sanitized_request, "headers", None)
+        if isinstance(request_headers, Mapping):
+            for header_name in list(request_headers.keys()):
+                if isinstance(header_name, str) and any(
+                    keyword in header_name.lower()
+                    for keyword in ("authorization", "token", "secret", "cookie", "password", "api-key", "apikey")
+                ):
+                    request_headers[header_name] = "******"
+
         logger.debug(
             "the request_id: `%s`. curl: `%s`",
             request_id,
-            handle_plain_log(curlify.to_curl(resp.request, verify=False)),
+            handle_plain_log(curlify.to_curl(sanitized_request, verify=False)),
         )
 
 

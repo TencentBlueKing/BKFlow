@@ -43,7 +43,8 @@ def variable_select_source_data_proxy(request):
         return JsonResponse(data, safe=False)
 
     try:
-        response = requests.get(url=url, verify=False, timeout=10)
+        # 禁止自动跟随重定向，防止通过白名单域名 302 跳转访问内网或元数据地址。
+        response = requests.get(url=url, verify=False, timeout=10, allow_redirects=False)
     except Exception as e:
         logger.exception("variable select get data from url[url={url}] raise error: {error}".format(url=url, error=e))
         text = _("请求数据异常: {error}").format(error=e)

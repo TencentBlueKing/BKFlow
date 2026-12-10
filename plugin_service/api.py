@@ -18,6 +18,8 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import logging
+import re
+from urllib.parse import quote, unquote
 
 from django.conf import settings
 from django.http import JsonResponse
@@ -51,6 +53,44 @@ from plugin_service.serializers import (
 SYSTEM_TENANT_ID = "system"
 logger = logging.getLogger(PLUGIN_LOGGER)
 
+PLUGIN_CODE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+
+
+def _safe_plugin_code(plugin_code):
+    if not isinstance(plugin_code, str) or not PLUGIN_CODE_PATTERN.fullmatch(plugin_code):
+        return None
+    return plugin_code
+
+
+def _safe_data_api_path(data_api_path):
+    """拒绝路径穿越（含二次编码）和控制字符，并按段编码后转发。"""
+    if not isinstance(data_api_path, str) or not data_api_path:
+        return None
+    decoded = data_api_path
+    for _ in range(3):
+        next_decoded = unquote(decoded)
+        if next_decoded == decoded:
+            break
+        decoded = next_decoded
+    if any(ord(char) < 32 for char in decoded):
+        return None
+    path_part, separator, query = decoded.partition("?")
+    if path_part.startswith("/") or "\\" in path_part:
+        return None
+    segments = path_part.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        return None
+    safe_path = "/".join(quote(segment, safe="") for segment in segments)
+    if separator:
+        safe_path = f"{safe_path}?{query}"
+    return safe_path
+
+
+def _space_exists(space_id):
+    from bkflow.space.models import Space
+
+    return Space.objects.filter(id=space_id, is_deleted=False).exists()
+
 
 def _get_request_tenant_id(request):
     """关闭多租户时维持旧请求，不向旧 PaaS 注入租户头。"""
@@ -64,7 +104,7 @@ def _fetch_all_plugins_for_tenant(tenant_id, search_term=None, distributor_code_
     all_plugins = []
     offset = env.FETCH_PLUGIN_OFFSET
     batch_size = env.FETCH_PLUGIN_SIZE
-    while True:
+    for _page in range(max(1, env.FETCH_PLUGIN_MAX_PAGES)):
         result = PluginServiceApiClient.get_plugin_detail_list(
             search_term=search_term,
             tenant_id=tenant_id,
@@ -82,6 +122,12 @@ def _fetch_all_plugins_for_tenant(tenant_id, search_term=None, distributor_code_
         if not plugins or len(plugins) < batch_size or result["data"]["count"] <= offset + batch_size:
             break
         offset += batch_size
+    else:
+        logger.warning(
+            "[_fetch_all_plugins_for_tenant] reached max pages=%s count=%s",
+            env.FETCH_PLUGIN_MAX_PAGES,
+            len(all_plugins),
+        )
     return {"result": True, "data": {"plugins": all_plugins}}
 
 
@@ -338,7 +384,9 @@ def get_logs(request: Request):
     """获取插件服务执行日志"""
     trace_id = request.validated_data.get("trace_id")
     scroll_id = request.validated_data.get("scroll_id")
-    plugin_code = request.validated_data.get("plugin_code")
+    plugin_code = _safe_plugin_code(request.validated_data.get("plugin_code"))
+    if plugin_code is None:
+        return JsonResponse({"message": "invalid plugin_code", "result": False, "data": None}, status=400)
     tenant_id = _get_request_tenant_id(request)
     result = PluginServiceApiClient.get_plugin_logs(plugin_code, trace_id, scroll_id, tenant_id=tenant_id)
     if result["result"]:
@@ -361,10 +409,11 @@ def get_logs(request: Request):
 @validate_params(PluginCodeQuerySerializer)
 def get_plugin_app_detail(request: Request):
     """获取插件服务App详情"""
+    plugin_code = _safe_plugin_code(request.validated_data.get("plugin_code"))
+    if plugin_code is None:
+        return JsonResponse({"message": "invalid plugin_code", "result": False, "data": None}, status=400)
     tenant_id = _get_request_tenant_id(request)
-    result = PluginServiceApiClient.get_plugin_app_detail(
-        request.validated_data.get("plugin_code"), tenant_id=tenant_id
-    )
+    result = PluginServiceApiClient.get_plugin_app_detail(plugin_code, tenant_id=tenant_id)
     return JsonResponse(result)
 
 
@@ -374,11 +423,35 @@ def get_plugin_app_detail(request: Request):
     responses={200: "插件数据接口返回"},
 )
 @api_view(["GET", "POST", "PUT", "PATCH", "DELETE"])
-def get_plugin_api_data(request: Request, plugin_code: str, data_api_path: str):
+def get_plugin_api_data(request: Request, space_id: str, plugin_code: str, data_api_path: str):
     """获取插件服务提供的数据接口数据"""
+    from bkflow.space.tenant import ensure_space_tenant
+
+    safe_plugin_code = _safe_plugin_code(plugin_code)
+    safe_data_api_path = _safe_data_api_path(data_api_path)
+    if safe_plugin_code is None or safe_data_api_path is None:
+        return JsonResponse({"message": "invalid plugin path", "result": False, "data": None}, status=400)
+
+    try:
+        space_id = int(space_id)
+    except (TypeError, ValueError):
+        return JsonResponse({"message": "invalid space_id", "result": False, "data": None}, status=400)
+    if not _space_exists(space_id):
+        return JsonResponse({"message": "space does not exist", "result": False, "data": None}, status=403)
+    ensure_space_tenant(request, space_id)
+    if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        from bkflow.bk_plugin.models import BKPluginAuthorization
+
+        authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id))
+        if safe_plugin_code not in authorized_codes:
+            return JsonResponse(
+                {"message": "plugin is not authorized for the space", "result": False, "data": None},
+                status=403,
+            )
+
     tenant_id = _get_request_tenant_id(request)
     try:
-        client = PluginServiceApiClient(plugin_code, tenant_id=tenant_id)
+        client = PluginServiceApiClient(safe_plugin_code, tenant_id=tenant_id)
     except PluginServiceException as e:
         message = f"[get_plugin_api_data] error: {e}"
         logger.error(message)
@@ -389,13 +462,15 @@ def get_plugin_api_data(request: Request, plugin_code: str, data_api_path: str):
     }
     params = {
         "method": request.method,
-        "url": "/" + data_api_path,
+        "url": "/" + safe_data_api_path,
         "username": request.user.username,
         "data": request.data,
     }
     # 对于get请求带参数的情况，直接将参数拼接到url中
-    if request.query_params:
-        params["url"] = params["url"].rstrip("/") + "/?" + request.query_params.urlencode()
+    query_params = request.query_params.copy()
+    query_params.pop("space_id", None)
+    if query_params:
+        params["url"] = params["url"].rstrip("/") + "/?" + query_params.urlencode()
 
     token = request.COOKIES.get(env.APIGW_USER_AUTH_KEY_NAME)
     inject_authorization = {env.APIGW_USER_AUTH_KEY_NAME: token} if token else {}
@@ -405,3 +480,34 @@ def get_plugin_api_data(request: Request, plugin_code: str, data_api_path: str):
     # 如果请求成功，只返回接口原始data数据
     result = result["data"] if result.get("result") else result
     return Response(result)
+
+
+def _infer_legacy_plugin_space(plugin_code):
+    """旧路径没有空间段时，仅在插件只授权给一个具体空间时自动推断。"""
+    from bkflow.bk_plugin.models import AuthStatus, BKPluginAuthorization
+    from bkflow.constants import ALL_SPACE
+
+    spaces = set()
+    for authorization in BKPluginAuthorization.objects.filter(code=plugin_code, status=AuthStatus.authorized.value):
+        for item in authorization.white_list or []:
+            space_id = item.get("id") if isinstance(item, dict) else item
+            if space_id in (ALL_SPACE, None, ""):
+                return None
+            spaces.add(str(space_id))
+            if len(spaces) > 1:
+                return None
+    return spaces.pop() if len(spaces) == 1 else None
+
+
+@api_view(["GET", "POST", "PUT", "PATCH", "DELETE"])
+def get_plugin_api_data_legacy(request: Request, plugin_code: str, data_api_path: str):
+    """兼容旧插件表单路径；迁移期后应使用带 space_id 的新路径。"""
+    space_id = request.query_params.get("space_id")
+    if not space_id and settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        space_id = _infer_legacy_plugin_space(plugin_code)
+    if not space_id:
+        return JsonResponse(
+            {"message": "space_id is required for legacy plugin data path", "result": False, "data": None},
+            status=400,
+        )
+    return get_plugin_api_data(request, str(space_id), plugin_code, data_api_path)

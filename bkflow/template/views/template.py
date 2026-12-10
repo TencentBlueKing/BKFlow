@@ -117,6 +117,7 @@ from bkflow.utils.pipeline import (
     build_default_pipeline_tree,
     replace_subprocess_version,
 )
+from bkflow.utils.validate import OutboundCallbackValidator
 from bkflow.utils.version import bump_custom
 from bkflow.utils.views import AdminModelViewSet, SimpleGenericViewSet, UserModelViewSet
 from bkflow.utils.webhook import clear_scope_webhooks
@@ -969,26 +970,29 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
 
         verify_data = serializer.validated_data.copy()
         verify_data["url"] = verify_data.pop("endpoint")
+        # 兼容自签名/内网 Webhook；需要严格校验时显式开启 BKAPP_WEBHOOK_VERIFY_SSL。
+        verify_data["verify"] = getattr(settings, "WEBHOOK_VERIFY_SSL", False)
+
+        valid_url, _allowed_domains = OutboundCallbackValidator.validate(verify_data["url"])
+        if not valid_url:
+            return Response({"detail": "webhook host is not allowed"}, exception=True)
 
         try:
             verify_result = verify_webhook_endpoint(verify_data)
-        except Exception as e:
-            message = str(e)
-            return Response({"detail": message}, exception=True)
+        except Exception:
+            logger.exception("[verify_webhook_configuration] request failed")
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.exe_data:
-            message = "HTTP请求处理失败：请求URL错误"
-            return Response({"detail": message}, exception=True)
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.ok:
             return Response({"detail": "success"})
-        else:
-            verify_response = verify_result.json_response()
-            error_content = (
-                verify_response.get("message") if isinstance(verify_response, dict) else str(verify_response)
-            )
-            message = f"HTTP请求处理失败：status_code={verify_result.response_status_code}, content={error_content}"
-            return Response({"detail": message}, exception=True)
+
+        logger.warning(
+            "[verify_webhook_configuration] remote status=%s", getattr(verify_result, "response_status_code", None)
+        )
+        return Response({"detail": "webhook request failed"}, exception=True)
 
 
 @method_decorator(login_exempt, name="dispatch")

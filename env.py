@@ -35,6 +35,14 @@ ENGINE_ADMIN_CROSS_SPACE_COMPAT = _env_bool("ENGINE_ADMIN_CROSS_SPACE_COMPAT", T
 BKFLOW_NO_LIMIT_MAX = int(os.getenv("BKFLOW_NO_LIMIT_MAX", 10000))
 
 
+def _is_prod_or_stag():
+    environment = os.getenv("BKPAAS_ENVIRONMENT") or os.getenv("BK_ENV") or "development"
+    return environment.lower() in ("prod", "stag", "production", "testing")
+
+
+BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX = _env_bool("BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX", False)
+
+
 def _diagnostics_csv(name, default=""):
     """把逗号分隔的流程诊断配置解析为非空字符串列表。"""
     return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
@@ -74,7 +82,7 @@ BKFLOW_DATABASE_PORT = os.getenv("BKFLOW_DATABASE_PORT")
 # CELERY 相关配置
 BK_CELERYD_CONCURRENCY = int(os.getenv("BK_CELERYD_CONCURRENCY", 2))
 # 是否允许 celery worker 发送监控事件
-CELERY_SEND_EVENTS = bool(os.getenv("CELERY_SEND_EVENTS", False))
+CELERY_SEND_EVENTS = _env_bool("CELERY_SEND_EVENTS", False)
 CELERY_BROKER_POOL_LIMIT = int(os.getenv("CELERY_BROKER_POOL_LIMIT", 10))
 
 # REDIS 相关配置
@@ -87,7 +95,7 @@ BKAPP_REDIS_DB = os.getenv("REDIS_DB")
 BKAPP_REDIS_SENTINEL_PASSWORD = os.getenv("REDIS_SENTINEL_PASSWORD")
 
 # 模块间调用相关配置
-APP_INTERNAL_VALIDATION_SKIP = bool(os.getenv("APP_INTERNAL_VALIDATION_SKIP", False))
+APP_INTERNAL_VALIDATION_SKIP = _env_bool("APP_INTERNAL_VALIDATION_SKIP", False)
 # 本模块被调用允许通过的 token
 APP_INTERNAL_TOKEN = os.getenv("APP_INTERNAL_TOKEN", "")
 # 任务模块调用 Interface 模块的 token
@@ -178,18 +186,38 @@ MEMBER_SELECTOR_DATA_HOST = os.getenv("MEMBER_SELECTOR_DATA_HOST", os.getenv("BK
 PLUGIN_DISTRIBUTOR_NAME = os.getenv("PLUGIN_DISTRIBUTOR_NAME", os.getenv("BKAPP_PLUGIN_DISTRIBUTOR_NAME"))
 
 # 跳过 APIGW 校验
-SKIP_APIGW_CHECK = bool(os.getenv("SKIP_APIGW_CHECK", False))
-BK_APIGW_REQUIRE_EXEMPT = bool(os.getenv("BK_APIGW_REQUIRE_EXEMPT", False))
+SKIP_APIGW_CHECK = _env_bool("SKIP_APIGW_CHECK", False)
+BK_APIGW_REQUIRE_EXEMPT = _env_bool("BK_APIGW_REQUIRE_EXEMPT", False)
 BK_APIGW_GRANT_APPS = os.getenv("BK_APIGW_GRANT_APPS").split(",") if os.getenv("BK_APIGW_GRANT_APPS") else []
 
 # APIGW API SERVER服务地址
 BKAPP_APIGW_API_HOST = os.getenv("BKAPP_APIGW_API_HOST", "")
 
 # bk notice settings
-DISABLE_REGISTER_BKFLOW_TO_BKNOTICE = bool(os.getenv("DISABLE_REGISTER_BKFLOW_TO_BKNOTICE", False))
+DISABLE_REGISTER_BKFLOW_TO_BKNOTICE = _env_bool("DISABLE_REGISTER_BKFLOW_TO_BKNOTICE", False)
 
 # ban 掉 admin 权限
-BLOCK_ADMIN_PERMISSION = bool(os.getenv("BLOCK_ADMIN_PERMISSION", False))
+BLOCK_ADMIN_PERMISSION = _env_bool("BLOCK_ADMIN_PERMISSION", False)
+
+
+def _validate_security_bypass_flags():
+    """非本地开发环境下禁止开启鉴权/校验跳过开关（Fail-Closed）。"""
+    if not _is_prod_or_stag():
+        return
+    enabled_flags = [
+        name
+        for name, enabled in (
+            ("APP_INTERNAL_VALIDATION_SKIP", APP_INTERNAL_VALIDATION_SKIP),
+            ("SKIP_APIGW_CHECK", SKIP_APIGW_CHECK),
+            ("BK_APIGW_REQUIRE_EXEMPT", BK_APIGW_REQUIRE_EXEMPT),
+        )
+        if enabled
+    ]
+    if enabled_flags:
+        raise RuntimeError(f"Security bypass flags must not be enabled in prod/stag: {', '.join(enabled_flags)}")
+
+
+_validate_security_bypass_flags()
 
 # BKPAAS 相关环境变量
 BKPAAS_ENGINE_REGION = os.getenv("BKPAAS_ENGINE_REGION", "default")  # default = open
@@ -247,13 +275,20 @@ CLEAN_TASK_EXPIRED_DAYS = int(os.getenv("CLEAN_TASK_EXPIRED_DAYS", 180))
 CLEAN_TASK_CRONTAB = os.getenv("CLEAN_TASK_CRONTAB", "*/5 * * * *")
 
 # 是否开启蓝鲸插件二次授权检查
-ENABLE_BK_PLUGIN_AUTHORIZATION = os.getenv("ENABLE_BK_PLUGIN_AUTHORIZATION", False)  # 暂时关闭使用
+ENABLE_BK_PLUGIN_AUTHORIZATION = _env_bool("ENABLE_BK_PLUGIN_AUTHORIZATION", False)  # 暂时关闭使用
 # 蓝鲸插件同步频率，默认 10 分钟一次
 SYNC_BK_PLUGINS_CRONTAB = os.getenv("SYNC_BK_PLUGINS_INTERVAL", "*/10 * * * *")
 
 # 允许的HTTP插件域名
-ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = bool(int(os.getenv("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", 1)))
+ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = _env_bool("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", True)
 ALLOWED_HTTP_PLUGIN_DOMAINS = os.getenv("ALLOWED_HTTP_PLUGIN_DOMAINS", "")
+ALLOW_HTTP_PLUGIN_PRIVATE_IP = _env_bool("ALLOW_HTTP_PLUGIN_PRIVATE_IP", False)
+
+# 服务端出站回调/Webhook 地址校验
+ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK = _env_bool("ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK", True)
+ALLOWED_OUTBOUND_CALLBACK_DOMAINS = os.getenv("ALLOWED_OUTBOUND_CALLBACK_DOMAINS", "")
+ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP = _env_bool("ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP", False)
+WEBHOOK_VERIFY_SSL = _env_bool("BKAPP_WEBHOOK_VERIFY_SSL", False)
 
 # bamboo engine 配置
 PIPELINE_RERUN_MAX_TIMES = int(os.getenv("PIPELINE_RERUN_MAX_TIMES", 100))
@@ -331,6 +366,7 @@ REQUEST_RETRY_NUMBER = int(os.getenv("REQUEST_RETRY_NUMBER", 3))
 
 # 加密字段配置
 PRIVATE_SECRET = os.getenv("PRIVATE_SECRET", "")
+ITSM_SYSTEM_TOKEN = os.getenv("BKAPP_ITSM_SYSTEM_TOKEN", "")
 
 # 运营统计配置
 STATISTICS_ENABLED = os.getenv("STATISTICS_ENABLED", "true").lower() not in ("false", "0")
@@ -389,4 +425,4 @@ MAX_AUTO_SAVE_SNAPSHOT_COUNT = int(os.getenv("MAX_AUTO_SAVE_SNAPSHOT_COUNT", 20)
 AUTO_SAVE_SNAPSHOT_RETENTION_DAYS = int(os.getenv("AUTO_SAVE_SNAPSHOT_RETENTION_DAYS", 1))
 AUTO_SAVE_SNAPSHOT_CLEAN_INTERVAL = tuple(os.getenv("AUTO_SAVE_SNAPSHOT_CLEAN_INTERVAL", "30 0 * * *").split())
 
-AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED = bool(os.getenv("AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED", False))
+AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED = _env_bool("AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED", False)

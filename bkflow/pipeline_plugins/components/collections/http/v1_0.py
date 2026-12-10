@@ -148,7 +148,8 @@ class HttpRequestService(BKFlowBaseService):
         self.logger.info("send {} request to {}".format(method, url))
 
         try:
-            response = request(method=method, url=url, verify=False, **other)
+            # 禁止自动跟随重定向，防止通过白名单域名 302 跳转访问内网或元数据地址。
+            response = request(method=method, url=url, verify=False, allow_redirects=False, **other)
         except Exception as e:
             err = _("请求异常，详细信息: {msg}").format(msg=e)
             self.logger.error(err.format(traceback.format_exc()))
