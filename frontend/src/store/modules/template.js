@@ -1197,9 +1197,13 @@ const template = {
     },
     // 批量获取模板最新版本信息
     batchGetTemplateVersion({}, data) {
-      const { templateIds } = data;
+      const { templateIds, spaceId } = data;
+      const params = { template_ids: templateIds };
+      if (spaceId) {
+        params.space_id = spaceId;
+      }
       return axios.get('api/template/batch_get_template_version/', {
-        params: { template_ids: templateIds },
+        params,
       }).then(response => response.data);
     },
     loadCustomVarCollection() {

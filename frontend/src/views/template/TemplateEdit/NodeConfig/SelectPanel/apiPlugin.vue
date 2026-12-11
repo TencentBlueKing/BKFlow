@@ -181,7 +181,7 @@
           const reg = new RegExp(searchStr, 'i');
           pluginList.forEach((item) => {
             if (this.searchStr !== '') {
-              item.highlightName = this.filterXSS(item.name).replace(reg, `<span style="color: #ff9c01;">${this.searchStr}</span>`);
+              item.highlightName = this.filterXSS(item.name).replace(reg, `<span style="color: #ff9c01;">${this.filterXSS(this.searchStr)}</span>`);
             }
           });
           if (reset) {

@@ -428,6 +428,14 @@ class TemplateMockSchemeSerializer(serializers.ModelSerializer):
         model = TemplateMockScheme
         fields = "__all__"
 
+    def get_fields(self):
+        fields = super().get_fields()
+        # 更新期禁止通过请求体改写 space_id/template_id 归属。
+        if self.instance is not None:
+            fields["space_id"].read_only = True
+            fields["template_id"].read_only = True
+        return fields
+
 
 class TemplateMockDataListSerializer(serializers.Serializer):
     result = serializers.BooleanField(help_text="请求结果")

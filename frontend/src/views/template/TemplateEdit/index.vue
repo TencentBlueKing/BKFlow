@@ -660,6 +660,7 @@
         try {
           const res = await this.batchGetTemplateVersion({
             templateIds: uniqueTemplateIds.join(','),
+            spaceId: this.space_id || this.$store.state.template.spaceId,
           });
           if (res.result) {
             res.data.forEach((item) => {

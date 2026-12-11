@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 import logging
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.http import JsonResponse
@@ -90,6 +91,11 @@ def _get_common_data(request):
     # 通过 TaskComponentClient 获取当前任务节点详情
     operator = request.user.username
     task_client = TaskComponentClient(space_id=serializer_data["space_id"])
+    task_detail = task_client.get_task_detail(task_id=serializer_data["task_id"])
+    if not task_detail.get("result") or str((task_detail.get("data") or {}).get("space_id")) != str(
+        serializer_data["space_id"]
+    ):
+        return JsonResponse({"result": False, "message": "任务不存在或不属于当前空间"}), None, None
     node_detail = task_client.get_task_node_detail(
         task_id=serializer_data["task_id"],
         node_id=serializer_data["node_id"],
@@ -179,9 +185,7 @@ def _approve_legacy(request, serializer_data, node_outputs):
     return JsonResponse({"result": True, "data": None})
 
 
-@csrf_exempt
-@require_POST
-def itsm_approve_new(request):
+def _approve(request):
     error_response, serializer_data, node_outputs = _get_common_data(request)
     if error_response is not None:
         return error_response
@@ -231,5 +235,25 @@ def itsm_approve_new(request):
     return JsonResponse({"result": True, "data": None})
 
 
-# 保留旧路由供已发布的客户端调用。
-itsm_approve = itsm_approve_new
+def _legacy_approve_request_allowed(request):
+    """旧审批路由兼容 AJAX 客户端，但拒绝普通跨站表单提交。"""
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return True
+    origin = request.headers.get("Origin") or request.headers.get("Referer")
+    if not origin:
+        return False
+    return urlparse(origin).netloc == request.get_host()
+
+
+@require_POST
+def itsm_approve_new(request):
+    return _approve(request)
+
+
+@csrf_exempt
+@require_POST
+def itsm_approve(request):
+    """保留旧路由；要求 AJAX 标记或同源来源，作为 CSRF 的过渡防护。"""
+    if not _legacy_approve_request_allowed(request):
+        return JsonResponse({"result": False, "message": "invalid request origin"}, status=403)
+    return _approve(request)

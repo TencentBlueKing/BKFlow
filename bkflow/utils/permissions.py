@@ -16,6 +16,9 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
+import hmac
+
 from django.conf import settings
 from rest_framework import permissions
 
@@ -33,8 +36,10 @@ class AppInternalPermission(permissions.BasePermission):
 
     @staticmethod
     def _app_internal_token_validation(request):
+        token = getattr(request, "app_internal_token", "")
+        expected = getattr(settings, "APP_INTERNAL_TOKEN", "")
         if (
-            request.app_internal_token and request.app_internal_token == settings.APP_INTERNAL_TOKEN
+            token and expected and hmac.compare_digest(str(token), str(expected))
         ) or settings.APP_INTERNAL_VALIDATION_SKIP:
             return True
         return False

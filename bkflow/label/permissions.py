@@ -16,12 +16,26 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from bkflow.permission.permissions import BaseTokenPermission
+from bkflow.permission.services import get_valid_token
 
 
 class LabelPermission(BaseTokenPermission):
     def get_resource_type(self):
         return "LABEL"
+
+    def has_permission(self, request, view):
+        lookup_field = getattr(view, "lookup_field", "pk")
+        lookup_kwarg = getattr(view, "lookup_url_kwarg", None) or lookup_field
+        if view.kwargs.get(lookup_kwarg) is not None:
+            return True
+        if view.action in ("list", "get_label_ref_count"):
+            space_id = getattr(request, "query_params", request.GET).get("space_id")
+            if not space_id:
+                return False
+            return get_valid_token(getattr(request, "token", ""), request.user.username, space_id, request) is not None
+        return False
 
     def has_object_permission(self, request, view, obj):
         has_edit_permission = self.has_edit_permission(request.user.username, obj.space_id, obj.id, request.token)

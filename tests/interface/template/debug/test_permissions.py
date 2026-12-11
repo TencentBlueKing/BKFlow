@@ -21,10 +21,15 @@ from unittest.mock import MagicMock
 
 import pytest
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIRequestFactory
 
 from bkflow.permission.models import ResourceType, TokenPermissionType
-from bkflow.template.permissions import TemplateRelatedResourcePermission
+from bkflow.template.models import Template, TemplateSnapshot
+from bkflow.template.permissions import (
+    TemplateRelatedResourcePermission,
+    resolve_scoped_request_data,
+)
 from bkflow.template.views.debug import DebugViewSet
 from tests.utils.token import create_token
 
@@ -76,3 +81,23 @@ class TestDebugTokenPermission:
         view.action = "context"
 
         assert self.permission.has_permission(self._request("other_template_token"), view) is False
+
+    def test_debug_service_rejects_template_from_other_space(self):
+        """请求空间与模板归属不一致时，不能构造调试服务。"""
+        snapshot = TemplateSnapshot.objects.create(template_id=0, data={}, md5sum="", version="v1")
+        template = Template.objects.create(name="other-space", space_id=2, snapshot_id=snapshot.id)
+        request = self.factory.post("/debug/global_run/", {"space_id": 1, "template_id": template.id}, format="json")
+        request.user = MagicMock(username="testuser", is_superuser=False)
+
+        view = DebugViewSet()
+        with pytest.raises(PermissionDenied):
+            view._build_service(request, template.id)
+
+    def test_scoped_request_rejects_query_body_mismatch(self):
+        """query 与 body 指向不同空间/模板时直接拒绝。"""
+        request = MagicMock()
+        request.query_params = {"space_id": "1", "template_id": "407"}
+        request.data = {"space_id": 2, "template_id": 408}
+
+        with pytest.raises(PermissionDenied):
+            resolve_scoped_request_data(request)
