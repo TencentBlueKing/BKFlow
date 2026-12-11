@@ -1,4 +1,4 @@
-﻿"""
+"""
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
 Copyright (C) 2024 THL A29 Limited,
@@ -20,7 +20,9 @@ to the current version of the project delivered to anyone in the future.
 import logging
 
 from django.db import transaction
+from django.db.models import Count, Q
 from django.utils import timezone
+from django.utils.timezone import is_naive, localtime
 
 from bkflow.exceptions import NotFoundError, ValidationError
 from bkflow.plugin_catalog.constants import REJECTED_REASON
@@ -29,15 +31,23 @@ from bkflow.plugin_catalog.models import (
     CatalogChangeType,
     PluginCatalogStatus,
     PluginDirectory,
+    PluginType,
     SpacePluginCatalogEntry,
+    TemplatePluginReference,
 )
-from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
-from bkflow.plugin_catalog.services.plugin_query_service import MAX_RECOMMEND
+from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
+from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
+from bkflow.plugin_catalog.services.strategy_service import AdmissionStrategyService
+from bkflow.utils.strings import pinyin_sort_key
 
 logger = logging.getLogger(__name__)
 
 # 未提供该参数（区别于显式传 None="未分类"）的哨兵值
 UNSET = object()
+
+# 推荐位上限：空间内被标记为「推荐」的插件条数上限（写操作侧约束）
+MAX_RECOMMEND = 10
 
 # 状态机允许的流转方向（三态 + 一个失效终态）：
 #   待审核 → 启用（审核通过）/ 未启用（审核不通过）
@@ -51,11 +61,437 @@ ALLOWED_TRANSITIONS = {
     PluginCatalogStatus.EXPIRED: set(),
 }
 
-
 class PluginService:
     """
-    插件列表页的编辑、状态流转、批量操作与空间推荐位管理。
+    插件列表页的公共查询/聚合逻辑：筛选、排序、分页、状态计数与引用统计。
     """
+
+    DEFAULT_PAGE_SIZE = 20
+    MAX_PAGE_SIZE = 200
+
+    @classmethod
+    def bulk_get_ref_counts(cls, space_id, identities=None):
+        """
+        批量统计插件身份被流程引用的次数，
+        :param identities: 可选，指定要统计的 {(plugin_type, source_key, plugin_code)} 集合；
+                           为 None 时统计该空间下全部插件身份。
+        :return: {(plugin_type, source_key, plugin_code): {"ref_count": N, "node_count": N}}
+                 ref_count 按 template_id 去重（引用流程数），node_count 按行数（引用节点数）。
+                 resolved=False 的"无法识别 API 节点"不计入引用计数。
+        """
+        queryset = TemplatePluginReference.objects.filter(space_id=space_id, resolved=True)
+        if identities is not None:
+            identities = set(identities)
+            if not identities:
+                return {}
+            # 先用三个 IN 条件粗筛（走索引），再用完整三元组在 Python 侧精确匹配，
+            # 避免用 Q 拼三维 OR 导致无法走索引。
+            queryset = queryset.filter(
+                plugin_type__in={item[0] for item in identities},
+                source_key__in={item[1] for item in identities},
+                plugin_code__in={item[2] for item in identities},
+            )
+
+        stats = {}
+        template_sets = {}
+        rows = queryset.values("plugin_type", "source_key", "plugin_code", "template_id")
+        for row in rows:
+            key = (row["plugin_type"], row["source_key"], row["plugin_code"])
+            if identities is not None and key not in identities:
+                continue
+            stats.setdefault(key, {"ref_count": 0, "node_count": 0})
+            stats[key]["node_count"] += 1
+            template_sets.setdefault(key, set()).add(row["template_id"])
+        for key, templates in template_sets.items():
+            stats[key]["ref_count"] = len(templates)
+        return stats
+
+    @classmethod
+    def _reference_stats(cls, space_id):
+        return cls.bulk_get_ref_counts(space_id)
+
+    @classmethod
+    def serialize_entries(cls, space_id, entries):
+        ref_stats = cls._reference_stats(space_id)
+        # 列表页的「类型 / 来源 / 目录」三列直接展示名称，这里一并下发，
+        type_names = dict(PluginType.CHOICES)
+        source_names = SourceGroupService.source_display_names(space_id)
+        directory_paths = cls.directory_paths(space_id)
+        result = []
+        for entry in entries:
+            key = (entry.plugin_type, entry.source_key, entry.plugin_code)
+            stat = ref_stats.get(key, {"ref_count": 0, "node_count": 0})
+            source_id = cls._display_source_key(entry)
+            result.append(
+                {
+                    "id": entry.id,
+                    "plugin_type": entry.plugin_type,
+                    "plugin_type_name": type_names.get(entry.plugin_type, entry.plugin_type),
+                    "source_key": cls._display_source_key(entry),
+                    "source_name": source_names.get(source_id, ""),
+                    "plugin_code": entry.plugin_code,
+                    "plugin_name": entry.plugin_name or entry.plugin_code,
+                    "plugin_desc": entry.plugin_desc or "",
+                    "directory_id": entry.directory_id,
+                    "directory_name": " / ".join(directory_paths.get(entry.directory_id, [])),
+                    "status": entry.status,
+                    "recommended": entry.recommended,
+                    "ever_enabled": entry.ever_enabled,
+                    # 建议替换插件：只给 id，前端按需回查或直接跳转到该插件
+                    "replace_plugin_id": entry.replace_plugin_id,
+                    "ref_count": stat["ref_count"],
+                    "node_count": stat["node_count"],
+                    "found_time": cls._format_time(entry.found_time),
+                    "disable_reason": entry.disable_reason,
+                    "updated_by": entry.updated_by,
+                    "update_at": cls._format_time(entry.update_at),
+                }
+            )
+        return result
+
+    @staticmethod
+    def directory_paths(space_id):
+        """目录 id -> 目录路径数组（最多两级，如 `["主机与作业", "作业执行"]`）。
+        """
+        directories = list(PluginDirectory.objects.filter(space_id=space_id).only("id", "parent_id", "name"))
+        name_map = {directory.id: directory.name for directory in directories}
+        paths = {}
+        for directory in directories:
+            if directory.parent_id and directory.parent_id in name_map:
+                paths[directory.id] = [name_map[directory.parent_id], directory.name]
+            else:
+                paths[directory.id] = [directory.name]
+        return paths
+
+    @staticmethod
+    def _format_time(dt):
+        """
+        时间统一格式化为本地时区的 ``YYYY-MM-DD HH:MM:SS`` 字符串。
+        """
+        if not dt:
+            return ""
+        if is_naive(dt):
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        return localtime(dt).strftime("%Y-%m-%d %H:%M:%S")
+
+    # ------------------------------------------------------------------- 筛选 ----
+
+    @classmethod
+    def _directory_scope_ids(cls, space_id, directory_id):
+        """具体目录 id -> [自身 id] + 其二级子目录 id 列表；传入二级目录则只返回自身。"""
+        try:
+            pk = int(directory_id)
+        except (TypeError, ValueError):
+            return None
+        child_ids = list(
+            PluginDirectory.objects.filter(space_id=space_id, parent_id=pk).values_list("id", flat=True)
+        )
+        return [pk] + child_ids
+
+    @classmethod
+    def _apply_directory_filter(cls, queryset, space_id, directory_id):
+        """目录筛选：支持多值（逗号分隔），多值之间是 OR。
+
+        取值分两类，可混传：
+        - 虚拟节点：all（不过滤）/ recommend（只推荐）/ uncategorized（未分类）
+        - 具体目录 id：展开成「自身 + 其二级子目录」
+
+        `directory_id` 传单个字符串时按单值处理，。取值非法（如传了非数字目录 id）时
+        返回空结果——按前端传的来，查不到就是查不到。
+        """
+        values = directory_id if isinstance(directory_id, (list, tuple)) else [directory_id]
+        values = [str(value).strip() for value in values if str(value or "").strip()]
+        if not values or "all" in values:
+            return queryset
+
+        condition = Q()
+        has_condition = False
+        for value in values:
+            if value == "recommend":
+                condition |= Q(recommended=True)
+                has_condition = True
+            elif value == "uncategorized":
+                condition |= Q(directory__isnull=True)
+                has_condition = True
+            else:
+                scope_ids = cls._directory_scope_ids(space_id, value)
+                if scope_ids:
+                    condition |= Q(directory_id__in=scope_ids)
+                    has_condition = True
+        if not has_condition:
+            # 所有取值都非法（比如传了非数字目录 id）
+            return queryset.none()
+        return queryset.filter(condition)
+
+    @staticmethod
+    def _display_source_key(entry):
+        """对外的「来源」标识，口径见 `SourceGroupService.display_source_key`。"""
+        return SourceGroupService.display_source_key(entry.plugin_type, entry.source_key)
+
+    @staticmethod
+    def _apply_keyword_filter(queryset, keyword):
+        """按关键词过滤，
+        """
+        if not keyword:
+            return queryset
+        keywords = keyword if isinstance(keyword, (list, tuple)) else [keyword]
+        condition = Q()
+        for kw in keywords:
+            if not kw:
+                continue
+            condition |= (
+                Q(plugin_name__icontains=kw)
+                | Q(plugin_desc__icontains=kw)
+                | Q(updated_by__icontains=kw)
+            )
+        return queryset.filter(condition) if condition else queryset
+
+    @classmethod
+    def _apply_source_filter(cls, queryset, source_key):
+        """按对外的「来源 id」筛选（与 `_display_source_key` 同一口径）。
+        对外 id 是「来源匹配键」，而库里的 `source_key` 对 builtin / bk_plugin 恒为空串，
+        所以要把 `builtin` / `bk_plugin` 翻译成「plugin_type 匹配 + source_key 为空」，
+        其余（api 的具体来源）才按 `source_key` 精确匹配。
+        """
+        if not source_key:
+            return queryset
+
+        keys = list(source_key) if isinstance(source_key, (list, tuple)) else [source_key]
+        type_keys = [key for key in keys if key in (PluginType.BUILTIN, PluginType.BK_PLUGIN)]
+        exact_keys = [key for key in keys if key not in (PluginType.BUILTIN, PluginType.BK_PLUGIN)]
+
+        condition = Q()
+        if type_keys:
+            condition |= Q(plugin_type__in=type_keys, source_key="")
+        if exact_keys:
+            condition |= Q(source_key__in=exact_keys)
+        if not condition:
+            return queryset
+        return queryset.filter(condition)
+
+    @classmethod
+    def _base_queryset(cls, space_id, directory_id=None, status=None, plugin_type=None, source_key=None, recommended=None):
+        queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
+        queryset = cls._apply_directory_filter(queryset, space_id, directory_id)
+
+        # status 由序列化器定死为 list：重复传参得到多值列表；不传（空列表）或传 all 表示全部
+        status_list = list(status or [])
+        if status_list and "all" not in status_list:
+            queryset = queryset.filter(status__in=status_list)
+
+        if plugin_type:
+            queryset = queryset.filter(plugin_type__in=plugin_type)
+        queryset = cls._apply_source_filter(queryset, source_key)
+        # recommended 是独立维度：**只有显式传 true 才过滤**，
+        # 不传 / 传 false 都表示不限——
+        if recommended:
+            queryset = queryset.filter(recommended=True)
+        return queryset
+
+    @classmethod
+    def list_entries(
+        cls,
+        space_id,
+        directory_id=None,
+        status=None,
+        plugin_type=None,
+        source_key=None,
+        recommended=None,
+        keyword=None,
+        ordering="-update_at",
+        page=1,
+        page_size=None,
+    ):
+        queryset = cls._base_queryset(
+            space_id,
+            directory_id=directory_id,
+            status=status,
+            plugin_type=plugin_type,
+            source_key=source_key,
+            recommended=recommended,
+        )
+        queryset = cls._apply_keyword_filter(queryset, keyword)
+
+        serialized = cls.serialize_entries(space_id, list(queryset))
+
+        reverse = ordering.startswith("-") if ordering else False
+        order_field = (ordering or "-update_at").lstrip("-")
+        if order_field == "plugin_name":
+            # 中文按拼音排，不是 Unicode 码位序
+            serialized.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
+        elif order_field == "ref_count":
+            serialized.sort(key=lambda item: item["ref_count"], reverse=reverse)
+        else:
+            serialized.sort(key=lambda item: item["update_at"], reverse=reverse)
+
+        total = len(serialized)
+        page = page if page and page > 0 else 1
+        page_size = min(page_size, cls.MAX_PAGE_SIZE) if page_size else cls.DEFAULT_PAGE_SIZE
+        start = (page - 1) * page_size
+        return {
+            "count": total,
+            "page": page,
+            "page_size": page_size,
+            "results": serialized[start : start + page_size],
+        }
+
+    @classmethod
+    def get_status_counts(
+        cls, space_id, directory_id=None, plugin_type=None, source_key=None, recommended=None, keyword=None
+    ):
+        """
+        除 status 外其余条件过滤后，按四态分别计数（pending_review / enable / disabled / expired）。
+
+        额外返回两个聚合值：
+        - `all`：四态求和
+        - `not_enable`：`disabled + expired`，对应前端的「不启用」Tab
+        """
+        queryset = cls._base_queryset(
+            space_id,
+            directory_id=directory_id,
+            plugin_type=plugin_type,
+            source_key=source_key,
+            recommended=recommended,
+        )
+        # 与 list_entries 用同一个关键词过滤器 → Tab 计数与列表结果口径一致
+        queryset = cls._apply_keyword_filter(queryset, keyword)
+
+        counts = {status: 0 for status, _ in PluginCatalogStatus.CHOICES}
+        for row in queryset.values("status").annotate(total=Count("id")):
+            counts[row["status"]] = row["total"]
+        counts["all"] = sum(counts[status] for status, _ in PluginCatalogStatus.CHOICES)
+        # 「不启用」聚合分组：对外是一个 Tab（已停用 + 已失效）
+        counts["not_enable"] = sum(counts[status] for status in PluginCatalogStatus.NOT_ENABLE_GROUP)
+        return counts
+
+    @classmethod
+    def get_filter_options(
+        cls,
+        space_id,
+        directory_id=None,
+        status=None,
+        plugin_type=None,
+        source_key=None,
+        recommended=None,
+        keyword=None,
+    ):
+        """列表页列筛选项：在分页前从当前过滤结果中聚合可选值。
+
+        每个字段计算选项时排除自身条件，避免选中某个值后其他候选值消失；
+        `updated_by` 的候选项不受 keyword 影响，便于切换维护人。
+        """
+        def build_queryset(skip=()):
+            queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
+            queryset = cls._apply_directory_filter(queryset, space_id, directory_id)
+
+            status_list = list(status or [])
+            if status_list and "all" not in status_list:
+                queryset = queryset.filter(status__in=status_list)
+
+            if "plugin_type" not in skip and plugin_type:
+                queryset = queryset.filter(plugin_type__in=plugin_type)
+            if "source_key" not in skip:
+                queryset = cls._apply_source_filter(queryset, source_key)
+            if "keyword" not in skip:
+                queryset = cls._apply_keyword_filter(queryset, keyword)
+            # recommended 是固定条件（不参与候选值互斥计算）；只有显式传 true 才过滤
+            if recommended:
+                queryset = queryset.filter(recommended=True)
+            return queryset
+
+        type_values = sorted(
+            build_queryset(skip={"plugin_type"}).values_list("plugin_type", flat=True).distinct()
+        )
+        source_pairs = build_queryset(skip={"source_key"}).values_list("plugin_type", "source_key").distinct()
+        source_values = sorted(
+            {SourceGroupService.display_source_key(entry_type, key) for entry_type, key in source_pairs}
+        )
+        updated_by_values = sorted(
+            build_queryset(skip={"keyword"})
+            .exclude(updated_by__isnull=True)
+            .exclude(updated_by="")
+            .values_list("updated_by", flat=True)
+            .distinct()
+        )
+        return {
+            "plugin_type": type_values,
+            "source_key": source_values,
+            "updated_by": updated_by_values,
+        }
+
+    @classmethod
+    def get_summary(cls, space_id):
+        """
+        插件目录侧边栏汇总：目录树（每个节点带插件数量）+ 三个虚拟节点的计数。
+        """
+        tree = cls.get_directory_tree(space_id)
+
+        strategy = AdmissionStrategyService.get_strategy(space_id) or {}
+
+        return {
+            "directory_tree": tree["tree"],
+            # 虚拟节点计数：「全部插件」/「未分类插件」；「空间推荐」用 recommend_count
+            "total_count": tree["total_count"],
+            "uncategorized_count": tree["uncategorized_count"],
+            "recommend_count": tree["recommend_count"],
+            "recommend_max": MAX_RECOMMEND,
+            "strategy_summary": {"mode": strategy.get("mode", "review")},
+            "ready": PluginMigrationService.is_ready(space_id),
+        }
+
+    @classmethod
+    def get_directory_tree(cls, space_id, status=None):
+        """目录树 + 各目录插件数 + 三个虚拟节点计数。
+        一级目录的 count = 自身 + 其二级子目录；二级目录 = 直接归属该目录的条目数。
+        """
+        base = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
+        if status:
+            base = base.filter(status=status)
+
+        directories = PluginDirectory.objects.filter(space_id=space_id).order_by("parent_id", "order", "id")
+        nodes, top_level = {}, []
+        for directory in directories:
+            node = {"id": directory.id, "name": directory.name, "order": directory.order, "children": []}
+            nodes[directory.id] = node
+            if directory.parent_id is None:
+                top_level.append(node)
+        for directory in directories:
+            if directory.parent_id is not None and directory.parent_id in nodes:
+                nodes[directory.parent_id]["children"].append(nodes[directory.id])
+
+        directory_counts = cls._get_directory_plugin_counts(space_id, status=status)
+        for directory_id, node in nodes.items():
+            node["count"] = directory_counts.get(directory_id, 0)
+
+        return {
+            "tree": top_level,
+            "total_count": base.count(),
+            "uncategorized_count": base.filter(directory__isnull=True).count(),
+            "recommend_count": base.filter(recommended=True).count(),
+        }
+
+    @classmethod
+    def _get_directory_plugin_counts(cls, space_id, status=None):
+        """各目录的插件数量。
+
+        二级目录 = 直接归属该目录的条目数；一级目录 = 自身 + 其二级子目录的条目数。
+        `status` 给定时只统计该状态的条目（画布选择面板用 enable 口径）。
+        """
+        queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
+        if status:
+            queryset = queryset.filter(status=status)
+        rows = queryset.exclude(directory__isnull=True).values("directory_id").annotate(total=Count("id"))
+        counts = {row["directory_id"]: row["total"] for row in rows}
+
+        # 目录最多两级：一级目录的 count 需叠加其二级子目录
+        child_ids = {}
+        for parent_id, child_id in PluginDirectory.objects.filter(space_id=space_id).values_list("parent_id", "id"):
+            if parent_id is not None:
+                child_ids.setdefault(parent_id, []).append(child_id)
+        for parent_id, children in child_ids.items():
+            counts[parent_id] = counts.get(parent_id, 0) + sum(counts.get(cid, 0) for cid in children)
+        return counts
+
 
     # --------------------------------------------------------------- 基础工具 ----
 
@@ -81,8 +517,6 @@ class PluginService:
     @staticmethod
     def _resolve_replace_plugin(space_id, entry_id, replace_plugin_id):
         """解析建议替换插件：必须是本空间内、可见、且不是自身的另一个插件。
-
-        按前端可选范围校验，避免写入一个前端根本选不到的引用。
         """
         replace_entry = SpacePluginCatalogEntry.objects.filter(
             space_id=space_id, pk=replace_plugin_id
@@ -112,11 +546,11 @@ class PluginService:
     ):
         if directory_id is not UNSET:
             entry = cls._get_entry_or_404(space_id, entry_id)
-            before_value = CatalogChangeRecordService.entry_snapshot(entry)
+            before_value = ChangeRecordService.entry_snapshot(entry)
             entry.directory = cls._resolve_directory(space_id, directory_id)
             entry.updated_by = operator
             entry.save(update_fields=["directory", "updated_by", "update_at"])
-            CatalogChangeRecordService.record_entry_change(
+            ChangeRecordService.record_entry_change(
                 space_id=space_id,
                 entry=entry,
                 before_value=before_value,
@@ -160,7 +594,7 @@ class PluginService:
             if target_status not in allowed:
                 raise ValidationError(f"插件当前状态「{entry.status}」不允许流转到「{target_status}」")
 
-            before_value = CatalogChangeRecordService.entry_snapshot(entry)
+            before_value = ChangeRecordService.entry_snapshot(entry)
             now = timezone.now()
             update_fields = ["status", "updated_by", "update_at"]
 
@@ -182,7 +616,6 @@ class PluginService:
                 update_fields.append("disable_reason")
 
                 # 未启用插件不占用空间推荐名额；重新启用后如需推荐，由管理员再次设置。
-                # 单条与批量状态流转都复用本方法，在这里统一清理即可覆盖两种入口。
                 if entry.recommended:
                     entry.recommended = False
                     update_fields.append("recommended")
@@ -197,7 +630,7 @@ class PluginService:
             entry.update_at = now
             entry.save(update_fields=update_fields)
 
-            CatalogChangeRecordService.record_entry_change(
+            ChangeRecordService.record_entry_change(
                 space_id=space_id,
                 entry=entry,
                 before_value=before_value,
@@ -221,10 +654,8 @@ class PluginService:
         operate_source=CatalogChangeSource.WEB,
         request_id="",
     ):
-        """编辑未启用配置（未启用原因 + 建议替换插件），仅「未启用」态下允许。
-
-        未启用原因与建议替换插件是一组配置，与状态流转解耦：停用后仍可单独调整文案与替代推荐。
-        「已失效」是来源事实（源头已不存在该插件），不在此入口维护。
+        """
+        编辑未启用配置（未启用原因 + 建议替换插件），仅「未启用」态下允许。
         """
         entry = cls._get_entry_or_404(space_id, entry_id)
         if entry.status != PluginCatalogStatus.DISABLED:
@@ -234,7 +665,7 @@ class PluginService:
         if len(disable_reason) > 200:
             raise ValidationError("原因不能超过 200 字")
 
-        before_value = CatalogChangeRecordService.entry_snapshot(entry)
+        before_value = ChangeRecordService.entry_snapshot(entry)
         entry.disable_reason = disable_reason
         update_fields = ["disable_reason"]
         if replace_plugin_id:
@@ -242,7 +673,7 @@ class PluginService:
             update_fields.append("replace_plugin")
         entry.updated_by = operator
         entry.save(update_fields=update_fields + ["updated_by", "update_at"])
-        CatalogChangeRecordService.record_entry_change(
+        ChangeRecordService.record_entry_change(
             space_id=space_id,
             entry=entry,
             before_value=before_value,
@@ -254,8 +685,6 @@ class PluginService:
             request_id=request_id,
         )
         return entry
-
-    # ------------------------------------------------------------- 批量操作 ----
 
     @classmethod
     def batch_category(
@@ -269,7 +698,7 @@ class PluginService:
     ):
         directory = cls._resolve_directory(space_id, directory_id)
         entries = list(SpacePluginCatalogEntry.objects.filter(space_id=space_id, id__in=ids, is_deleted=False))
-        before_map = {entry.id: CatalogChangeRecordService.entry_snapshot(entry) for entry in entries}
+        before_map = {entry.id: ChangeRecordService.entry_snapshot(entry) for entry in entries}
         with transaction.atomic():
             updated = SpacePluginCatalogEntry.objects.filter(space_id=space_id, id__in=ids, is_deleted=False).update(
                 directory=directory, updated_by=operator, update_at=timezone.now()
@@ -277,7 +706,7 @@ class PluginService:
             # 批量归类按条目逐条留痕：查单个插件的历史时才能查到这次批量操作
             for entry in entries:
                 entry.directory = directory
-                CatalogChangeRecordService.record_entry_change(
+                ChangeRecordService.record_entry_change(
                     space_id=space_id,
                     entry=entry,
                     before_value=before_map[entry.id],
@@ -336,8 +765,6 @@ class PluginService:
 
         return {"ids": list(entries.keys())}
 
-    # ----------------------------------------------------------------- 推荐(05) ----
-
     @classmethod
     def set_recommended(
         cls,
@@ -354,7 +781,7 @@ class PluginService:
             if recommended == entry.recommended:
                 return entry
 
-            before_value = CatalogChangeRecordService.entry_snapshot(entry)
+            before_value = ChangeRecordService.entry_snapshot(entry)
             if recommended:
                 current_count = (
                     SpacePluginCatalogEntry.objects.select_for_update()
@@ -369,7 +796,7 @@ class PluginService:
             entry.updated_by = operator
             entry.save(update_fields=["recommended", "updated_by", "update_at"])
 
-            CatalogChangeRecordService.record_entry_change(
+            ChangeRecordService.record_entry_change(
                 space_id=space_id,
                 entry=entry,
                 before_value=before_value,
@@ -395,4 +822,3 @@ class PluginService:
             operate_source=operate_source,
             request_id=request_id,
         )
-

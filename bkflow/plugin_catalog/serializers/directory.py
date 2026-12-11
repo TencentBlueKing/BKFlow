@@ -20,13 +20,15 @@ to the current version of the project delivered to anyone in the future.
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
+from bkflow.plugin_catalog.serializers.base import (
+    CommaSeparatedIdListField,
+    SpaceScopedSerializer,
+)
 
-class SpaceIdQuerySerializer(serializers.Serializer):
-    space_id = serializers.IntegerField(help_text=_("空间ID"))
 
+class DirectoryManageSaveSerializer(SpaceScopedSerializer):
+    """整页保存目录的入参。"""
 
-class ManageSaveSerializer(serializers.Serializer):
-    space_id = serializers.IntegerField(help_text=_("空间ID"))
     expected_revision = serializers.IntegerField(help_text=_("GET manage_data 时返回的版本号"))
     directories = serializers.DictField(
         help_text=_("目录文档，key 为前端本地/真实目录 id"), required=False, default=dict
@@ -68,36 +70,13 @@ class ManageSaveSerializer(serializers.Serializer):
         return value
 
 
-class _CommaSeparatedIdsField(serializers.CharField):
-    """目录 id 列表：**逗号分隔**，如 `"12,15,18"`。"""
+class DirectoryDeleteSerializer(SpaceScopedSerializer):
+    """删除目录的入参：删除前的「影响预览」与「执行删除」是同一套参数。"""
 
-    def to_internal_value(self, data):
-        value = super().to_internal_value(data)
-        ids = []
-        for part in value.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            if not part.lstrip("-").isdigit():
-                raise serializers.ValidationError(f"目录 id {part} 不是合法的整数")
-            ids.append(int(part))
-        if not ids:
-            raise serializers.ValidationError("至少要传一个目录 id")
-        # 去重但保持顺序
-        return list(dict.fromkeys(ids))
+    directory_ids = CommaSeparatedIdListField(help_text=_("待删除目录 id 列表，逗号分隔，如 12,15,18"))
 
 
-class PreviewDeleteSerializer(serializers.Serializer):
-    space_id = serializers.IntegerField(help_text=_("空间ID"))
-    directory_ids = _CommaSeparatedIdsField(help_text=_("待删除目录 id 列表，逗号分隔，如 12,15,18"))
-
-
-class ExecuteDeleteSerializer(serializers.Serializer):
-    space_id = serializers.IntegerField(help_text=_("空间ID"))
-    directory_ids = _CommaSeparatedIdsField(help_text=_("待删除目录 id 列表，逗号分隔，如 12,15,18"))
-
-
-class AiClassifySerializer(serializers.Serializer):
+class DirectoryAiClassifySerializer(serializers.Serializer):
     """AI 智能分类的 body 参数（space_id 走 query）。
 
     - `content`：用户本次提的需求，追加到固定 prompt

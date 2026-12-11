@@ -43,7 +43,7 @@ from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.pipeline_web.preview_base import PipelineTemplateWebPreviewer
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
 from bkflow.plugin_catalog.models import TemplatePluginReferenceRole
-from bkflow.plugin_catalog.services.guard_service import PluginCatalogGuardService
+from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
 from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 from bkflow.space.configs import (
     FlowVersioning,
@@ -196,10 +196,8 @@ class TemplateSerializer(serializers.ModelSerializer):
             )
 
         if space_id:
-            # 11 · 流程保存拦截：先做"管理侧是否允许使用"的下架插件校验（更贴近用户心智，
-            # 先解释为什么不让存），再做既有"开放插件可用性校验"（来源/版本/租户），
-            # 两者职责不同互不替代。
-            PluginCatalogGuardService.check_newly_added_offline_plugins(
+            #  流程保存拦截：管理侧是否允许使用的下架插件校验
+            PluginGuardService.check_newly_added_offline_plugins(
                 space_id=space_id,
                 pipeline_tree=pipeline_tree,
                 baseline_pipeline_tree=self._get_baseline_pipeline_tree(),

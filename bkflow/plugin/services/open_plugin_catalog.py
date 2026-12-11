@@ -23,7 +23,6 @@ from django.conf import settings
 
 from bkflow.exceptions import APIResponseError, ValidationError
 from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
-from bkflow.plugin_catalog.services.source_sync_state_service import SourceSyncStateService
 from bkflow.plugin.models import (
     OPEN_PLUGIN_WRAPPER_VERSION,
     OpenPluginCatalogIndex,
@@ -56,9 +55,6 @@ class OpenPluginCatalogService:
     def sync_space_plugins(cls, space_id, source_key=None, username=None):
         """
         同步开放插件目录（仅 V4 协议，`_refresh_catalog_index` 内部过滤），
-        供画布"缓存优先"展示路径使用，详见 bkflow/pipeline_plugins/query/uniform_api/uniform_api.py。
-        返回值契约（`list(来源 key)`）保持不变，被现有测试 `test_sync_space_plugins_aggregates_*`
-        直接断言，不要改成返回原始数据，若需要原始数据请用 `sync_space_plugins_with_meta`。
         """
         if username is None:
             username = get_admin_username()
@@ -73,8 +69,9 @@ class OpenPluginCatalogService:
         return list(source_plugins.keys())
 
     @classmethod
-    def sync_space_plugins_with_meta(cls, space_id, source_key=None, username="admin"):
+    def sync_space_plugins_with_meta(cls, space_id, source_key=None, username=None):
         """
+        专为本次插件管理同步api插件服务
         一次请求同时完成两件事：
 
         1. 刷新开放插件目录缓存（`OpenPluginCatalogIndex`，仅 V4 协议），供画布"缓存优先"展示路径使用；
@@ -82,12 +79,6 @@ class OpenPluginCatalogService:
            不按 `wrapper_version` 过滤（V2/V3/V4 一视同仁），供统一插件目录
            （`SpacePluginCatalogEntry`）直接写入元信息。
 
-        两件事共用同一份现场拉取结果，避免同一个来源在一次同步周期里被重复请求两次；
-        元信息直接来自来源响应，不再回查只收录 V4 的缓存表——否则 V2/V3 协议插件的
-        名称与描述会永远取不到（响应 schema 里 `name` 是所有版本都有的必填字段）。
-
-        按**来源**隔离失败：一个来源采集失败不影响其它来源，失败原因与采集代次
-        一起返回，调用方据此决定"跳过"还是"按覆盖范围失效"，以及结果是否已过期。
 
         :return: {
             "sources": {source_key: {plugin_id: (name, description, version_info)}},
@@ -95,6 +86,9 @@ class OpenPluginCatalogService:
             "generations": {source_key: collect_generation},
         }
         """
+        if username is None:
+            username = get_admin_username()
+
         source_plugins, failures, generations = cls._collect_source_plugins(
             space_id=space_id,
             source_key=source_key,
@@ -155,18 +149,12 @@ class OpenPluginCatalogService:
     def _collect_source_plugins(cls, space_id, source_key=None, username="admin", for_plugin_catalog=False):
         """实际发请求拉取每个已配置来源的完整插件清单，按"执行来源"聚合去重。
 
-        `sync_space_plugins`（只服务 V4 缓存）与 `sync_space_plugins_with_meta`（服务统一插件目录，
-        全版本不过滤并直接带回元信息）共用这一个方法，避免同一个来源在一次同步周期里被重复请求两次。
-
         `for_plugin_catalog=True` 表示本次采集服务于**插件目录管理**，此时：
         - 按来源隔离失败（一个来源挂了不影响其它来源），失败信息返回给调用方决定
           "是否按覆盖范围失效"；
         - 登记 `SourceSyncState`（采集代次 +1、配置代次、失败原因），供目录同步判定
           "结果是否过期"与有限重试。
-
         老路径（只刷 V4 缓存表）不传这个参数：失败照旧直接抛、且**完全不碰
-        `SourceSyncState`**——这张表只服务插件目录管理，避免老路径的采集代次抢跑、
-        把目录同步的合法结果误判成过期而丢弃。
         """
         source_plugins = {}
         failures = {}
@@ -185,8 +173,11 @@ class OpenPluginCatalogService:
             except Exception as exc:  # noqa: BLE001 按来源隔离，一个来源失败不影响其它来源
                 if not for_plugin_catalog:
                     raise
-                error_type = SourceSyncStateService.classify_error(exc)
-                SourceSyncStateService.mark_failure(
+                # 延迟导入：plugin_catalog 在上层，反向依赖会形成循环 import
+                from bkflow.plugin_catalog.services.sync_service import PluginSyncService
+
+                error_type = PluginSyncService.classify_error(exc)
+                PluginSyncService.mark_failure(
                     space_id, current_source_key, str(exc), error_type=error_type
                 )
                 logger.exception(
@@ -205,12 +196,13 @@ class OpenPluginCatalogService:
 
     @staticmethod
     def _begin_source_collect(space_id, source_key):
-        """登记一次采集（采集代次 +1、记下当前配置代次）。
-
-        `SourceSyncStateService` 只依赖 `plugin_catalog.models` 与 `space.*`，
-        不反向依赖 `plugin.services`，因此可以安全地模块级导入（无循环依赖）。
         """
-        return SourceSyncStateService.begin_collect(space_id, source_key)
+        登记一次采集（采集代次 +1、记下当前配置代次）。
+        """
+        # 延迟导入：plugin_catalog 在上层，反向依赖会形成循环 import
+        from bkflow.plugin_catalog.services.sync_service import PluginSyncService
+
+        return PluginSyncService.begin_collect(space_id, source_key)
 
     @classmethod
     def list_space_plugins(cls, space_id, source_key=None):

@@ -449,7 +449,7 @@ class UniformApiConfig(BaseSpaceConfig):
 
         `source_key` 同时是三个维度的标识：
         1. 统一插件目录条目的来源维度（与 `plugin_code` 一起构成唯一键）；
-        2. 插件策略条件组的匹配键（`PluginAdmissionStrategyService._match_key`）；
+        2. 插件策略条件组的匹配键（`SourceGroupService.display_source_key`）；
         3. 目录「来源绑定」的键。
 
         两个接入配了相同 `source_key` 时，目录里这两个来源的插件会被合并成一份

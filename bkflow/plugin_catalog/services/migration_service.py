@@ -33,7 +33,7 @@ from bkflow.plugin_catalog.models import (
     SpacePluginCatalogEntry,
     TemplatePluginReferenceRole,
 )
-from bkflow.plugin_catalog.services.change_record_service import CatalogChangeRecordService
+from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.space.configs import PluginCatalogMigrationConfig, SpacePluginConfig
 from bkflow.space.models import SpaceConfig
@@ -42,18 +42,9 @@ from bkflow.template.models import Template, TemplateSnapshot
 logger = logging.getLogger(__name__)
 
 
-class PluginCatalogMigrationService:
+class PluginMigrationService:
     """
     存量空间插件目录初始化迁移：把迁移前的旧配置状态翻译成插件目录条目。
-
-    迁移只做一次性的"种子数据生成"：按迁移前的旧配置状态（内置插件黑白名单/蓝鲸插件授权/
-    开放插件启用开关）为每个插件生成一条 `SpacePluginCatalogEntry`（visible/已停用，全部
-    挂"未分类"），同时回填存量流程的插件引用记录 `TemplatePluginReference`（线上版与
-    草稿版两套），随后插件的可见性判定权威收敛到该表，不再实时读旧配置；已 `ready=True`
-    的空间重跑直接跳过（幂等），不覆盖管理员后续的人工分类/推荐/启停决定。
-
-    引用回填与目录种子、ready 状态在同一个事务内按空间原子提交（设计文档
-    `03 后台任务与迁移清单`「执行存量初始化」要求写入「目录与统一引用」）。
     """
 
     @classmethod
@@ -65,8 +56,6 @@ class PluginCatalogMigrationService:
         status = cls.get_status(space_id) or {}
         return bool(status.get("ready"))
 
-    # ------------------------------------------------------ 迁移状态展示视图 ----
-
     # 旧配置「过滤方式」的展示文案
     FILTER_MODE_TEXTS = {
         "allow_list": "仅显示名单中的插件",
@@ -77,17 +66,12 @@ class PluginCatalogMigrationService:
     @classmethod
     def get_status_view(cls, space_id):
         """迁移状态 + **前端可直接展示**的旧配置快照。
-
         快照是前端能直接渲染成表格的结构：
 
             过滤方式        仅显示名单中的插件
             插件            HTTP 请求  Python 代码  审批  暂停
             按 scope 覆盖   无
             快照            admin 于 2026-09-10 00:00 初始化插件目录时保存；如有改动，……
-
-        加工放在**读取侧**而不是迁移写入侧：迁移是幂等的，已迁移空间的
-        `legacy_snapshot` 是存量数据（重跑不会重写），若只在写入侧加工，
-        存量空间永远拿不到新结构。
         """
         status = cls.get_status(space_id) or {"ready": False}
         view = dict(status)
@@ -171,7 +155,6 @@ class PluginCatalogMigrationService:
         seeds = builtin_seed + bk_plugin_seed + api_seed
 
         # 存量流程的插件引用同样属于初始化范围：目录条目 + 统一引用一起提交，
-        # 否则引用计数会停留在"虚假零引用"（设计文档要求未就绪不得返回零引用）。
         reference_preview = cls._preview_template_references(space_id)
 
         preview = {
@@ -206,8 +189,7 @@ class PluginCatalogMigrationService:
                 },
             )
             # 初始化同时留痕：变更前值 = 迁移前的旧管理配置快照，变更后值 = 本次执行结果，
-            # 供上线回退时做差异核对（设计文档「变更记录中的旧管理配置快照」）。
-            CatalogChangeRecordService.record(
+            ChangeRecordService.record(
                 space_id=space_id,
                 instance_id=space_id,
                 operate_type=CatalogChangeType.INITIALIZE,
@@ -223,8 +205,6 @@ class PluginCatalogMigrationService:
             "preview": preview,
             "references": reference_result,
         }
-
-    # ------------------------------------------------------------------ 种子数据 ----
 
     @classmethod
     def _seed_builtin(cls, space_id):
@@ -251,11 +231,8 @@ class PluginCatalogMigrationService:
 
     @classmethod
     def _seed_bk_plugin(cls, space_id):
-        """只把**已授权**的蓝鲸插件写入目录，且一律为启用态。
-
-        未授权的插件不再生成 DISABLED 条目——目录表只承载"这个空间能用的插件"，
-        没有授权就没有存量身份可保留。授权记录里若出现元数据取不到的 code（插件已
-        下架/不在本租户可见范围），仍按 code 兜底建条目，避免初始化时漏项。
+        """
+        只把**已授权**的蓝鲸插件写入目录，且一律为启用态。
         """
         authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id)))
         # 元信息与插件清单一次取回（code / name / introduction 同一次查询）
@@ -306,7 +283,6 @@ class PluginCatalogMigrationService:
         seeds = []
         for source_key, plugin_id in enabled_map:
             # 元信息取不到时用 plugin_id 兜底，与对外「plugin_name 为空回退展示 plugin_code」一致，
-            # 避免目录里出现一个没有名字的条目
             plugin_name, plugin_desc = metadata.get((source_key, plugin_id), (plugin_id, ""))
             seeds.append(
                 {
@@ -359,8 +335,6 @@ class PluginCatalogMigrationService:
 
         初始化命令对 `ready=True` 的空间是幂等跳过的，而引用回填必须能单独补跑，
         否则会出现「目录已迁移、引用仍为空」的半成品状态（插件引用计数恒为 0）。
-        本方法不改目录条目、不改 ready 状态、不覆盖管理员的人工决定，
-        只按流程当前快照重算引用（先删后插，天然幂等）。
 
         未完成初始化的空间不做回填：未就绪空间按设计应返回"未就绪"而不是零引用。
         """
@@ -387,7 +361,6 @@ class PluginCatalogMigrationService:
         不计入插件引用计数，只体现在"未识别节点数"统计里。
         """
         # 延迟 import：reference_service -> plugin_query_service -> migration_service 存在循环依赖，
-        # 这里保持"用时才导入"，避免应用加载阶段就触发循环导入错误。
         from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 
         templates = 0
@@ -406,13 +379,13 @@ class PluginCatalogMigrationService:
     def _preview_template_references(cls, space_id):
         """统计将回填的存量流程引用条数（不写库），用于 `--dry-run` 核对。"""
         # 延迟 import：guard_service 模块级导入 migration_service，存在循环依赖。
-        from bkflow.plugin_catalog.services.guard_service import PluginCatalogGuardService
+        from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
 
         templates = 0
         nodes = 0
         for template_id, role, pipeline_tree in cls._iter_space_template_trees(space_id):
             templates += 1
-            nodes += len(PluginCatalogGuardService.extract_node_plugin_identities(pipeline_tree))
+            nodes += len(PluginGuardService.extract_node_plugin_identities(pipeline_tree))
         return {"templates": templates, "nodes": nodes}
 
     @classmethod

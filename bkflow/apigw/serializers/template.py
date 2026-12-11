@@ -31,7 +31,7 @@ from bkflow.constants import (
 from bkflow.exceptions import ValidationError
 from bkflow.label.models import Label
 from bkflow.pipeline_validate.handler import ValidatorHandler
-from bkflow.plugin_catalog.services.guard_service import PluginCatalogGuardService
+from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
 from bkflow.space.configs import (
     FlowVersioning,
     GatewayExpressionConfig,
@@ -137,7 +137,7 @@ class CreateTemplateSerializer(serializers.Serializer):
             validate_template_references(self.context.get("space_id"), pipeline_tree)
             # 非画布路径（网关创建/导入）同样要校验"新增已下架插件"，
             # 复制整流程时基线取被复制的源流程，避免把正常的历史节点误判为新增。
-            PluginCatalogGuardService.check_newly_added_offline_plugins(
+            PluginGuardService.check_newly_added_offline_plugins(
                 space_id=self.context.get("space_id"),
                 pipeline_tree=pipeline_tree,
                 baseline_pipeline_tree=self._get_copy_baseline_pipeline_tree(source_template_id),
@@ -251,7 +251,7 @@ class UpdateTemplateSerializer(serializers.Serializer):
         if pipeline_tree:
             validate_template_references(self.context.get("space_id"), pipeline_tree)
             # 11 · 网关更新流程同样校验"新增已下架插件"，基线取该流程当前草稿/已发布版本
-            PluginCatalogGuardService.check_newly_added_offline_plugins(
+            PluginGuardService.check_newly_added_offline_plugins(
                 space_id=self.context.get("space_id"),
                 pipeline_tree=pipeline_tree,
                 baseline_pipeline_tree=self._get_update_baseline_pipeline_tree(),

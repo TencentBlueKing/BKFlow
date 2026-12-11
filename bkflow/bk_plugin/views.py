@@ -44,7 +44,7 @@ from bkflow.bk_plugin.serializer import (
 )
 from bkflow.constants import ALL_SPACE, WHITE_LIST
 from bkflow.exceptions import ValidationError
-from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
+from bkflow.plugin_catalog.services.sync_service import PluginSyncService
 from bkflow.plugin_catalog.tasks import sync_bk_plugin_catalog_task
 from bkflow.space.models import Space
 from bkflow.space.tenant import TenantScopeMixin
@@ -191,7 +191,7 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
             space_ids = _space_ids(old_white_list) | _space_ids(new_white_list)
             if ALL_SPACE in (old_white_list or []) or ALL_SPACE in (new_white_list or []):
                 # ALL_SPACE 变更影响所有空间：只对已完成目录初始化的空间同步
-                space_ids |= {str(sid) for sid in PluginCatalogSyncService.iter_ready_spaces()}
+                space_ids |= {str(sid) for sid in PluginSyncService.iter_ready_spaces()}
 
             for sid in sorted(space_ids, key=lambda x: int(x)):
                 try:

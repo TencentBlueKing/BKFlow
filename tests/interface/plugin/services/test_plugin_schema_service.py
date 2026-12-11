@@ -44,7 +44,7 @@ class TestListComponentPlugins:
     """测试内置插件列表查询"""
 
     @patch(
-        "bkflow.plugin.services.plugin_schema_service.PluginCatalogMigrationService.is_ready",
+        "bkflow.plugin.services.plugin_schema_service.PluginMigrationService.is_ready",
         new=lambda *args, **kwargs: False,
     )
     @patch("bkflow.plugin.services.plugin_schema_service.SpacePluginConfigModel")
@@ -81,7 +81,7 @@ class TestListComponentPlugins:
         assert "inputs" not in plugins[0]
 
     @patch(
-        "bkflow.plugin.services.plugin_schema_service.PluginCatalogMigrationService.is_ready",
+        "bkflow.plugin.services.plugin_schema_service.PluginMigrationService.is_ready",
         new=lambda *args, **kwargs: False,
     )
     @patch("bkflow.plugin.services.plugin_schema_service.SpacePluginConfigModel")

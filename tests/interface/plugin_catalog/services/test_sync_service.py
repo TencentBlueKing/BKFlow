@@ -17,8 +17,7 @@ from bkflow.plugin_catalog.models import (
     SourceSyncState,
     SpacePluginCatalogEntry,
 )
-from bkflow.plugin_catalog.services.source_sync_state_service import SourceSyncStateService
-from bkflow.plugin_catalog.services.sync_service import PluginCatalogSyncService
+from bkflow.plugin_catalog.services.sync_service import PluginSyncService
 
 
 @pytest.mark.django_db
@@ -35,7 +34,7 @@ class TestSyncApi:
             "generations": {},
         }
 
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+        stat = PluginSyncService.sync_api(space_id=1)
 
         assert stat == {"created": 2, "invalidated": 0, "skipped": False}
         codes = set(
@@ -58,7 +57,7 @@ class TestSyncApi:
             "generations": {},
         }
 
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
 
         entries = {
             entry.plugin_code: (entry.plugin_name, entry.plugin_desc)
@@ -75,14 +74,14 @@ class TestSyncApi:
             "failures": {},
             "generations": {},
         }
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
 
         mock_service.sync_space_plugins_with_meta.return_value = {
             "sources": {"sops": {"v4_plugin": ("新名称", "新描述")}},
             "failures": {},
             "generations": {},
         }
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
 
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_type=PluginType.API, plugin_code="v4_plugin")
         assert (entry.plugin_name, entry.plugin_desc) == ("新名称", "新描述")
@@ -95,14 +94,14 @@ class TestSyncApi:
             "failures": {},
             "generations": {},
         }
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
 
         mock_service.sync_space_plugins_with_meta.return_value = {
             "sources": {"sops": {"v4_plugin": ("V4 插件", "")}},
             "failures": {},
             "generations": {},
         }
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+        stat = PluginSyncService.sync_api(space_id=1)
 
         assert stat["invalidated"] == 1
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_type=PluginType.API, plugin_code="v2_plugin")
@@ -119,13 +118,13 @@ class TestSyncApi:
             "failures": {},
             "generations": {},
         }
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_type=PluginType.API, plugin_code="v4_plugin")
         assert entry.status != PluginCatalogStatus.EXPIRED
 
         # 模拟来源配置被整体删除：同步结果里不再有这个来源
         mock_service.sync_space_plugins_with_meta.return_value = {"sources": {}, "failures": {}, "generations": {}}
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+        stat = PluginSyncService.sync_api(space_id=1)
 
         assert stat["invalidated"] == 1
         entry.refresh_from_db()
@@ -139,13 +138,13 @@ class TestSyncApi:
             "failures": {},
             "generations": {},
         }
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_type=PluginType.API, plugin_code="v4_plugin")
         entry.status = PluginCatalogStatus.ENABLE
         entry.save(update_fields=["status"])
 
         mock_service.sync_space_plugins_with_meta.return_value = {"sources": {}, "failures": {}, "generations": {}}
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
         entry.refresh_from_db()
         assert entry.status == PluginCatalogStatus.EXPIRED
 
@@ -154,7 +153,7 @@ class TestSyncApi:
             "failures": {},
             "generations": {},
         }
-        PluginCatalogSyncService.sync_api(space_id=1)
+        PluginSyncService.sync_api(space_id=1)
         entry.refresh_from_db()
         assert entry.status == PluginCatalogStatus.ENABLE
 
@@ -163,7 +162,7 @@ class TestSyncApi:
         """现场拉取失败时直接跳过本次目录条目生成/失效判定，不误判删除。"""
         mock_service.sync_space_plugins_with_meta.side_effect = Exception("network error")
 
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+        stat = PluginSyncService.sync_api(space_id=1)
 
         assert stat == {"created": 0, "invalidated": 0, "skipped": True}
         assert not SpacePluginCatalogEntry.objects.filter(space_id=1).exists()
@@ -179,7 +178,7 @@ class TestSyncApi:
         # 让表里的采集代次比本次采集新（模拟期间又发起了新的采集）
         SourceSyncState.objects.create(space_id=1, source_key="sops", collect_generation=2)
 
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+        stat = PluginSyncService.sync_api(space_id=1)
 
         assert stat["created"] == 0
         assert stat["invalidated"] == 0
@@ -205,7 +204,7 @@ class TestSyncApi:
             "generations": {},
         }
         # 未耗尽：不失效
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+        stat = PluginSyncService.sync_api(space_id=1)
         assert stat["invalidated"] == 0
         assert (
             SpacePluginCatalogEntry.objects.get(space_id=1, plugin_code="v4_plugin").status
@@ -214,8 +213,8 @@ class TestSyncApi:
 
         # 耗尽：3 次失败后失效（带 pre_invalid_status 供恢复）
         for i in range(3):
-            SourceSyncStateService.mark_failure(1, "sops", "status_code: 401", "auth")
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+            PluginSyncService.mark_failure(1, "sops", "status_code: 401", "auth")
+        stat = PluginSyncService.sync_api(space_id=1)
         assert stat["invalidated"] == 1
         entry = SpacePluginCatalogEntry.objects.get(space_id=1, plugin_code="v4_plugin")
         assert entry.status == PluginCatalogStatus.EXPIRED
@@ -241,7 +240,7 @@ class TestSyncApi:
             "generations": {},
         }
 
-        stat = PluginCatalogSyncService.sync_api(space_id=1)
+        stat = PluginSyncService.sync_api(space_id=1)
 
         assert stat["invalidated"] == 0
         entry.refresh_from_db()

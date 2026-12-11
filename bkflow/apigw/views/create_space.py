@@ -32,7 +32,7 @@ from bkflow.apigw.decorators import return_json_response
 from bkflow.apigw.serializers.space import CreateSpaceSerializer
 from bkflow.apigw.utils import get_space_config_presentation
 from bkflow.plugin_catalog.models import CatalogChangeSource
-from bkflow.plugin_catalog.services.migration_service import PluginCatalogMigrationService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.space.models import Space, SpaceConfig, SpaceCreateType
 from bkflow.utils import err_code
 from bkflow.utils.tenant import get_apigw_request_tenant_id
@@ -84,7 +84,7 @@ def create_space(request):
         # `manage.py initialize_plugin_catalog --space-id <id>` 补做，
         # 避免把空间创建这条核心链路拖垮。
         try:
-            PluginCatalogMigrationService.initialize_space(
+            PluginMigrationService.initialize_space(
                 space_id=space.id,
                 operator=username,
                 operate_source=CatalogChangeSource.APIGW,

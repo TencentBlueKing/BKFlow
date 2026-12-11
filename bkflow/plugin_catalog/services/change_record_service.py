@@ -18,17 +18,9 @@ from bkflow.plugin_catalog.models import CatalogChangeSource, PluginChangeRecord
 logger = logging.getLogger(__name__)
 
 
-class CatalogChangeRecordService:
+class ChangeRecordService:
     """
     插件目录变更记录的写入入口（本期只写不读：无查询接口、无审计页面）。
-
-    设计文档明确「不新增审计页面」，因此本服务只提供写入能力，数据用于：
-    - 排障追溯："这个插件为什么用不了了、是谁改的"
-    - 上线回退核对：用初始化结果 + 变更记录做差异核对
-
-    写入一律在调用方的事务内完成，保证「业务数据已生效但变更记录丢了」不会发生；
-    写入失败会让业务事务一起回滚（与设计文档"同库事务…异常整笔回滚"一致），
-    如需改成"审计失败不阻断业务"，把 fail_silently 传 True 即可。
     """
 
     @classmethod

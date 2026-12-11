@@ -25,23 +25,137 @@ from bkflow.exceptions import ValidationError
 from bkflow.plugin.models import OpenPluginCatalogIndex
 from bkflow.plugin.services.plugin_schema_service import PluginSchemaService
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType, SpacePluginCatalogEntry
-from bkflow.plugin_catalog.services.guard_service import PluginCatalogGuardService
+from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
+from bkflow.plugin_catalog.services.plugin_service import PluginService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
+from bkflow.utils.strings import pinyin_sort_key
 
 logger = logging.getLogger(__name__)
 
-
-class PluginCanvasVersionService:
+class PluginCanvasService:
     """
-    版本切换 / 换插件 的参数差异计算。
-
-    纯计算工具：只读 schema、不读写 `TemplatePluginReference`/`SpacePluginCatalogEntry`，
-    不产生任何管理侧副作用。
-
-    关键简化点：**只管输入参数**，不管输出。
-    判定「没变」的标准：**key 和中文名都相同**才算保留（`kept`），其余一律算新增（`added`）——
-    不做隐式的改名映射，改了 key 的参数让用户按「旧版本参数」抽屉手填。
+    画布统一选择列表：供流程画布「选择插件」面板使用，只返回可用(visible)的插件。
     """
+
+    DEFAULT_PAGE_SIZE = 20
+    MAX_PAGE_SIZE = 200
+
+    # 排序参数取值。取值与列表项的字段名一一对应（`plugin_name` / `usage_count` /
+    # `publish_time`），`-` 前缀表示降序；前端传什么就按什么字段排，不做隐式改名。
+    ORDERING_CHOICES = (
+        "recommend",
+        "-publish_time",
+        "publish_time",
+        "plugin_name",
+        "-plugin_name",
+        "-usage_count",
+        "usage_count",
+    )
+
+    @classmethod
+    def list_pickable_plugins(
+        cls,
+        space_id,
+        directory_id="all",
+        plugin_type="all",
+        keyword=None,
+        ordering="recommend",
+        page=1,
+        page_size=None,
+    ):
+        entries = cls._list_visible_entries(space_id, directory_id=directory_id, plugin_type=plugin_type)
+
+        directory_paths = cls._load_directory_paths(space_id)
+        ref_stats = PluginService.bulk_get_ref_counts(space_id)
+
+        results = []
+        for entry in entries:
+            # 插件名 / 描述取自目录条目表（来源同步写入的副本），不再实时查外部只读表
+            name = entry.plugin_name or entry.plugin_code
+            desc = entry.plugin_desc or ""
+            if keyword:
+                kw = keyword.lower()
+                if kw not in (name or "").lower() and kw not in (desc or "").lower():
+                    continue
+            stat = ref_stats.get((entry.plugin_type, entry.source_key, entry.plugin_code), {})
+            results.append(
+                {
+                    "plugin_type": entry.plugin_type,
+                    "source_key": SourceGroupService.display_source_key(entry.plugin_type, entry.source_key),
+                    "plugin_code": entry.plugin_code,
+                    "plugin_name": name,
+                    "plugin_desc": desc,
+                    "recommended": entry.recommended,
+                    "directory_path": directory_paths.get(entry.directory_id, []),
+                    "usage_count": stat.get("ref_count", 0),
+                    # 目录条目没有独立的"发布时间"字段，这里用最近一次来源同步时间近似，
+                    # 仅用于排序，不对外返回。
+                    "publish_time": entry.last_synced_at,
+                    # 推荐项内部按 id 升序（即"设为推荐的先后顺序"，与空间推荐列表一致），
+                    # 仅用于排序，不对外返回。
+                    "_entry_id": entry.id,
+                }
+            )
+
+        cls._sort_results(results, ordering)
+
+        total = len(results)
+        page = page if page and page > 0 else 1
+        page_size = min(page_size, cls.MAX_PAGE_SIZE) if page_size else cls.DEFAULT_PAGE_SIZE
+        start = (page - 1) * page_size
+        return {
+            "count": total,
+            "page": page,
+            "page_size": page_size,
+            "results": results[start : start + page_size],
+            # 左侧目录树 + 计数：口径与右侧列表一致（只算 enable），
+            "directories": PluginService.get_directory_tree(
+                space_id, status=PluginCatalogStatus.ENABLE
+            ),
+        }
+
+    @classmethod
+    def _list_visible_entries(cls, space_id, directory_id="all", plugin_type="all"):
+        queryset = SpacePluginCatalogEntry.objects.filter(
+            space_id=space_id, status=PluginCatalogStatus.ENABLE, is_deleted=False
+        )
+        queryset = PluginService._apply_directory_filter(queryset, space_id, directory_id)
+        if plugin_type and plugin_type != "all":
+            queryset = queryset.filter(plugin_type=plugin_type)
+        return list(queryset)
+
+    @staticmethod
+    def _load_directory_paths(space_id):
+        """目录最多两级，直接拼父子 name；未分类返回空数组。
+        """
+        return PluginService.directory_paths(space_id)
+
+    @staticmethod
+    def _sort_results(results, ordering):
+        ordering = ordering or "recommend"
+        reverse = ordering.startswith("-")
+        order_field = ordering.lstrip("-")
+        if order_field == "plugin_name":
+            # 中文按拼音排，不是 Unicode 码位序
+            results.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
+        elif order_field == "usage_count":
+            results.sort(key=lambda item: item["usage_count"], reverse=reverse)
+        elif order_field == "publish_time":
+            # 目录条目没有独立的"发布时间"字段，用最近一次来源同步时间近似
+            results.sort(key=lambda item: item.get("publish_time") or "", reverse=reverse)
+        else:
+            # 默认（recommend）：推荐项整体在前；推荐项内部按 id 升序（设为推荐的先后顺序），
+            # 非推荐项内部按最近同步时间倒序。
+            # 两次 sort 是稳定排序——后一次是主键（是否推荐 + id），前一次的时间序在非推荐分组内保留。
+            results.sort(key=lambda item: item.get("publish_time") or "", reverse=True)
+            results.sort(
+                key=lambda item: (0 if item["recommended"] else 1, item["_entry_id"] if item["recommended"] else 0)
+            )
+        # publish_time / _entry_id 只用于排序，不出现在接口响应里
+        for item in results:
+            item.pop("publish_time", None)
+            item.pop("_entry_id", None)
+
 
     # 插件目录的 plugin_type -> PluginSchemaService 内部的 plugin_type
     SCHEMA_TYPE_MAP = {
@@ -51,16 +165,13 @@ class PluginCanvasVersionService:
     }
 
     @classmethod
-    def diff(cls, space_id, from_identity, to_identity, current_inputs=None):
+    def version_diff(cls, space_id, from_identity, to_identity, current_inputs=None):
         """
         :param from_identity: {"plugin_type","source_key","plugin_code","plugin_version"}
         :param to_identity: 同上
         :param current_inputs: 当前节点上已有的输入参数值 {key: value}
         :return: {"kept","added","inputs"}
         """
-        # 插件「不启用」（已停用 / 已失效）时直接报错，不做降级：
-        # 口径与流程保存拦截一致（PluginCatalogStatus.NOT_ENABLE_GROUP），
-        # 错误走标准异常响应（result=false + message），前端全局拦截器直接展示，无需额外适配。
         cls._assert_switchable("切换前", space_id, from_identity)
         cls._assert_switchable("目标", space_id, to_identity)
 
@@ -90,7 +201,7 @@ class PluginCanvasVersionService:
             if from_key in current_inputs:
                 item["value"] = current_inputs[from_key]
             target_key = from_key if from_key in to_schema else to_key_by_name.get(field.get("name"))
-            if target_key and target_key != from_key:
+            if target_key:
                 item["to_key"] = target_key
             inputs[from_key] = item
 
@@ -104,23 +215,19 @@ class PluginCanvasVersionService:
     def list_versions(cls, space_id, plugin_type, source_key, plugin_code):
         """
         返回该插件的可选版本列表。
-
-        - `api`：优先读统一插件目录 `SpacePluginCatalogEntry`（覆盖 V2/V3/V4 全部协议版本，
-          V2/V3 归一成「仅当前版本」），目录里没有版本信息时回落 `OpenPluginCatalogIndex`
-          （只收 V4 的来源缓存）；
-        - `builtin`：读统一插件目录里的组件全部版本，目录条目还没有版本信息（尚未同步）时
-          实时回落 `ComponentModel`；
-        - `bk_plugin`：蓝鲸标准插件没有版本模型，返回空。
-
-        目录里有条目时**以目录为准**：只有「已启用」的插件才有版本可切，
-        已停用 / 已失效 / 待审核的插件一律返回空版本列表，并把状态与原因透给前端——
-        与流程保存拦截（`PluginCatalogGuardService`）用同一套状态口径，
-        免得前端摆出版本切换入口，用户点进去却拿不到 schema。
+        1.首先取插件目录管理表里面的插件
+        2.没有保底：
+            - `api`：优先读统一插件目录 `SpacePluginCatalogEntry`（覆盖 V2/V3/V4 全部协议版本，
+              V2/V3 归一成「仅当前版本」），目录里没有版本信息时回落 `OpenPluginCatalogIndex`
+              （只收 V4 的来源缓存）；
+            - `builtin`：读统一插件目录里的组件全部版本，目录条目还没有版本信息（尚未同步）时
+              实时回落 `ComponentModel`；
+            - `bk_plugin`：蓝鲸标准插件没有版本模型，返回空。
         """
         source_key = source_key or ""
         entry = cls._get_catalog_entry(space_id, plugin_type, source_key, plugin_code)
         status = entry.status if entry is not None else ""
-        disable_reason = PluginCatalogGuardService.display_reason(entry) if entry is not None else ""
+        disable_reason = PluginGuardService.display_reason(entry) if entry is not None else ""
 
         # 目录条目存在但不可用（已停用 / 已失效 / 待审核 / 已软删除）：不给版本
         if entry is not None and not cls._is_switchable(entry):
@@ -187,8 +294,6 @@ class PluginCanvasVersionService:
     @staticmethod
     def _get_catalog_entry(space_id, plugin_type, source_key, plugin_code):
         """查统一插件目录里的条目；不在目录里（老空间未迁移）返回 None。
-
-        不过滤软删除：条目被软删除时也要能查到，才能把「不可用」如实告诉前端。
         """
         return (
             SpacePluginCatalogEntry.objects.filter(
@@ -204,8 +309,6 @@ class PluginCanvasVersionService:
     @staticmethod
     def _is_switchable(entry):
         """目录条目是否允许做版本切换：必须已启用且未被软删除。
-
-        待审核（pending_review）同样不可用——插件还没通过审核，画布上根本选不到它。
         """
         return entry.status == PluginCatalogStatus.ENABLE and not entry.is_deleted
 
@@ -236,16 +339,11 @@ class PluginCanvasVersionService:
         )
         if entry is None:
             return "", ""
-        return entry.status, PluginCatalogGuardService.display_reason(entry)
+        return entry.status, PluginGuardService.display_reason(entry)
 
     @classmethod
     def _assert_switchable(cls, label, space_id, identity):
         """插件处于「不启用」状态（已停用 / 已失效）时直接报错，不降级。
-
-        口径与流程保存拦截完全一致：`PluginCatalogStatus.NOT_ENABLE_GROUP`
-        （已停用 + 已失效）；待审核不算不启用，仍可正常算差异。
-        插件不在目录里（老空间未迁移目录，status 为空串）不做限制。
-
         :param label: 报错文案里的身份称呼，如「切换前」「目标」
         """
         status, disable_reason = cls._resolve_plugin_status(space_id, identity)

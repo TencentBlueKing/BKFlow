@@ -1,4 +1,4 @@
-﻿"""
+"""
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
 Copyright (C) 2024 THL A29 Limited,
@@ -23,15 +23,10 @@ from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
 
-from bkflow.exceptions import NotFoundError
 from bkflow.plugin_catalog.constants import UNRESOLVED_API_PLUGIN_REASON
-from bkflow.plugin_catalog.models import (
-    SpacePluginCatalogEntry,
-    TemplatePluginReference,
-    TemplatePluginReferenceRole,
-)
-from bkflow.plugin_catalog.services.guard_service import PluginCatalogGuardService
-from bkflow.plugin_catalog.services.plugin_query_service import PluginQueryService
+from bkflow.plugin_catalog.models import TemplatePluginReference, TemplatePluginReferenceRole
+from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
+from bkflow.plugin_catalog.services.plugin_service import PluginService
 from bkflow.utils.strings import pinyin_sort_key
 from bkflow.template.models import Template, TemplateSnapshot
 
@@ -41,19 +36,11 @@ logger = logging.getLogger(__name__)
 class PluginReferenceService:
     """
     插件详情（基本信息 + 当前引用）：聚合某插件被哪些流程引用、引用了多少节点。
-
-    `TemplatePluginReference` 不冗余存流程名/维护人，查询时 join 一次 `Template` 表，
-    避免模板改名/改维护人后引用列表展示过期数据。
     """
 
     DEFAULT_PAGE_SIZE = 10
     MAX_PAGE_SIZE = 200
 
-    # 引用列表支持的排序列。
-    # 键是 ordering 参数去掉 `-` 前缀后的字段名，值是取排序键的函数。
-    #
-    # `maintainer` 一般是英文名/账号，Unicode 码位序与字母序一致；
-    # `flow_name` 是中文，改用拼音序（见 `pinyin_sort_key`）。
     ORDERING_FIELDS = {
         "maintainer": lambda item: item["maintainer"] or "",
         "flow_name": lambda item: pinyin_sort_key(item["flow_name"]),
@@ -63,16 +50,13 @@ class PluginReferenceService:
     def rebuild_template_references(cls, space_id, template_id, role, pipeline_tree):
         """
         全量重算某个流程某个版本角色（published/draft）下的插件引用记录（先删后插）。
-
-        在流程保存/发布/回滚的同一事务内调用，保证「流程保存成功但引用没更新」的不一致不会发生。
-
         :param space_id: 空间 ID
         :param template_id: 流程模板 ID
         :param role: TemplatePluginReferenceRole.PUBLISHED / DRAFT
         :param pipeline_tree: 该角色对应的流程树
         :return: 本次写入的引用记录条数
         """
-        identities = PluginCatalogGuardService.extract_node_plugin_identities(pipeline_tree)
+        identities = PluginGuardService.extract_node_plugin_identities(pipeline_tree)
         rows = []
         for node_id, identity in identities.items():
             resolved = identity.get("resolved", True)
@@ -113,9 +97,9 @@ class PluginReferenceService:
 
     @classmethod
     def get_plugin_detail(cls, space_id, entry_id):
-        entry = cls._get_entry_or_404(space_id, entry_id)
+        entry = PluginService._get_entry_or_404(space_id, entry_id)
         refs, items = cls._build_reference_items(space_id, entry)
-        plugin = PluginQueryService.serialize_entries(space_id, [entry])[0]
+        plugin = PluginService.serialize_entries(space_id, [entry])[0]
         return {
             "plugin": plugin,
             "refs": refs,
@@ -124,7 +108,7 @@ class PluginReferenceService:
 
     @classmethod
     def list_references(cls, space_id, entry_id, scope="all", keyword=None, ordering="", page=1, page_size=None):
-        entry = cls._get_entry_or_404(space_id, entry_id)
+        entry = PluginService._get_entry_or_404(space_id, entry_id)
         _, items = cls._build_reference_items(space_id, entry)
 
         if scope == "published":
@@ -162,13 +146,6 @@ class PluginReferenceService:
             "page_size": page_size,
             "results": items[start : start + page_size],
         }
-
-    @staticmethod
-    def _get_entry_or_404(space_id, entry_id):
-        entry = SpacePluginCatalogEntry.objects.filter(space_id=space_id, pk=entry_id).first()
-        if entry is None:
-            raise NotFoundError(f"插件记录 {entry_id} 不存在")
-        return entry
 
     @classmethod
     def _build_reference_items(cls, space_id, entry):
