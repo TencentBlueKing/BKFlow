@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import logging
 
 from rest_framework import mixins, status
@@ -28,6 +29,34 @@ from bkflow.utils.mixins import CustomViewSetMixin
 from bkflow.utils.permissions import AdminPermission
 
 logger = logging.getLogger("root")
+
+_SENSITIVE_LOG_KEY_KEYWORDS = (
+    "password",
+    "secret",
+    "token",
+    "authorization",
+    "cookie",
+    "api_key",
+    "apikey",
+    "private_key",
+    "credential",
+)
+_SENSITIVE_LOG_EXACT_KEYS = frozenset({"content"})
+
+
+def _sanitize_log_value(value, key=None):
+    """递归脱敏请求日志中的敏感字段，避免异常日志明文落盘凭据。"""
+    if key is not None:
+        key_lower = str(key).lower()
+        if key_lower in _SENSITIVE_LOG_EXACT_KEYS or any(word in key_lower for word in _SENSITIVE_LOG_KEY_KEYWORDS):
+            return "******"
+    if isinstance(value, dict):
+        return {k: _sanitize_log_value(v, key=k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_log_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_log_value(item) for item in value)
+    return value
 
 
 class SimpleGenericViewSet(GenericViewSet):
@@ -49,10 +78,12 @@ class SimpleGenericViewSet(GenericViewSet):
                 # todo 需要处理下用户异常自定义的Code
                 error = response.data.get("detail") or response.data or ErrorDetail("Error from API exception")
                 error_code = getattr(error, "code", 500)
+                raw_params = request.query_params or request.data
+                sanitized_params = _sanitize_log_value(dict(raw_params) if hasattr(raw_params, "items") else raw_params)
                 logger.error(
                     handle_plain_log(
                         f"[ApiMixin response exception] request: {request.path}, "
-                        f"params: {request.query_params or request.data}, response: {response.data}"
+                        f"params: {sanitized_params}, response: {response.data}"
                     )
                 )
                 response.status_code = 200

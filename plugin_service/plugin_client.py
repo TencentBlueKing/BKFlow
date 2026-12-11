@@ -20,6 +20,8 @@ to the current version of the project delivered to anyone in the future.
 import json
 import logging
 import os
+import re
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -36,6 +38,26 @@ from .conf import PLUGIN_CLIENT_LOGGER
 from .exceptions import PluginServiceException, PluginServiceNotUse
 
 logger = logging.getLogger(PLUGIN_CLIENT_LOGGER)
+
+_SAFE_PATH_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _safe_path_segment(value, field_name="param"):
+    """校验单个 URL 路径段，拒绝 `.` / `..` / `/` / `\\` 及控制字符。
+
+    注意 `urllib.parse.quote("..", safe="")` 仍返回 `".."`，不能仅靠 quote 防路径穿越。
+    """
+    text = "" if value is None else str(value)
+    if text in ("", ".", "..") or not _SAFE_PATH_SEGMENT_PATTERN.fullmatch(text):
+        raise PluginServiceException(f"invalid {field_name}: {text}")
+    return quote(text, safe="")
+
+
+def _join_url_path(base_url, *segments):
+    """安全拼接 HTTP URL 路径段，避免 os.path.join 导致绝对路径覆盖。"""
+    cleaned = [str(segment).strip("/") for segment in segments if segment not in (None, "")]
+    base = str(base_url).rstrip("/")
+    return "/".join([base, *cleaned]) if cleaned else base
 
 
 class PluginServiceApiClient:
@@ -55,7 +77,8 @@ class PluginServiceApiClient:
     @data_parser
     @json_response_decoder
     def invoke(self, version, data, extra_headers: dict):
-        url, headers = self._prepare_apigw_api_request(path_params=["invoke", version], tenant_id=self.tenant_id)
+        safe_version = _safe_path_segment(version, "version")
+        url, headers = self._prepare_apigw_api_request(path_params=["invoke", safe_version], tenant_id=self.tenant_id)
         return requests.post(url, data=json.dumps(data), headers={**headers, **extra_headers})
 
     @json_response_decoder
@@ -91,7 +114,7 @@ class PluginServiceApiClient:
     @json_response_decoder
     def get_detail(self, version):
         headers = self._build_tenant_header()
-        url = os.path.join(self.plugin_host, "detail", version)
+        url = _join_url_path(self.plugin_host, "detail", _safe_path_segment(version, "version"))
 
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get", headers=headers)
 
@@ -99,7 +122,7 @@ class PluginServiceApiClient:
     @json_response_decoder
     def get_schedule(self, trace_id):
         headers = self._build_tenant_header()
-        url = os.path.join(self.plugin_host, "schedule", trace_id)
+        url = _join_url_path(self.plugin_host, "schedule", _safe_path_segment(trace_id, "trace_id"))
 
         return PluginServiceApiClient._request_api_and_error_retry(url, method="get", headers=headers)
 
@@ -234,8 +257,9 @@ class PluginServiceApiClient:
         **kwargs,
     ):
         """可支持通过PaaS平台请求获取插件服务列表或插件详情"""
+        safe_code = _safe_path_segment(plugin_code, "plugin_code") if plugin_code else ""
         url, auth_params, headers = PluginServiceApiClient._prepare_paas_request(
-            path_params=["system/bk_plugins", plugin_code if plugin_code else ""],
+            path_params=["system/bk_plugins", safe_code],
             environment=environment,
             tenant_id=tenant_id,
         )
@@ -273,8 +297,11 @@ class PluginServiceApiClient:
     @json_response_decoder
     def get_paas_logs(plugin_code, trace_id, scroll_id=None, environment=None, tenant_id=None):
         """通过PaaS平台查询插件服务日志"""
+        safe_code = _safe_path_segment(plugin_code, "plugin_code")
         url, auth_params, headers = PluginServiceApiClient._prepare_paas_request(
-            path_params=["system/bk_plugins", plugin_code, "logs"], environment=environment, tenant_id=tenant_id
+            path_params=["system/bk_plugins", safe_code, "logs"],
+            environment=environment,
+            tenant_id=tenant_id,
         )
         data = {**auth_params, "trace_id": trace_id}
         if scroll_id:
@@ -383,9 +410,10 @@ class PluginServiceApiClient:
     @staticmethod
     def _request_api_and_error_retry(url, method, **kwargs):
         """请求API接口,失败进行重试"""
-        message = f"request url {url} with method {method} and kwargs {kwargs}".replace(
-            env.PAASV3_APIGW_API_TOKEN or env.PLUGIN_SERVICE_APIGW_APP_SECRET, "******"
-        )
+        message = f"request url {url} with method {method} and kwargs {kwargs}"
+        for secret in (env.PAASV3_APIGW_API_TOKEN, env.PLUGIN_SERVICE_APIGW_APP_SECRET):
+            if secret:
+                message = message.replace(secret, "******")
         result = None
         for invoke_num in range(1, env.BKAPP_INVOKE_PAAS_RETRY_NUM + 1):
             try:

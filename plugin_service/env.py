@@ -17,7 +17,6 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-
 import os
 
 from django.conf import settings
@@ -42,3 +41,4 @@ APIGW_USER_AUTH_KEY_NAME = os.getenv("BKAPP_APIGW_USER_AUTH_KEY_NAME", "bk_token
 
 FETCH_PLUGIN_OFFSET = int(os.getenv("FETCH_PLUGIN_OFFSET", 0))
 FETCH_PLUGIN_SIZE = int(os.getenv("FETCH_PLUGIN_SIZE", 100))
+FETCH_PLUGIN_MAX_PAGES = int(os.getenv("FETCH_PLUGIN_MAX_PAGES", 100))

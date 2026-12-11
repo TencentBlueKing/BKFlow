@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -22,15 +21,18 @@ import logging
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from webhook.api import apply_scope_subscriptions, apply_scope_webhooks
 from webhook.contrib.drf.serializers import WebhookConfigsWithEventsSerializer
+from webhook.models import Webhook as WebhookModel
 
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.constants import WebhookScopeType
 from bkflow.utils import err_code
+from bkflow.utils.validate import OutboundCallbackValidator
 
 logger = logging.getLogger("root")
 
@@ -65,8 +67,25 @@ def apply_webhook_configs(request, space_id):
     if len(subscription_configs) != len(webhook_configs):
         return {"result": False, "message": "webhook code can not repeat", "data": {}, "code": err_code.ERROR.code}
 
+    scope_type, scope_code = WebhookScopeType.SPACE.value, str(space_id)
+    if getattr(settings, "ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK", True):
+        existing_endpoints = set(
+            WebhookModel.objects.filter(scope_type=scope_type, scope_code=scope_code).values_list("endpoint", flat=True)
+        )
+        for webhook_config in webhook_configs:
+            endpoint = webhook_config.get("endpoint")
+            if endpoint in existing_endpoints:
+                continue
+            valid_url, _allowed_domains = OutboundCallbackValidator.validate(endpoint)
+            if not valid_url:
+                return {
+                    "result": False,
+                    "message": "webhook host is not allowed",
+                    "data": {},
+                    "code": err_code.VALIDATION_ERROR.code,
+                }
+
     try:
-        scope_type, scope_code = WebhookScopeType.SPACE.value, str(space_id)
         with transaction.atomic():
             apply_scope_webhooks(scope_type=scope_type, scope_code=scope_code, webhooks=webhook_configs)
             apply_scope_subscriptions(
