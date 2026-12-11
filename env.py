@@ -153,11 +153,6 @@ _KNOWN_CALLBACK_KEYS = {
 }
 
 
-def _is_prod_or_stag():
-    environment = os.getenv("BKPAAS_ENVIRONMENT") or os.getenv("BK_ENV") or "development"
-    return environment.lower() in ("prod", "stag", "production", "testing")
-
-
 def _resolve_callback_key():
     """生产/预发布必须显式配置并轮换回调密钥；开发和测试从应用密钥派生。"""
     key = os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", "").strip()
