@@ -1721,7 +1721,9 @@ export default {
     refreshReplacePluginPath() {
       const row = this.cascadeSourcePlugin;
       if (!row) return;
-      this.replacePluginPath = this.findCascadePath(this.disabledCascadeList, row.replace_plugin_id);
+      this.$nextTick(() => {
+        this.replacePluginPath = this.findCascadePath(this.disabledCascadeList, row.replace_plugin_id);
+      });
     },
     // 在替换插件级联树中反查插件 id 的完整路径（用于回显已保存的替换插件）
     findCascadePath(list, id, path = []) {
