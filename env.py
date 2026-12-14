@@ -20,6 +20,14 @@ to the current version of the project delivered to anyone in the future.
 import json
 import os
 
+_TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _env_bool(name, default=False):
+    raw = os.getenv(name)
+    return default if raw is None else raw.strip().lower() in _TRUE_ENV_VALUES
+
+
 # 部署模块相关变量
 # 模块类型，合法值详见 BKFLOWModuleType
 BKFLOW_MODULE_TYPE = os.getenv("BKFLOW_MODULE_TYPE")
@@ -142,5 +150,5 @@ APP_WHITE_LIST_STR = os.getenv("BKAPP_APP_WHITE_LIST", "")  # 逗号分隔的字
 SPACE_PLUGIN_LIST_STR = os.getenv("SPACE_PLUGIN_LIST_STR", "")  # 逗号分隔的字符串
 
 # 允许的HTTP插件域名
-ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = bool(os.getenv("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", True))
+ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = _env_bool("ENABLE_HTTP_PLUGIN_DOMAINS_CHECK", True)
 ALLOWED_HTTP_PLUGIN_DOMAINS = os.getenv("ALLOWED_HTTP_PLUGIN_DOMAINS", "")
