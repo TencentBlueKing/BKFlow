@@ -28,6 +28,7 @@ from django.utils import timezone
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.exceptions import APIRequestError, APIResponseError
 from bkflow.plugin.services.open_plugin_catalog import OpenPluginCatalogService
+from bkflow.plugin_catalog.cache import FILTER_OPTIONS_CACHE
 from bkflow.plugin_catalog.constants import (
     SYNC_METADATA_FIELD_LABELS,
     SYSTEM_OPERATOR,
@@ -73,7 +74,7 @@ class PluginSyncService:
     ERROR_TYPE_OTHER = "other"  # 其它（HTTP 4xx/5xx、配置错误等）
 
     @classmethod
-    def sync_space_catalog(cls, space_id, username="admin", source_keys=None):
+    def sync_space_catalog(cls, space_id, username=None, source_keys=None):
         """对一个空间做一次全量三类来源同步，返回各类型的同步统计。
 
         1.`source_keys` 只对 API 插件生效：
@@ -91,11 +92,13 @@ class PluginSyncService:
             ),
         }
         cls._dispatch_auto_classify(space_id, ai_scoped_keys)
+        # 同步会新增/失效目录条目，列表页的筛选项候选（来源、插件类型）要跟着变
+        FILTER_OPTIONS_CACHE.invalidate()
         return stats
 
     @classmethod
     def sync_builtin(cls, space_id, ai_collector=None):
-        plugins = SourceGroupService.collect_builtin_metadata()
+        plugins = SourceGroupService.collect_visible_builtin_metadata(space_id)
         return cls._sync_plugin_type(
             space_id=space_id,
             plugin_type=PluginType.BUILTIN,
@@ -118,12 +121,15 @@ class PluginSyncService:
         metadata = SourceGroupService.collect_bk_plugin_metadata(space_id)
 
         plugins = {code: metadata.get(code, (code, "")) for code in authorized_codes}
-        return cls._sync_bk_plugin_entries(
+        result = cls._sync_bk_plugin_entries(
             space_id=space_id,
             plugins=plugins,
             revoked_codes=set(metadata) - authorized_codes,
             ai_collector=ai_collector,
         )
+        # 授权变更会新增/失效目录条目，列表页的筛选项候选要跟着变
+        FILTER_OPTIONS_CACHE.invalidate()
+        return result
 
     @classmethod
     def _sync_bk_plugin_entries(cls, space_id, plugins, revoked_codes, ai_collector=None):
@@ -185,7 +191,7 @@ class PluginSyncService:
         return {"created": created, "invalidated": invalidated}
 
     @classmethod
-    def sync_api(cls, space_id, username="admin", source_keys=None, ai_collector=None):
+    def sync_api(cls, space_id, username=None, source_keys=None, ai_collector=None):
         """
         API 插件同步，覆盖 V2/V3/V4 全部协议版本，统一写入 SpacePluginCatalogEntry：
 

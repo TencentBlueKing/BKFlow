@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 """
 from django.contrib import admin
 
+from bkflow.plugin_catalog.constants import DEFAULT_ORDERING_FIELD
 from bkflow.plugin_catalog.models import (
     PluginChangeRecord,
     PluginDirectory,
@@ -49,7 +50,7 @@ class SpacePluginCatalogEntryAdmin(admin.ModelAdmin):
     )
     list_filter = ("status", "plugin_type", "recommended", "is_deleted")
     search_fields = ("space_id", "plugin_code", "source_key")
-    ordering = ("-update_at",)
+    ordering = (f"-{DEFAULT_ORDERING_FIELD}",)
 
 
 class TemplatePluginReferenceAdmin(admin.ModelAdmin):

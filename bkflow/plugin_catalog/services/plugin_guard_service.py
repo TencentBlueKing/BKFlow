@@ -21,7 +21,7 @@ import logging
 
 from rest_framework import serializers
 
-from bkflow.plugin.constants import WRAPPER_CODES
+from bkflow.plugin_catalog.constants import WRAPPER_CODES
 from bkflow.plugin_catalog.constants import EXPIRED_REASON
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType, SpacePluginCatalogEntry
 from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
