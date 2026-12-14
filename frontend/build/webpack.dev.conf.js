@@ -1,3 +1,4 @@
+const path = require('path');
 const webpack = require('webpack');
 const { merge } = require('webpack-merge');
 const webpackBase = require('./webpack.base.conf');
@@ -55,7 +56,36 @@ module.exports = merge(webpackBase, {
     rules: [
       {
         test: /\.s?[ac]ss$/,
-        use: ['style-loader', 'css-loader', 'postcss-loader', 'sass-loader'],
+        exclude: /node_modules/,
+        use: [
+          'style-loader',
+          'css-loader',
+          'postcss-loader',
+          {
+            loader: 'sass-loader',
+            options: {
+              implementation: require('sass'), // 强制使用 Dart Sass
+              sassOptions: {
+                includePaths: [path.resolve(__dirname, '../src/')],
+                indentedSyntax: false,
+                silenceDeprecations: ['import', 'legacy-js-api'],
+              },
+            },
+          },
+        ],
+      },
+      {
+        test: /\.css$/,
+        include: /node_modules/,
+        use: [
+          'style-loader',
+          {
+            loader: 'css-loader',
+            options: {
+              importLoaders: 1,
+            },
+          },
+        ],
       },
     ],
   },

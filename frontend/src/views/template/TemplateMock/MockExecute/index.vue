@@ -347,7 +347,7 @@
           }
         }
       }
-      /deep/.bk-label {
+      ::v-deep .bk-label {
         font-size: 12px;
       }
       .un-mock-list {

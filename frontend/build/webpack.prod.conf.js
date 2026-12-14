@@ -1,4 +1,3 @@
-const webpack = require('webpack');
 const { merge } = require('webpack-merge');
 const webpackBase = require('./webpack.base.conf');
 const TerserJSPlugin = require('terser-webpack-plugin');
@@ -25,6 +24,7 @@ module.exports = merge(webpackBase, {
     rules: [
       {
         test: /\.s?[ac]ss$/,
+        exclude: /node_modules/,
         use: [
           {
             loader: MiniCssExtractPlugin.loader,
@@ -34,7 +34,30 @@ module.exports = merge(webpackBase, {
           },
           'css-loader',
           'postcss-loader',
-          'sass-loader',
+          {
+            loader: 'sass-loader',
+            options: {
+              implementation: require('sass'), // 强制使用 Dart Sass
+              sassOptions: {
+                includePaths: [path.resolve(__dirname, '../src/')],
+                indentedSyntax: false,
+                silenceDeprecations: ['import', 'legacy-js-api'],
+              },
+            },
+          },
+        ],
+      },
+      {
+        test: /\.css$/,
+        include: /node_modules/,
+        use: [
+          {
+            loader: MiniCssExtractPlugin.loader,
+            options: {
+              publicPath: '../',
+            },
+          },
+          'css-loader',
         ],
       },
     ],
