@@ -211,7 +211,7 @@ class PluginMigrationService:
         plugin_config = SpaceConfig.get_config(space_id=space_id, config_name=SpacePluginConfig.name)
         parser = SpacePluginConfigParser(config=plugin_config) if plugin_config else None
         # 元信息与插件清单一次取回（code / name / version 同一次查询）
-        metadata = SourceGroupService.collect_builtin_metadata()
+        metadata = SourceGroupService.collect_visible_builtin_metadata(space_id)
         codes = list(metadata.keys())
         if parser:
             visible_codes = parser.get_filtered_plugins("default", codes)

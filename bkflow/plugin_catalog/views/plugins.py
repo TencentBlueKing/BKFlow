@@ -75,14 +75,19 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             # recommended 是独立维度，与 directory_id 叠加使用
             "recommended": data["recommended"],
         }
+        # 目录 -> 子目录的展开只查一次，避免后续反复查库
+        directory_scope = PluginService.resolve_directory_scope(data["space_id"], data["directory_id"])
         result = PluginService.list_entries(
             status=data["status"],
             ordering=data["ordering"],
             page=data["page"],
             page_size=data["page_size"],
+            directory_scope=directory_scope,
             **common_filters,
         )
-        result["status_counts"] = PluginService.get_status_counts(**common_filters)
+        result["status_counts"] = PluginService.get_status_counts(
+            directory_scope=directory_scope, **common_filters
+        )
         result["filter_options"] = PluginService.get_filter_options(
             space_id=data["space_id"],
             directory_id=data["directory_id"],
@@ -91,6 +96,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
             source_key=data["source_key"],
             recommended=data["recommended"],
             keyword=data["keyword"],
+            directory_scope=directory_scope,
         )
         return Response(result)
 

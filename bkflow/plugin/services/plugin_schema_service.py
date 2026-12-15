@@ -30,7 +30,6 @@ from bkflow.bk_plugin.models import AuthStatus, BKPlugin, BKPluginAuthorization
 from bkflow.bk_plugin.tenant import get_plugin_tenant_id
 from bkflow.constants import ALL_SPACE
 from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
-from bkflow.plugin.constants import WRAPPER_CODES
 from bkflow.plugin.models import (
     OPEN_PLUGIN_WRAPPER_VERSION,
     OpenPluginCatalogIndex,
@@ -42,8 +41,10 @@ from bkflow.plugin.services.uniform_api_meta import (
     UniformAPIMetaError,
     extract_uniform_api_meta_data,
 )
-from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
+from bkflow.plugin_catalog.constants import WRAPPER_CODES
+from bkflow.plugin_catalog.models import PluginCatalogStatus, SpacePluginCatalogEntry
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
     SpacePluginConfig,
@@ -57,12 +58,6 @@ from plugin_service.plugin_client import PluginServiceApiClient
 logger = logging.getLogger("root")
 
 PLUGIN_SCHEMA_CACHE_TTL = 300
-
-# 包装器插件 code 集合统一定义在 bkflow.plugin.constants（无依赖底层模块），
-# 这里保留同名引用供既有调用方 `from bkflow.plugin.services.plugin_schema_service
-# import WRAPPER_CODES` 继续使用；放到底层模块是为了让 plugin_catalog 下的模块
-# 能直接引用它，避免 plugin_catalog <-> plugin_schema_service 的循环依赖。
-WRAPPER_CODES = WRAPPER_CODES
 
 EXTERNAL_PLUGIN_TYPE_MAP = {
     "component": "component",
@@ -96,8 +91,6 @@ class PluginSchemaService:
 
     def _get_catalog_visible_identities(self):
         """已迁移空间里处于"可用"状态的插件身份集合。"""
-        from bkflow.plugin_catalog.models import PluginCatalogStatus, SpacePluginCatalogEntry
-
         return set(
             SpacePluginCatalogEntry.objects.filter(
                 space_id=self.space_id, status=PluginCatalogStatus.ENABLE, is_deleted=False

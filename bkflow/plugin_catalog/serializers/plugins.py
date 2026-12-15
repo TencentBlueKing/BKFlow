@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
+from bkflow.plugin_catalog.constants import DEFAULT_ORDERING_FIELD
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType
 from bkflow.plugin_catalog.serializers.base import (
     CommaSeparatedListField,
@@ -78,9 +79,16 @@ class PluginListQuerySerializer(SpaceScopedSerializer):
         ),
     )
     ordering = serializers.ChoiceField(
-        choices=["-update_at", "update_at", "-ref_count", "ref_count", "plugin_name", "-plugin_name"],
+        choices=[
+            f"-{DEFAULT_ORDERING_FIELD}",
+            DEFAULT_ORDERING_FIELD,
+            "-ref_count",
+            "ref_count",
+            "plugin_name",
+            "-plugin_name",
+        ],
         required=False,
-        default="-update_at",
+        default=f"-{DEFAULT_ORDERING_FIELD}",
     )
     page = serializers.IntegerField(required=False, default=1, min_value=1)
     page_size = serializers.IntegerField(required=False, default=20, min_value=1, max_value=200)

@@ -24,6 +24,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from bkflow.exceptions import ValidationError
+from bkflow.plugin_catalog.cache import DIRECTORY_PATHS_CACHE
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
@@ -136,6 +137,8 @@ class DirectoryService:
                     request_id=request_id,
                 )
 
+        # 目录结构变了，列表页的「目录」列不能再用旧路径缓存
+        DIRECTORY_PATHS_CACHE.invalidate()
         return cls.get_manage_data(space_id)
 
     @classmethod
@@ -557,6 +560,8 @@ class DirectoryService:
 
             cls._bump_revision(config, current_revision)
 
+        # 目录结构变了，列表页的「目录」列不能再用旧路径缓存
+        DIRECTORY_PATHS_CACHE.invalidate()
         result = cls.get_manage_data(space_id)
         result["deleted"] = len(directories)
         result["promoted"] = promoted_total

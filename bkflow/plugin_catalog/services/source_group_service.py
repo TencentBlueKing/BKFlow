@@ -19,11 +19,17 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
+from django.conf import settings
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.component_framework.models import ComponentModel
 
 from bkflow.bk_plugin.models import BKPlugin
-from bkflow.plugin.constants import CATALOG_EXCLUDED_BUILTIN_CODES, WRAPPER_CODES
+from bkflow.plugin.models import SpacePluginConfig as SpacePluginConfigModel
+from bkflow.plugin_catalog.cache import SOURCE_DISPLAY_NAMES_CACHE, catalog_cached
+from bkflow.plugin_catalog.constants import (
+    CATALOG_EXCLUDED_BUILTIN_CODES,
+    WRAPPER_CODES,
+)
 from bkflow.plugin_catalog.models import PluginType
 from bkflow.space.configs import UniformApiConfig, UniformAPIConfigHandler
 from bkflow.space.models import SpaceConfig
@@ -154,6 +160,29 @@ class SourceGroupService:
         return names
 
     @classmethod
+    def restricted_builtin_codes(cls, space_id):
+        """当前空间**不可见**的系统级受限内置插件 code 集合。
+        系统级受限内置插件（`settings.SPACE_PLUGIN_LIST`）默认对所有空间都不可见，
+        只有在 `plugin_spacepluginconfig.allow_list` 里被单独授权的空间才可见。
+        """
+        if not space_id:
+            return set()
+        system_allow_list = SpacePluginConfigModel.objects.get_space_allow_list(space_id) or []
+        return set(settings.SPACE_PLUGIN_LIST) - set(system_allow_list)
+
+    @classmethod
+    def collect_visible_builtin_metadata(cls, space_id):
+        """采集**当前空间可见**的内置插件元信息。
+
+        在全量采集（`collect_builtin_metadata`）的基础上，去掉系统级受限且本空间
+        """
+        metadata = cls.collect_builtin_metadata()
+        restricted_codes = cls.restricted_builtin_codes(space_id)
+        if not restricted_codes:
+            return metadata
+        return {code: meta for code, meta in metadata.items() if code not in restricted_codes}
+
+    @classmethod
     def collect_builtin_metadata(cls):
         """
         采集内置插件的 `(name, desc, version_info)`，返回 `{plugin_code: (name, desc, version_info)}`。
@@ -215,6 +244,7 @@ class SourceGroupService:
         return dict(BKPlugin.objects.for_space(space_id).values_list("code", "name"))
 
     @classmethod
+    @catalog_cached(group=SOURCE_DISPLAY_NAMES_CACHE, key_func=lambda space_id: str(space_id))
     def source_display_names(cls, space_id):
         """对外「来源 id」-> 来源展示名，供列表页渲染「来源」列。
         - builtin   → `builtin`   -> "BKFlow"

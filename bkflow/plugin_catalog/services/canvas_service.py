@@ -24,6 +24,7 @@ from pipeline.component_framework.models import ComponentModel
 from bkflow.exceptions import ValidationError
 from bkflow.plugin.models import OpenPluginCatalogIndex
 from bkflow.plugin.services.plugin_schema_service import PluginSchemaService
+from bkflow.plugin_catalog.constants import DEFAULT_ORDERING_FIELD
 from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType, SpacePluginCatalogEntry
 from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
 from bkflow.plugin_catalog.services.plugin_service import PluginService
@@ -302,7 +303,7 @@ class PluginCanvasService:
                 source_key=SourceGroupService.normalize_source_key(plugin_type, source_key),
                 plugin_code=plugin_code,
             )
-            .order_by("-update_at", "-id")
+            .order_by(f"-{DEFAULT_ORDERING_FIELD}", "-id")
             .first()
         )
 

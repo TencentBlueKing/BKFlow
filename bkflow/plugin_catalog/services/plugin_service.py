@@ -17,6 +17,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import hashlib
+import json
 import logging
 
 from django.db import transaction
@@ -25,7 +27,15 @@ from django.utils import timezone
 from django.utils.timezone import is_naive, localtime
 
 from bkflow.exceptions import NotFoundError, ValidationError
-from bkflow.plugin_catalog.constants import REJECTED_REASON
+from bkflow.plugin_catalog.cache import (
+    DIRECTORY_PATHS_CACHE,
+    FILTER_OPTIONS_CACHE,
+    catalog_cached,
+)
+from bkflow.plugin_catalog.constants import (
+    DEFAULT_ORDERING_FIELD,
+    REJECTED_REASON, MAX_RECOMMEND,
+)
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
@@ -46,8 +56,32 @@ logger = logging.getLogger(__name__)
 # 未提供该参数（区别于显式传 None="未分类"）的哨兵值
 UNSET = object()
 
-# 推荐位上限：空间内被标记为「推荐」的插件条数上限（写操作侧约束）
-MAX_RECOMMEND = 10
+def _filter_options_key(
+    space_id,
+    directory_id=None,
+    status=None,
+    plugin_type=None,
+    source_key=None,
+    recommended=None,
+    keyword=None,
+):
+    """筛选项缓存 key 的后缀：带上全部过滤条件，避免不同条件之间串味。
+    """
+    payload = json.dumps(
+        {
+            "directory_id": directory_id,
+            "status": status,
+            "plugin_type": plugin_type,
+            "source_key": source_key,
+            "recommended": recommended,
+            "keyword": keyword,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return f"{space_id}:{hashlib.md5(payload.encode('utf-8')).hexdigest()}"
+
 
 # 状态机允许的流转方向（三态 + 一个失效终态）：
 #   待审核 → 启用（审核通过）/ 未启用（审核不通过）
@@ -107,12 +141,17 @@ class PluginService:
         return stats
 
     @classmethod
-    def _reference_stats(cls, space_id):
-        return cls.bulk_get_ref_counts(space_id)
+    def _reference_stats(cls, space_id, identities=None):
+        return cls.bulk_get_ref_counts(space_id, identities)
 
     @classmethod
-    def serialize_entries(cls, space_id, entries):
-        ref_stats = cls._reference_stats(space_id)
+    def serialize_entries(cls, space_id, entries, identities=None):
+        """序列化插件条目。
+
+        `identities` 给定时只统计这些插件身份的引用数（列表分页下推到数据库后
+        只需要当页的引用数），为 None 时统计该空间下全部插件身份。
+        """
+        ref_stats = cls._reference_stats(space_id, identities)
         # 列表页的「类型 / 来源 / 目录」三列直接展示名称，这里一并下发，
         type_names = dict(PluginType.CHOICES)
         source_names = SourceGroupService.source_display_names(space_id)
@@ -150,8 +189,11 @@ class PluginService:
         return result
 
     @staticmethod
+    @catalog_cached(group=DIRECTORY_PATHS_CACHE, key_func=lambda space_id: str(space_id))
     def directory_paths(space_id):
         """目录 id -> 目录路径数组（最多两级，如 `["主机与作业", "作业执行"]`）。
+
+        目录结构是低频变化的数据，这里走短时缓存，避免列表页每次都查整棵目录树。
         """
         directories = list(PluginDirectory.objects.filter(space_id=space_id).only("id", "parent_id", "name"))
         name_map = {directory.id: directory.name for directory in directories}
@@ -183,13 +225,28 @@ class PluginService:
             pk = int(directory_id)
         except (TypeError, ValueError):
             return None
-        child_ids = list(
-            PluginDirectory.objects.filter(space_id=space_id, parent_id=pk).values_list("id", flat=True)
-        )
+        child_ids = list(PluginDirectory.objects.filter(space_id=space_id, parent_id=pk).values_list("id", flat=True))
         return [pk] + child_ids
 
     @classmethod
-    def _apply_directory_filter(cls, queryset, space_id, directory_id):
+    def resolve_directory_scope(cls, space_id, directory_id):
+        """预解析目录筛选要展开的目录范围，返回 {目录 id: [自身 id + 其二级子目录 id]}。
+
+        虚拟节点（all / recommend / uncategorized）不需要查库，不在结果里。
+        """
+        values = directory_id if isinstance(directory_id, (list, tuple)) else [directory_id]
+        scope = {}
+        for value in values:
+            value = str(value or "").strip()
+            if not value or value in ("all", "recommend", "uncategorized"):
+                continue
+            scope_ids = cls._directory_scope_ids(space_id, value)
+            if scope_ids:
+                scope[value] = scope_ids
+        return scope
+
+    @classmethod
+    def _apply_directory_filter(cls, queryset, space_id, directory_id, directory_scope=None):
         """目录筛选：支持多值（逗号分隔），多值之间是 OR。
 
         取值分两类，可混传：
@@ -198,6 +255,8 @@ class PluginService:
 
         `directory_id` 传单个字符串时按单值处理，。取值非法（如传了非数字目录 id）时
         返回空结果——按前端传的来，查不到就是查不到。
+
+        `directory_scope` 是预解析好的「目录 id -> 展开范围」映射，包括对应的子目录
         """
         values = directory_id if isinstance(directory_id, (list, tuple)) else [directory_id]
         values = [str(value).strip() for value in values if str(value or "").strip()]
@@ -214,7 +273,10 @@ class PluginService:
                 condition |= Q(directory__isnull=True)
                 has_condition = True
             else:
-                scope_ids = cls._directory_scope_ids(space_id, value)
+                if directory_scope is not None:
+                    scope_ids = directory_scope.get(value)
+                else:
+                    scope_ids = cls._directory_scope_ids(space_id, value)
                 if scope_ids:
                     condition |= Q(directory_id__in=scope_ids)
                     has_condition = True
@@ -270,9 +332,18 @@ class PluginService:
         return queryset.filter(condition)
 
     @classmethod
-    def _base_queryset(cls, space_id, directory_id=None, status=None, plugin_type=None, source_key=None, recommended=None):
+    def _base_queryset(
+        cls,
+        space_id,
+        directory_id=None,
+        status=None,
+        plugin_type=None,
+        source_key=None,
+        recommended=None,
+        directory_scope=None,
+    ):
         queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
-        queryset = cls._apply_directory_filter(queryset, space_id, directory_id)
+        queryset = cls._apply_directory_filter(queryset, space_id, directory_id, directory_scope=directory_scope)
 
         # status 由序列化器定死为 list：重复传参得到多值列表；不传（空列表）或传 all 表示全部
         status_list = list(status or [])
@@ -298,9 +369,10 @@ class PluginService:
         source_key=None,
         recommended=None,
         keyword=None,
-        ordering="-update_at",
+        ordering=None,
         page=1,
         page_size=None,
+        directory_scope=None,
     ):
         queryset = cls._base_queryset(
             space_id,
@@ -309,35 +381,66 @@ class PluginService:
             plugin_type=plugin_type,
             source_key=source_key,
             recommended=recommended,
+            directory_scope=directory_scope,
         )
         queryset = cls._apply_keyword_filter(queryset, keyword)
 
-        serialized = cls.serialize_entries(space_id, list(queryset))
+        page = page if page and page > 0 else 1
+        page_size = min(page_size, cls.MAX_PAGE_SIZE) if page_size else cls.DEFAULT_PAGE_SIZE
+        start = (page - 1) * page_size
 
         reverse = ordering.startswith("-") if ordering else False
-        order_field = (ordering or "-update_at").lstrip("-")
+        order_field = (ordering or f"-{DEFAULT_ORDERING_FIELD}").lstrip("-")
+
+        if order_field == DEFAULT_ORDERING_FIELD:
+            # 默认排序字段可以交给数据库排 → 分页下推，只取当页数据，
+            # 避免把整个空间的插件全量拉出来再在内存里排序切片。
+            total = queryset.count()
+            page_rows = queryset.order_by(*cls._db_ordering(ordering))[start : start + page_size]
+            # 引用数只需要当页条目的
+            identities = {(row.plugin_type, row.source_key, row.plugin_code) for row in page_rows}
+            serialized = cls.serialize_entries(space_id, list(page_rows), identities=identities)
+            return {
+                "count": total,
+                "page": page,
+                "page_size": page_size,
+                "results": serialized,
+            }
+
+        # 拼音排序 / 引用数排序依赖全量数据，只能在内存里排（保持原有行为）
+        serialized = cls.serialize_entries(space_id, list(queryset))
         if order_field == "plugin_name":
             # 中文按拼音排，不是 Unicode 码位序
             serialized.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
         elif order_field == "ref_count":
             serialized.sort(key=lambda item: item["ref_count"], reverse=reverse)
         else:
-            serialized.sort(key=lambda item: item["update_at"], reverse=reverse)
+            serialized.sort(key=lambda item: item[DEFAULT_ORDERING_FIELD], reverse=reverse)
 
-        total = len(serialized)
-        page = page if page and page > 0 else 1
-        page_size = min(page_size, cls.MAX_PAGE_SIZE) if page_size else cls.DEFAULT_PAGE_SIZE
-        start = (page - 1) * page_size
         return {
-            "count": total,
+            "count": len(serialized),
             "page": page,
             "page_size": page_size,
             "results": serialized[start : start + page_size],
         }
 
+    @staticmethod
+    def _db_ordering(ordering):
+        """数据库排序表达式列表：排序字段 + id 兜底，保证同值时分页稳定。"""
+        field = (ordering or f"-{DEFAULT_ORDERING_FIELD}").lstrip("-")
+        prefix = "-" if (ordering or f"-{DEFAULT_ORDERING_FIELD}").startswith("-") else ""
+        return [f"{prefix}{field}", f"{prefix}id"]
+
     @classmethod
     def get_status_counts(
-        cls, space_id, directory_id=None, plugin_type=None, source_key=None, recommended=None, keyword=None
+        cls,
+        space_id,
+        directory_id=None,
+        plugin_type=None,
+        source_key=None,
+        recommended=None,
+        keyword=None,
+        directory_scope=None,
     ):
         """
         除 status 外其余条件过滤后，按四态分别计数（pending_review / enable / disabled / expired）。
@@ -352,6 +455,7 @@ class PluginService:
             plugin_type=plugin_type,
             source_key=source_key,
             recommended=recommended,
+            directory_scope=directory_scope,
         )
         # 与 list_entries 用同一个关键词过滤器 → Tab 计数与列表结果口径一致
         queryset = cls._apply_keyword_filter(queryset, keyword)
@@ -365,6 +469,7 @@ class PluginService:
         return counts
 
     @classmethod
+    @catalog_cached(group=FILTER_OPTIONS_CACHE, key_func=_filter_options_key)
     def get_filter_options(
         cls,
         space_id,
@@ -374,15 +479,18 @@ class PluginService:
         source_key=None,
         recommended=None,
         keyword=None,
+        directory_scope=None,
     ):
         """列表页列筛选项：在分页前从当前过滤结果中聚合可选值。
 
         每个字段计算选项时排除自身条件，避免选中某个值后其他候选值消失；
         `updated_by` 的候选项不受 keyword 影响，便于切换维护人。
+
+        筛选项依赖当前过滤条件，缓存 key 带上全部条件；短 TTL 内重复筛选不再重算。
         """
         def build_queryset(skip=()):
             queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, is_deleted=False)
-            queryset = cls._apply_directory_filter(queryset, space_id, directory_id)
+            queryset = cls._apply_directory_filter(queryset, space_id, directory_id, directory_scope=directory_scope)
 
             status_list = list(status or [])
             if status_list and "all" not in status_list:
@@ -413,11 +521,12 @@ class PluginService:
             .values_list("updated_by", flat=True)
             .distinct()
         )
-        return {
+        options = {
             "plugin_type": type_values,
             "source_key": source_values,
             "updated_by": updated_by_values,
         }
+        return options
 
     @classmethod
     def get_summary(cls, space_id):

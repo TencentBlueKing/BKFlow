@@ -18,6 +18,9 @@ to the current version of the project delivered to anyone in the future.
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
+from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
+
+
 def _split_comma_values(value):
     """把逗号分隔的值拆成列表。
 
@@ -86,8 +89,6 @@ class SourceKeyNormalizedMixin:
     """
 
     def validate(self, attrs):
-        from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
-
         attrs["source_key"] = SourceGroupService.normalize_source_key(
             attrs["plugin_type"], attrs.get("source_key", "")
         )
