@@ -76,6 +76,25 @@ def _valid_node_ids(ids):
     return isinstance(ids, (list, set)) and bool(ids) and all(isinstance(node, str) and node for node in ids)
 
 
+def _exclude_foreign_nodes(node_ids, root_ids):
+    """排除明确归属其他任务的节点，保留无运行记录的本批未执行节点。"""
+    size = settings.CLEAN_TASK_NODE_BATCH_NUM
+    candidates = list(node_ids)
+    foreign = set()
+    for offset in range(0, len(candidates), size):
+        batch = candidates[offset : offset + size]
+        states = State.objects.filter(node_id__in=batch).exclude(root_id__in=[*root_ids, ""])
+        foreign.update(states.values_list("node_id", flat=True))
+        # 根节点的 root_id 可能为空，尚未写入状态的当前节点可从进程确认归属。
+        roots = TaskInstance.objects.filter(instance_id__in=batch).exclude(instance_id__in=root_ids)
+        foreign.update(roots.order_by().values_list("instance_id", flat=True))
+        processes = Process.objects.filter(current_node_id__in=batch).exclude(root_pipeline_id__in=[*root_ids, ""])
+        foreign.update(processes.values_list("current_node_id", flat=True))
+    if foreign:
+        logger.warning("Skipping %s nodes owned by other tasks, sample=%s", len(foreign), sorted(foreign)[:5])
+    return list(node_ids - foreign)
+
+
 def _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids):
     """优先使用预计算的节点集合，旧任务从执行树递归提取子流程节点。"""
     root_ids = [task.instance_id for task in tasks]
@@ -117,7 +136,7 @@ def _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids):
     node_ids.update(State.objects.filter(root_id__in=root_ids).values_list("node_id", flat=True))
     node_ids.update(Process.objects.filter(root_pipeline_id__in=root_ids).values_list("current_node_id", flat=True))
     node_ids.discard("")
-    return list(node_ids)
+    return _exclude_foreign_nodes(node_ids, root_ids)
 
 
 def get_expired_data(expired_time):
@@ -142,6 +161,10 @@ def get_expired_data(expired_time):
     task_operation_record = TaskOperationRecord.objects.filter(instance_id__in=task_ids)
     task_mock_data = TaskMockData.objects.filter(taskflow_id__in=task_ids)
 
+    # 旧克隆可能指向尚未分配的 ID。立即固定已存在的候选，避免延迟查询选中新建快照。
+    execution_snapshot_ids = list(
+        TaskExecutionSnapshot.objects.filter(pk__in=execution_snapshot_ids).order_by().values_list("pk", flat=True)
+    )
     # 避免旧克隆误引用其他任务的执行快照。
     shared_ids = set(
         TaskInstance.objects.filter(execution_snapshot_id__in=execution_snapshot_ids)
@@ -154,11 +177,11 @@ def get_expired_data(expired_time):
     node_ids = _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids)
     logger.info("batch cleaning %s nodes", len(node_ids))
 
-    # 删除任务后再检查原始快照的引用，范围仅限本批候选，包含软删除任务的引用。
+    # 删除任务后由 DELETE 语句再次检查两类快照的引用，包含软删除任务的引用。
     snapshot_ids = {task.snapshot_id for task in tasks if task.snapshot_id}
     references = TaskInstance.objects.filter(snapshot_id=OuterRef("pk"))
+    execution_references = TaskInstance.objects.filter(execution_snapshot_id=OuterRef("pk"))
     expired_data = {
-        "task_execution_snapshot": execution_snapshots,
         "tree_info": tree_infos,
         "callbackdata": CallbackData.objects.filter(node_id__in=node_ids),
         "context_value": context_value,
@@ -167,6 +190,7 @@ def get_expired_data(expired_time):
         "task_mock_data": task_mock_data,
         "process": Process.objects.filter(root_pipeline_id__in=task_instance_ids),
         "task_instance": TaskInstance.objects.filter(pk__in=task_ids),
+        "task_execution_snapshot": execution_snapshots.filter(~Exists(execution_references)),
         "task_snapshot": TaskSnapshot.objects.filter(~Exists(references), pk__in=snapshot_ids),
     }
 

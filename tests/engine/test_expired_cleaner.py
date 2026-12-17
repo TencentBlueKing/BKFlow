@@ -290,3 +290,63 @@ class TestExpiredCleaner:
         assert clone.data["id"] == task.instance_id
         with pytest.raises(TaskInstance.DoesNotExist):
             task.clone(creator="tester", name="stale")
+
+    @pytest.mark.parametrize("owner", ["state", "process", "root"])
+    def test_clean_excludes_foreign_nodes_from_cache(self, settings, owner):
+        """过期任务的缓存混入其他任务的节点时，各类节点数据都要保留。"""
+        settings.CLEAN_TASK_SKIP_UNFINISHED = True
+        settings.CLEAN_TASK_NODE_BATCH_NUM = 1
+        old, active = (
+            TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+            for _ in range(2)
+        )
+        cutoff = timezone.now() - timedelta(days=180)
+        old_node = old.execution_data[PE.start_event]["id"]
+        active_node = active.instance_id if owner == "root" else active.execution_data[PE.start_event]["id"]
+        cache = TaskTreeInfo.objects.create(data={"node_id_set": [old_node, active_node]})
+        TaskInstance.objects.filter(pk=old.pk).update(
+            create_time=cutoff - timedelta(days=1), is_finished=True, tree_info_id=cache.pk
+        )
+        TaskInstance.objects.filter(pk=active.pk).update(is_started=True)
+        if owner == "state":
+            State.objects.create(node_id=active_node, root_id=active.instance_id, name="RUNNING", version="v")
+        elif owner == "process":
+            Process.objects.create(root_pipeline_id=active.instance_id, current_node_id=active_node, priority=1)
+        for node_id in (old_node, active_node):
+            Node.objects.create(node_id=node_id, detail="{}")
+            Data.objects.create(node_id=node_id, inputs="{}", outputs="{}")
+            CallbackData.objects.create(node_id=node_id, version="v", data="{}")
+            LogEntry.objects.create(node_id=node_id, logger_name="test", level_name="INFO")
+
+        with patch("bkflow.contrib.expired_cleaner.utils.logger.warning") as warn:
+            delete_expired_data(cutoff)
+
+        assert not TaskInstance.objects.filter(pk=old.pk).exists()
+        assert TaskInstance.objects.filter(pk=active.pk).exists()
+        if owner == "state":
+            assert State.objects.filter(node_id=active_node, name="RUNNING").exists()
+        for model in (Node, Data, CallbackData, LogEntry):
+            assert list(model.objects.values_list("node_id", flat=True)) == [active_node]
+        warn.assert_called()
+
+    @pytest.mark.parametrize("existing, referenced", [(False, False), (False, True), (True, True)])
+    def test_clean_rechecks_execution_snapshot(self, existing, referenced):
+        """选批后才出现的快照，或删除前被其他任务引用的快照，都不能删除。"""
+        old = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        cutoff = timezone.now() - timedelta(days=180)
+        snapshot_id = old.execution_snapshot_id
+        if not existing:
+            snapshot_id += 1
+        TaskInstance.objects.filter(pk=old.pk).update(
+            create_time=cutoff - timedelta(days=1), is_finished=True, execution_snapshot_id=snapshot_id
+        )
+        batch = get_expired_data(cutoff)
+        if not existing:
+            TaskExecutionSnapshot.objects.create(pk=snapshot_id, data={"id": "new"})
+        if referenced:
+            TaskInstance.objects.create(space_id=1, instance_id="new", execution_snapshot_id=snapshot_id)
+        with patch("bkflow.contrib.expired_cleaner.utils.get_expired_data", return_value=batch):
+            delete_expired_data(cutoff)
+
+        assert not TaskInstance.objects.filter(pk=old.pk).exists()
+        assert TaskExecutionSnapshot.objects.filter(pk=snapshot_id).exists()
