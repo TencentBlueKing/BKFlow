@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -22,6 +21,7 @@ import logging
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from pipeline.eri.models import (
     CallbackData,
     ContextOutputs,
@@ -29,6 +29,7 @@ from pipeline.eri.models import (
     Data,
     ExecutionData,
     ExecutionHistory,
+    LogEntry,
     Node,
     Process,
     Schedule,
@@ -41,7 +42,7 @@ from bkflow.task.models import (
     TaskInstance,
     TaskMockData,
     TaskOperationRecord,
-    TaskSnapshot,
+    TaskTreeInfo,
     TimeoutNodeConfig,
 )
 
@@ -52,19 +53,48 @@ def chunk_data(data, chunk_size, func, *args, **kwargs):
     return [(func)(data[i : i + chunk_size], *args, **kwargs) for i in range(0, len(data), chunk_size)]
 
 
-def get_expired_data(expired_time):
+def _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids):
+    """优先使用预计算的节点集合，旧任务从执行树递归提取子流程节点。"""
+    root_ids = [task.instance_id for task in tasks]
+    node_ids = set(root_ids)
+    cached = {info.id: (info.data or {}).get("node_id_set") for info in tree_infos}
+    missing = {}
+    for task in tasks:
+        # 旧克隆可能从其他实例的执行快照生成了缓存，不能据此删除节点。
+        if task.execution_snapshot_id in shared_ids:
+            continue
+        if cached.get(task.tree_info_id):
+            node_ids.update(cached[task.tree_info_id])
+        elif task.execution_snapshot_id:
+            missing[task.execution_snapshot_id] = task
 
-    tasks = TaskInstance.objects.filter(create_time__lt=expired_time).order_by("-id")[: settings.CLEAN_TASK_BATCH_NUM]
-    # 查询这段时间内的 task_instance_ids
+    for snapshot in execution_snapshots.filter(pk__in=missing).iterator():
+        task = missing[snapshot.pk]
+        # 旧版克隆可能写入错误的快照表，不能用其他实例的流程树清理节点。
+        if snapshot.data and snapshot.data.get("id") == task.instance_id:
+            task._get_node_id_set(node_ids, snapshot.data)
+
+    # 兼容快照缺失的历史任务，并补充运行时生成的节点。
+    node_ids.update(State.objects.filter(root_id__in=root_ids).values_list("node_id", flat=True))
+    node_ids.update(Process.objects.filter(root_pipeline_id__in=root_ids).values_list("current_node_id", flat=True))
+    node_ids.discard("")
+    return list(node_ids)
+
+
+def get_expired_data(expired_time):
+    """按创建时间筛选过期任务，先应用状态保护再限制批量大小。"""
+    candidates = TaskInstance.objects.filter(create_time__lt=expired_time)
+    if settings.CLEAN_TASK_SKIP_UNFINISHED:
+        candidates = candidates.filter(Q(is_finished=True) | Q(is_revoked=True))
+    tasks = list(candidates.order_by("-id")[: settings.CLEAN_TASK_BATCH_NUM])
     if not tasks:
         logger.info("no cleaning task, exit...")
         return {}, {}
     task_instance_ids = [instance.instance_id for instance in tasks]
     logger.info(f"batch cleaning task_instances {task_instance_ids}")
     task_ids = [instance.id for instance in tasks]
-    # 快照 id 可能为空
-    snapshot_ids = [instance.snapshot_id for instance in tasks if instance.snapshot_id]
-    execution_snapshot_ids = [instance.execution_snapshot_id for instance in tasks if instance.execution_snapshot_id]
+    tree_info_ids = [task.tree_info_id for task in tasks if task.tree_info_id]
+    execution_snapshot_ids = [task.execution_snapshot_id for task in tasks if task.execution_snapshot_id]
 
     # task_ids -> 其他任务关联资源 一对一
     context_value = ContextValue.objects.filter(pipeline_id__in=task_instance_ids)
@@ -73,32 +103,28 @@ def get_expired_data(expired_time):
     task_operation_record = TaskOperationRecord.objects.filter(instance_id__in=task_ids)
     task_mock_data = TaskMockData.objects.filter(taskflow_id__in=task_ids)
 
-    task_execution_snapshot = TaskExecutionSnapshot.objects.filter(id__in=execution_snapshot_ids)
-    task_snapshot = TaskSnapshot.objects.filter(id__in=snapshot_ids)
-
-    # task_ids -> node_ids
-    node_query = (
-        Process.objects.filter(root_pipeline_id__in=task_instance_ids)
-        .values_list("current_node_id", flat=True)
-        .distinct()
+    # 原始快照由克隆任务共享，只清理本批任务独占的执行快照。
+    shared_ids = set(
+        TaskInstance.objects.filter(execution_snapshot_id__in=execution_snapshot_ids)
+        .exclude(pk__in=task_ids)
+        .order_by()
+        .values_list("execution_snapshot_id", flat=True)
     )
-    node_ids = list(node_query)
-    logger.info(f"batch cleaning node_ids {node_ids}")
+    execution_snapshots = TaskExecutionSnapshot.objects.filter(pk__in=execution_snapshot_ids).exclude(pk__in=shared_ids)
+    tree_infos = TaskTreeInfo.objects.filter(pk__in=tree_info_ids)
+    node_ids = _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids)
+    logger.info("batch cleaning %s nodes", len(node_ids))
 
-    # 重构 node_query task_query 避免因前序查询导致结构变化无法执行操作
-    nodes = Process.objects.filter(root_pipeline_id__in=task_instance_ids)
-    tasks = TaskInstance.objects.filter(instance_id__in=task_instance_ids)
-    callbackdata = CallbackData.objects.filter(node_id__in=node_ids)  # callbackdata 没有索引 走全表扫描
     expired_data = {
-        "task_execution_snapshot": task_execution_snapshot,
-        "task_snapshot": task_snapshot,
-        "callbackdata": callbackdata,
+        "task_execution_snapshot": execution_snapshots,
+        "tree_info": tree_infos,
+        "callbackdata": CallbackData.objects.filter(node_id__in=node_ids),
         "context_value": context_value,
         "context_outputs": context_outputs,
         "task_operation_record": task_operation_record,
         "task_mock_data": task_mock_data,
-        "node_ids": nodes,
-        "task_instance": tasks,
+        "process": Process.objects.filter(root_pipeline_id__in=task_instance_ids),
+        "task_instance": TaskInstance.objects.filter(pk__in=task_ids),
     }
 
     chunk_size = settings.CLEAN_TASK_NODE_BATCH_NUM
@@ -115,6 +141,7 @@ def get_expired_data(expired_time):
 
     # 将一对一 和 一对多的分开返回 便于删除时区分
     expired_batch_data = {
+        "log_entry_list": chunk_data(node_ids, chunk_size, lambda x: LogEntry.objects.filter(node_id__in=x)),
         "nodes_list": nodes_list,
         "data_list": data_list,
         "states_list": states_list,

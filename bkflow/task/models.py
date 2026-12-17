@@ -259,7 +259,7 @@ class TaskInstance(models.Model):
         self._replace_id(exec_data)
         # replace root id
         exec_data["id"] = instance_id
-        new_snapshot = TaskSnapshot.objects.create_snapshot(exec_data)
+        new_snapshot = TaskExecutionSnapshot.objects.create_snapshot(exec_data)
 
         return self.__class__.objects.create(
             space_id=self.space_id,

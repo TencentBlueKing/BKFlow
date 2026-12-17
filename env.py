@@ -308,12 +308,15 @@ USE_PYINSTRUMENT = os.getenv("USE_PYINSTRUMENT", False)
 CLEAN_TASK_BATCH_NUM = os.getenv("CLEAN_TASK_BATCH_NUM", 200)
 
 # 清理节点批量数目
-CLEAN_TASK_NODE_BATCH_NUM = os.getenv("CLEAN_TASK_NODE_BATCH_NUM", 5000)
+CLEAN_TASK_NODE_BATCH_NUM = int(os.getenv("CLEAN_TASK_NODE_BATCH_NUM", 5000))
 
 # 是否开启清理任务 默认关闭
 ENABLE_CLEAN_TASK = os.getenv("ENABLE_CLEAN_TASK", False)
 
-# 清理任务保存周期 默认 30 天
+# 默认清理所有过期任务，开启保护后只清理已完成或已撤销的任务
+CLEAN_TASK_SKIP_UNFINISHED = os.getenv("CLEAN_TASK_SKIP_UNFINISHED", "false").strip().lower() in ("true", "1")
+
+# 清理任务保存周期 默认 180 天
 CLEAN_TASK_EXPIRED_DAYS = int(os.getenv("CLEAN_TASK_EXPIRED_DAYS", 180))
 
 # 清理任务周期 默认 5 分钟一次

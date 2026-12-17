@@ -16,11 +16,14 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
 from django.utils import timezone
+from pipeline.core.constants import PE
+from pipeline.eri.models import CallbackData, Data, LogEntry, Node, Process, State
 
 from bkflow.contrib.expired_cleaner.tasks import clean_task
 from bkflow.contrib.expired_cleaner.utils import (
@@ -28,7 +31,13 @@ from bkflow.contrib.expired_cleaner.utils import (
     delete_expired_data,
     get_expired_data,
 )
-from bkflow.task.models import TaskInstance, TaskMockData, TaskOperationRecord
+from bkflow.task.models import (
+    TaskExecutionSnapshot,
+    TaskInstance,
+    TaskMockData,
+    TaskOperationRecord,
+    TaskTreeInfo,
+)
 from bkflow.utils.pipeline import build_default_pipeline_tree
 
 
@@ -104,3 +113,95 @@ class TestExpiredCleaner:
         with patch("django.conf.settings.ENABLE_CLEAN_TASK", False):
             clean_task()
             mock_delete_expired_data.assert_not_called()
+
+    @pytest.mark.parametrize("protect", [False, True])
+    def test_clean_unfinished_tasks(self, settings, protect):
+        """默认按创建时间清理，开启保护时未启动、运行中的任务不占清理名额。"""
+        settings.CLEAN_TASK_SKIP_UNFINISHED = protect
+        settings.CLEAN_TASK_BATCH_NUM = 2
+        cutoff = timezone.now() - timedelta(days=180)
+        finished, revoked, running, pending, recent = (
+            TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+            for _ in range(5)
+        )
+        TaskInstance.objects.exclude(pk=recent.pk).update(create_time=cutoff - timedelta(days=1))
+        TaskInstance.objects.filter(pk__in=[finished.pk, revoked.pk, running.pk]).update(is_started=True)
+        TaskInstance.objects.set_finished(finished.instance_id)
+        TaskInstance.objects.set_revoked(revoked.instance_id)
+        process = Process.objects.create(root_pipeline_id=running.instance_id, current_node_id="active", priority=1)
+
+        delete_expired_data(cutoff)
+
+        kept = [running, pending] if protect else [finished, revoked]
+        assert set(TaskInstance.objects.values_list("pk", flat=True)) == {task.pk for task in [recent, *kept]}
+        assert Process.objects.filter(pk=process.pk).exists() == protect
+        assert TaskExecutionSnapshot.objects.filter(pk=running.execution_snapshot_id).exists() == protect
+
+    def test_clean_preserves_clone_snapshots(self):
+        """清理原任务后，克隆任务仍可读取共享原始快照及自己的执行快照。"""
+        task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        original = task.data
+        clone = task.clone(creator="tester", name="copy")
+        cutoff = timezone.now() - timedelta(days=180)
+        TaskInstance.objects.filter(pk=task.pk).update(create_time=cutoff - timedelta(days=1), is_finished=True)
+
+        delete_expired_data(cutoff)
+
+        assert not TaskExecutionSnapshot.objects.filter(pk=task.execution_snapshot_id).exists()
+        clone.refresh_from_db()
+        assert clone.snapshot_id == task.snapshot_id
+        assert clone.data == original
+        assert clone.execution_data["id"] == clone.instance_id
+
+    @pytest.mark.parametrize("cached", [True, False])
+    def test_clean_preserves_execution_snapshot_referenced_by_another_task(self, cached):
+        """历史克隆任务误引用其他任务的执行快照时，不删除其快照和节点。"""
+        recent = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        node_id = recent.execution_data[PE.start_event]["id"]
+        Node.objects.create(node_id=node_id, detail="{}")
+        old = TaskInstance.objects.create(
+            space_id=1, instance_id="old", execution_snapshot_id=recent.execution_snapshot_id, is_finished=True
+        )
+        cutoff = timezone.now() - timedelta(days=180)
+        if cached:
+            old.calculate_tree_info()
+        TaskInstance.objects.filter(pk=old.pk).update(create_time=cutoff - timedelta(days=1))
+
+        delete_expired_data(cutoff)
+
+        assert not TaskInstance.objects.filter(pk=old.pk).exists()
+        assert recent.execution_data["id"] == recent.instance_id
+        assert Node.objects.filter(node_id=node_id).exists()
+
+    @pytest.mark.parametrize("cached", [True, False])
+    def test_clean_all_pipeline_nodes(self, settings, cached):
+        """使用预计算节点或递归执行树，跨批清理历史节点、子流程和根节点。"""
+        settings.CLEAN_TASK_NODE_BATCH_NUM = 2
+        task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        tree = task.execution_data
+        tree[PE.activities]["sub"] = {PE.type: PE.SubProcess, "pipeline": build_default_pipeline_tree()}
+        child_id = tree[PE.activities]["sub"]["pipeline"][PE.start_event]["id"]
+        snapshot = task.execution_snapshot
+        snapshot.data = tree
+        snapshot.save()
+        if cached:
+            task.calculate_tree_info()
+            snapshot.delete()
+        cutoff = timezone.now() - timedelta(days=180)
+        TaskInstance.objects.filter(pk=task.pk).update(create_time=cutoff - timedelta(days=1), is_finished=True)
+        current = tree[PE.end_event]["id"]
+        Process.objects.create(root_pipeline_id=task.instance_id, current_node_id=current, priority=1)
+        for node_id in (task.instance_id, tree[PE.start_event]["id"], current, "sub", child_id, "other"):
+            Node.objects.create(node_id=node_id, detail="{}")
+            Data.objects.create(node_id=node_id, inputs="{}", outputs="{}")
+            LogEntry.objects.create(node_id=node_id, logger_name="test", level_name="INFO")
+            CallbackData.objects.create(node_id=node_id, version="v", data="{}")
+        State.objects.create(node_id="dynamic", root_id=task.instance_id, name="FINISHED", version="v")
+
+        delete_expired_data(cutoff)
+
+        for model in (Node, Data, LogEntry, CallbackData):
+            assert list(model.objects.values_list("node_id", flat=True)) == ["other"]
+        assert not State.objects.filter(root_id=task.instance_id).exists()
+        assert not Process.objects.filter(root_pipeline_id=task.instance_id).exists()
+        assert not TaskTreeInfo.objects.filter(pk=task.tree_info_id).exists()
