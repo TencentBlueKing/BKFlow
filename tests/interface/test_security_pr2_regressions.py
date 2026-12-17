@@ -145,6 +145,7 @@ class TestSecurityPR2Regressions:
                 "CELERY_SEND_EVENTS": "false",
                 "DISABLE_REGISTER_BKFLOW_TO_BKNOTICE": "0",
                 "AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED": "false",
+                "ENABLE_CLEAN_TASK": "false",
                 "APP_INTERNAL_VALIDATION_SKIP": "false",
                 "SKIP_APIGW_CHECK": "0",
                 "BK_APIGW_REQUIRE_EXEMPT": "false",
@@ -155,7 +156,7 @@ class TestSecurityPR2Regressions:
                 sys.executable,
                 "-c",
                 "import env; assert not any([env.CELERY_SEND_EVENTS, env.DISABLE_REGISTER_BKFLOW_TO_BKNOTICE, "
-                "env.AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED, env.APP_INTERNAL_VALIDATION_SKIP, "
+                "env.AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED, env.ENABLE_CLEAN_TASK, env.APP_INTERNAL_VALIDATION_SKIP, "
                 "env.SKIP_APIGW_CHECK, env.BK_APIGW_REQUIRE_EXEMPT])",
             ],
             env=base_env,
@@ -165,7 +166,15 @@ class TestSecurityPR2Regressions:
         assert check.returncode == 0, check.stderr
 
         prod_env = base_env.copy()
-        prod_env.update({"BKPAAS_ENVIRONMENT": "prod", "SKIP_APIGW_CHECK": "1"})
+        # 补齐模拟生产环境的前置配置，确保断言覆盖跳过鉴权开关的校验。
+        prod_env.update(
+            {
+                "BKPAAS_ENVIRONMENT": "prod",
+                "BKFLOW_DEFAULT_CALLBACK_KEY": "unit-test-callback-key",
+                "APP_INTERNAL_TOKEN": "unit-test-internal-token",
+                "SKIP_APIGW_CHECK": "1",
+            }
+        )
         blocked = subprocess.run(
             [sys.executable, "-c", "import env"],
             env=prod_env,
