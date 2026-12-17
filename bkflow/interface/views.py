@@ -34,7 +34,6 @@ from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from bkflow.contrib.api.collections.task import TaskComponentClient
-from bkflow.space.configs import SuperusersConfig
 from bkflow.space.models import Space, SpaceConfig
 from bkflow.space.tenant import ensure_space_tenant, tenant_space_ids
 from bkflow.task.open_plugin_callback import OPEN_PLUGIN_CALLBACK_TOKEN_META_KEY
@@ -95,9 +94,7 @@ def is_admin_or_current_space_superuser(request):
         return JsonResponse({"result": False, "data": None, "message": "space_id is required"})
 
     ensure_space_tenant(request, space_id)
-    is_space_superuser = SpaceConfig.objects.filter(
-        space_id=space_id, name=SuperusersConfig.name, json_value__contains=request.user.username
-    ).exists()
+    is_space_superuser = SpaceConfig.objects.is_space_superuser(space_id, request.user.username)
 
     return JsonResponse(
         {

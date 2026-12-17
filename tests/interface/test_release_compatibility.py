@@ -59,11 +59,11 @@ def test_timezone_preferences_work_in_both_modes(multi, source):
         api.assert_not_called()
 
 
-def test_default_credential_cipher_keeps_upgrade_compatibility():
-    """默认保持 AES 写入格式；SM4-GCM 作为显式加固选项。"""
+def test_default_credential_cipher_uses_sm4_with_aes_fallback():
+    """默认使用 SM4-GCM 写入格式，支持通过环境变量回退至旧 AES 格式。"""
     from django.conf import settings
 
-    assert settings.BKFLOW_CREDENTIAL_CIPHER == "AES"
+    assert settings.BKFLOW_CREDENTIAL_CIPHER == "SM4"
 
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=False, BKFLOW_PLATFORM_API_MODE="apigw")

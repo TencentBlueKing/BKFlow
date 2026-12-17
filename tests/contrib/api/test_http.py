@@ -143,7 +143,7 @@ class TestHttpApi:
         result = http._http_request(method="HEAD", url=url, headers=headers)
 
         assert result == {"result": True, "message": "success", "request_id": "123"}
-        mock_head.assert_called_with(url=url, headers=headers, verify=False, cert=None, timeout=None, cookies=None)
+        mock_head.assert_called_with(url=url, headers=headers, verify=True, cert=None, timeout=None, cookies=None)
 
     @mock.patch("bkflow.contrib.api.http.curlify")
     @mock.patch("bkflow.contrib.api.http.requests.get")

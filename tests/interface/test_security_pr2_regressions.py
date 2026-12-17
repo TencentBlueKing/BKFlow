@@ -142,6 +142,8 @@ class TestSecurityPR2Regressions:
         base_env.update(
             {
                 "BKPAAS_ENVIRONMENT": "development",
+                "BKFLOW_DEFAULT_CALLBACK_KEY": "test-only-callback-key",
+                "APP_INTERNAL_TOKEN": "test-only-internal-token",
                 "CELERY_SEND_EVENTS": "false",
                 "DISABLE_REGISTER_BKFLOW_TO_BKNOTICE": "0",
                 "AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED": "false",

@@ -1,13 +1,12 @@
 """Interface 内的流程引用归属校验，不依赖用户可修改的流程树租户字段。"""
 
-from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
 
 def validate_template_references(space_id, pipeline_tree):
-    """多租户下校验嵌套子流程；单租户保留已有流程协议和引用行为。"""
-    if not settings.ENABLE_MULTI_TENANT_MODE:
+    """校验嵌套子流程模板均属于当前空间，不支持跨空间引用子流程。"""
+    if not isinstance(pipeline_tree, dict):
         return
     from bkflow.template.models import Template
 

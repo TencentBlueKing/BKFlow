@@ -65,7 +65,7 @@ Valid IANA timezone preferences take precedence in this order: internal `Bkflow-
 
 ## Credential encryption and rollback
 
-`BKFLOW_CREDENTIAL_CIPHER` selects writes: `AES` (default) or `SM4`. Existing AES format remains unchanged. SM4 uses BlueKing Python SDK 2.0.1 with SM4-GCM, a version prefix, random nonce, and authenticated ciphertext. Updated code reads both formats regardless of the selected write mode. Historical migrations retain the original `BaseCrypt` implementation.
+`BKFLOW_CREDENTIAL_CIPHER` selects writes: `SM4` (default) or `AES` (legacy compatibility). Existing AES format remains unchanged. SM4 uses BlueKing Python SDK 2.0.1 with SM4-GCM, a version prefix, random nonce, and authenticated ciphertext. Updated code reads both formats regardless of the selected write mode. Historical migrations retain the original `BaseCrypt` implementation.
 
 1. Retain `PRIVATE_SECRET` and deploy all credential readers/writers with AES selected. Verify existing credentials.
 2. Only after every module supports the new format, select SM4 for new and updated credentials.

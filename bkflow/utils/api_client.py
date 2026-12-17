@@ -33,6 +33,7 @@ from requests import Response
 from bkflow.exceptions import APIRequestError, ValidationError
 from bkflow.utils import jsonschema_compat as jsonschema
 from bkflow.utils.apigw import check_url_from_apigw
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
 
 logger = logging.getLogger("root")
 
@@ -87,7 +88,7 @@ class HttpRequestMixin:
         method: str,
         headers=None,
         data=None,
-        verify=False,
+        verify=None,
         cert=None,
         timeout=None,
         cookie=None,
@@ -95,6 +96,7 @@ class HttpRequestMixin:
         *args,
         **kwargs,
     ) -> HttpRequestResult:
+        verify = resolve_outbound_ssl_verify(verify)
 
         masked_data, masked_headers = {}, {}
         if isinstance(headers, dict) and "X-Bkapi-Authorization" in headers:
