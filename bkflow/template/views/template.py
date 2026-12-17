@@ -117,6 +117,7 @@ from bkflow.utils.pipeline import (
     build_default_pipeline_tree,
     replace_subprocess_version,
 )
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
 from bkflow.utils.validate import OutboundCallbackValidator
 from bkflow.utils.version import bump_custom
 from bkflow.utils.views import AdminModelViewSet, SimpleGenericViewSet, UserModelViewSet
@@ -970,8 +971,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
 
         verify_data = serializer.validated_data.copy()
         verify_data["url"] = verify_data.pop("endpoint")
-        # 兼容自签名/内网 Webhook；需要严格校验时显式开启 BKAPP_WEBHOOK_VERIFY_SSL。
-        verify_data["verify"] = getattr(settings, "WEBHOOK_VERIFY_SSL", False)
+        # 默认开启证书校验；自签名/内网 Webhook 可按需关闭 BKAPP_WEBHOOK_VERIFY_SSL 或开启 BKAPP_SKIP_OUTBOUND_SSL_VERIFY。
+        verify_data["verify"] = getattr(settings, "WEBHOOK_VERIFY_SSL", resolve_outbound_ssl_verify())
 
         valid_url, _allowed_domains = OutboundCallbackValidator.validate(verify_data["url"])
         if not valid_url:

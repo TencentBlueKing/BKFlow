@@ -40,4 +40,6 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 - `APP_INTERNAL_VALIDATION_SKIP`、`SKIP_APIGW_CHECK`：仅 `1`、`true`、`yes`、`on`（不区分大小写）表示开启，其他取值表示关闭。这两项仅用于本地开发或测试，生产环境请保持关闭。
 - `BK_APIGW_NETLOC_PATTERN`：自定义时，请确认正则只描述主机名，不含端口与路径。
+- `BKAPP_SKIP_OUTBOUND_SSL_VERIFY`：默认关闭（即所有出站 HTTP/HTTPS 请求默认开启 TLS 证书校验 `verify=True`，可通过标准环境变量 `REQUESTS_CA_BUNDLE` 指定内网可信根证书）；私有化自签证书环境如需跳过校验，可显式设为 `1`（Webhook 验证还可单独通过 `BKAPP_WEBHOOK_VERIFY_SSL` 控制）。
+- `BKFLOW_CREDENTIAL_CIPHER`：默认使用 `SM4`（SM4-GCM 随机 Nonce）写入新凭证，读取时自动兼容历史 AES 密文；如需在分步升级期间继续写入旧格式，可显式配置 `BKFLOW_CREDENTIAL_CIPHER=AES`。
 - 部署于内网且有特殊网络要求时，请按实际环境调整出站请求相关配置项。

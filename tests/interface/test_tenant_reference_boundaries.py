@@ -71,41 +71,40 @@ def reference_tree(template_id, converted=False, nested=False):
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("converted,nested", [(False, False), (True, False), (False, True), (True, True)])
-def test_nested_reference_scope_and_single_compatibility(templates, enabled, converted, nested):
-    """多租户拒绝嵌套越界，单租户保留旧引用行为。"""
+def test_nested_reference_scope_rejects_cross_space_in_both_modes(templates, enabled, converted, nested):
+    """单租户与多租户均拒绝跨空间引用子流程。"""
     own, other = templates
     with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
         validate_template_references(own.space_id, reference_tree(own.pk, converted, nested))
-        if enabled:
-            with pytest.raises(ValidationError):
-                validate_template_references(own.space_id, reference_tree(other.pk, converted, nested))
-        else:
+        with pytest.raises(ValidationError):
             validate_template_references(own.space_id, reference_tree(other.pk, converted, nested))
 
 
-@override_settings(ENABLE_MULTI_TENANT_MODE=True)
+@pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("invalid_id", [None, "${template}", True, -1, ""])
-def test_dynamic_reference_rejected(templates, invalid_id):
-    """多租户不能使用未固定归属的动态模板 ID。"""
-    with pytest.raises(ValidationError):
-        validate_template_references(templates[0].space_id, reference_tree(invalid_id))
-
-
-@override_settings(ENABLE_MULTI_TENANT_MODE=True)
-def test_deleted_or_same_tenant_other_space_reference_rejected(templates):
-    """租户相同仍不能跨空间引用，已删除模板也不能引用。"""
-    own, other = templates
-    Space.objects.filter(pk=other.space_id).update(tenant_id="a")
-    with pytest.raises(ValidationError):
-        validate_template_references(own.space_id, reference_tree(other.pk))
-    Template.objects.filter(pk=own.pk).update(is_deleted=True)
-    with pytest.raises(ValidationError):
-        validate_template_references(own.space_id, reference_tree(own.pk))
+def test_dynamic_reference_rejected(templates, enabled, invalid_id):
+    """单租户与多租户均不能使用未固定归属的动态模板 ID。"""
+    with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
+        with pytest.raises(ValidationError):
+            validate_template_references(templates[0].space_id, reference_tree(invalid_id))
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_existing_reference_index_obeys_tenant_boundary(templates, enabled):
-    """旧引用索引同样隔离，单租户列表仍展示原有引用信息。"""
+def test_deleted_or_same_tenant_other_space_reference_rejected(templates, enabled):
+    """租户相同仍不能跨空间引用，已删除模板也不能引用。"""
+    own, other = templates
+    Space.objects.filter(pk=other.space_id).update(tenant_id="a")
+    with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
+        with pytest.raises(ValidationError):
+            validate_template_references(own.space_id, reference_tree(other.pk))
+        Template.objects.filter(pk=own.pk).update(is_deleted=True)
+        with pytest.raises(ValidationError):
+            validate_template_references(own.space_id, reference_tree(own.pk))
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_existing_reference_index_obeys_space_boundary(templates, enabled):
+    """单租户与多租户下的引用索引同样拒绝跨空间引用。"""
     own, other = templates
     TemplateReference.objects.create(
         root_template_id=str(own.pk),
@@ -115,18 +114,16 @@ def test_existing_reference_index_obeys_tenant_boundary(templates, enabled):
         always_use_latest=False,
     )
     with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
-        if enabled:
-            with pytest.raises(ValidationError):
-                _ = own.subprocess_info
-        else:
-            assert own.subprocess_info[0]["subprocess_template_name"] == other.name
+        with pytest.raises(ValidationError):
+            _ = own.subprocess_info
 
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=False)
-def test_single_tenant_reference_validation_has_no_database_dependency(db, django_assert_num_queries):
-    """旧流程不新增查询，也不要求额外字段。"""
+def test_invalid_reference_rejected_before_database_query(db, django_assert_num_queries):
+    """非法动态模板 ID 在查询数据库前即被拦截。"""
     with django_assert_num_queries(0):
-        validate_template_references(None, reference_tree("${template}", converted=True, nested=True))
+        with pytest.raises(ValidationError):
+            validate_template_references(None, reference_tree("${template}", converted=True, nested=True))
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -145,7 +142,7 @@ def test_copy_keeps_old_snapshot_readable(templates, enabled):
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("serializer_class", [CreateTemplateSerializer, UpdateTemplateSerializer])
 def test_apigw_save_checks_converted_subprocess_reference(templates, enabled, serializer_class):
-    """网关实际序列化入口检查转换后的子流程，单租户旧保存仍可用。"""
+    """网关实际序列化入口在单租户与多租户下均拒绝跨空间子流程。"""
     own, other = templates
     tree = build_default_pipeline_tree()
     next(iter(tree["activities"].values()))["component"] = reference_tree(other.pk, converted=True)["activities"][
@@ -156,25 +153,21 @@ def test_apigw_save_checks_converted_subprocess_reference(templates, enabled, se
         context={"space_id": own.space_id, "request": SimpleNamespace(user=SimpleNamespace(username="admin"))},
     )
     with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
-        assert serializer.is_valid() is (not enabled), serializer.errors
-        if enabled:
-            assert "空间" in str(serializer.errors)
+        assert serializer.is_valid() is False, serializer.errors
+        assert "空间" in str(serializer.errors)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_debug_and_persisted_tree_recheck_existing_references(templates, enabled):
-    """旧流程和调试临时树都重新检查归属，单租户保留旧引用。"""
+    """已有模板快照与调试临时树在单租户与多租户下均校验子流程空间归属。"""
     own, other = templates
     tree = reference_tree(other.pk, converted=True, nested=True)
     TemplateSnapshot.objects.filter(pk=own.snapshot_id).update(data=tree)
     service = DebugService(own.pk, space_id=own.space_id, pipeline_tree=tree)
     with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
         for source in (own, service):
-            if enabled:
-                with pytest.raises(ValidationError):
-                    _ = source.pipeline_tree
-            else:
-                assert source.pipeline_tree == tree
+            with pytest.raises(ValidationError):
+                _ = source.pipeline_tree
 
 
 @pytest.mark.parametrize("enabled", [False, True])

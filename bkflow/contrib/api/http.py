@@ -24,6 +24,7 @@ import curlify
 import requests
 
 from bkflow.utils.handlers import handle_plain_log
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
 
 logger = logging.getLogger("component")
 
@@ -72,11 +73,12 @@ def _http_request(
     url,
     headers=None,
     data=None,
-    verify=False,
+    verify=None,
     cert=None,
     timeout=None,
     cookies=None,
 ):
+    verify = resolve_outbound_ssl_verify(verify)
     resp = requests.Response()
     request_id = None
 
@@ -226,11 +228,11 @@ def _http_request(
         logger.debug(
             "the request_id: `%s`. curl: `%s`",
             request_id,
-            handle_plain_log(curlify.to_curl(sanitized_request, verify=False)),
+            handle_plain_log(curlify.to_curl(sanitized_request, verify=bool(verify))),
         )
 
 
-def get(url, data, headers=None, verify=False, cert=None, timeout=None, cookies=None):
+def get(url, data, headers=None, verify=None, cert=None, timeout=None, cookies=None):
     if not headers:
         headers = _gen_header()
     return _http_request(
@@ -245,7 +247,7 @@ def get(url, data, headers=None, verify=False, cert=None, timeout=None, cookies=
     )
 
 
-def post(url, data, headers=None, verify=False, cert=None, timeout=None, cookies=None):
+def post(url, data, headers=None, verify=None, cert=None, timeout=None, cookies=None):
     if not headers:
         headers = _gen_header()
     return _http_request(
@@ -260,7 +262,7 @@ def post(url, data, headers=None, verify=False, cert=None, timeout=None, cookies
     )
 
 
-def put(url, data, headers=None, verify=False, cert=None, timeout=None, cookies=None):
+def put(url, data, headers=None, verify=None, cert=None, timeout=None, cookies=None):
     if not headers:
         headers = _gen_header()
     return _http_request(
@@ -275,7 +277,7 @@ def put(url, data, headers=None, verify=False, cert=None, timeout=None, cookies=
     )
 
 
-def delete(url, data, headers=None, verify=False, cert=None, timeout=None, cookies=None):
+def delete(url, data, headers=None, verify=None, cert=None, timeout=None, cookies=None):
     if not headers:
         headers = _gen_header()
     return _http_request(

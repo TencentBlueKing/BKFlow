@@ -36,6 +36,7 @@ from pipeline.utils.boolrule import BoolRule
 from requests import request
 
 from bkflow.pipeline_plugins.components.collections.base import BKFlowBaseService
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
 from bkflow.utils.validate import DomainValidator
 
 __group_name__ = _("蓝鲸服务(BK)")
@@ -148,8 +149,10 @@ class HttpRequestService(BKFlowBaseService):
         self.logger.info("send {} request to {}".format(method, url))
 
         try:
-            # 禁止自动跟随重定向，防止通过白名单域名 302 跳转访问内网或元数据地址。
-            response = request(method=method, url=url, verify=False, allow_redirects=False, **other)
+            # 禁止自动跟随重定向，默认开启证书校验（可通过 BKAPP_SKIP_OUTBOUND_SSL_VERIFY 开关关闭）。
+            response = request(
+                method=method, url=url, verify=resolve_outbound_ssl_verify(), allow_redirects=False, **other
+            )
         except Exception as e:
             err = _("请求异常，详细信息: {msg}").format(msg=e)
             self.logger.error(err.format(traceback.format_exc()))

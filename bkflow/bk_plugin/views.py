@@ -69,7 +69,7 @@ class BKPluginFilterSet(FilterSet):
 
     @staticmethod
     def filter_by_manager(queryset, name, value):
-        return queryset.filter(managers__contains=value)
+        return BKPlugin.objects.filter_by_manager(queryset, value)
 
     @staticmethod
     def filter_by_space_id(queryset, name, value):
@@ -122,7 +122,7 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
         query_serializer = AuthListQuerySerializer(data=request.query_params)
         query_serializer.is_valid(raise_exception=True)
         plugins = self.filter_queryset(self.get_queryset())
-        filtered_plugins = plugins.filter(managers__contains=request.user.username)
+        filtered_plugins = BKPlugin.objects.filter_by_manager(plugins, request.user.username)
         filtered_authorization = BKPluginAuthFilterSet(
             query_serializer.validated_data, queryset=BKPluginAuthorization.objects.all()
         ).qs
@@ -179,7 +179,7 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
         # 无论是否开启多租户，都必须先取对象并执行负责人对象权限；
         # 多租户下租户管理员也不能代管非本人负责的共享插件，单租户允许平台超管代管。
         plugin = self.get_object()
-        is_manager = request.user.username in plugin.managers
+        is_manager = isinstance(plugin.managers, list) and request.user.username in plugin.managers
         if self._tenant_enabled():
             if not is_manager:
                 from rest_framework.exceptions import PermissionDenied
@@ -222,5 +222,5 @@ class BKPluginViewSet(BKPluginTenantMixin, SimpleGenericViewSet):
         queryset = self.get_queryset()
         if self._tenant_enabled():
             queryset = queryset.filter(tenant_id=get_request_tenant_id(request))
-        is_manager = queryset.filter(managers__contains=request.user.username).exists()
+        is_manager = BKPlugin.objects.filter_by_manager(queryset, request.user.username).exists()
         return Response({"result": True, "message": None, "data": {"is_manager": is_manager}})

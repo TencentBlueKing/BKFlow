@@ -78,7 +78,7 @@ HTTP_CALL_REQUEST_ERR_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    verify=True,
                     allow_redirects=False,
                     data=b"body_token",
                     timeout=60,
@@ -118,7 +118,7 @@ HTTP_CALL_RESP_NOT_JSON_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    verify=True,
                     allow_redirects=False,
                     data=b"body_token",
                     timeout=60,
@@ -163,7 +163,7 @@ HTTP_CALL_RESP_STATUS_CODE_ERR_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    verify=True,
                     allow_redirects=False,
                     data=b"body_token",
                     timeout=60,
@@ -211,7 +211,7 @@ HTTP_CALL_EXP_TEST_ERR_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    verify=True,
                     allow_redirects=False,
                     data=b"body_token",
                     timeout=5,
@@ -259,7 +259,7 @@ HTTP_CALL_NO_HEADER_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    verify=True,
                     allow_redirects=False,
                     data=b"body_token",
                     headers={"Content-type": "application/json"},
@@ -310,7 +310,7 @@ HTTP_CALL_WITH_HEADER_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    verify=True,
                     allow_redirects=False,
                     data=b"body_token",
                     headers={"name2": "value2", "Content-type": "application/json", "name1": "value1"},
@@ -358,7 +358,7 @@ HTTP_CALL_EXP_FAIL_CASE = ComponentTestCase(
     schedule_call_assertion=[
         CallAssertion(
             func=HTTP_REQUEST,
-            calls=[Call(method="GET", url="url_token", verify=False, allow_redirects=False, timeout=60, headers={})],
+            calls=[Call(method="GET", url="url_token", verify=True, allow_redirects=False, timeout=60, headers={})],
         ),
         CallAssertion(func=HTTP_CALL_EXP_FAIL_BOOLRULE.test, calls=[Call(context={"resp": "json_token4"})]),
     ],
@@ -404,7 +404,7 @@ HTTP_CALL_EXP_SUCCESS_CASE = ComponentTestCase(
                 Call(
                     method="method_token",
                     url="url_token",
-                    verify=False,
+                    verify=True,
                     allow_redirects=False,
                     data=b"body_token",
                     timeout=60,
