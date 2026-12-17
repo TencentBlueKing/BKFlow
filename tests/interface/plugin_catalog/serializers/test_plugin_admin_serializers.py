@@ -90,7 +90,6 @@ class TestPluginListQuerySerializer:
         assert not ser.is_valid()
         assert "space_id" in ser.errors
 
-
 class TestPluginDisableReasonSerializer:
     """编辑未启用配置入参：原因字段名是 disable_reason。"""
 
@@ -115,30 +114,23 @@ class TestPluginDisableReasonSerializer:
         assert ser.validated_data.get("replace_plugin_id") is None
 
     def test_replace_plugin_id_accepts_null(self):
-        ser = PluginDisableReasonSerializer(
-            data={"space_id": SPACE_ID, "disable_reason": "原因", "replace_plugin_id": None}
-        )
+        ser = PluginDisableReasonSerializer(data={"space_id": SPACE_ID, "disable_reason": "原因", "replace_plugin_id": None})
 
         assert ser.is_valid(), ser.errors
         assert ser.validated_data["replace_plugin_id"] is None
 
     def test_replace_plugin_id_rejects_blank_string(self):
         """空串不是「不传」：不选建议替换插件时直接不传该字段（或传 null）。"""
-        ser = PluginDisableReasonSerializer(
-            data={"space_id": SPACE_ID, "disable_reason": "原因", "replace_plugin_id": ""}
-        )
+        ser = PluginDisableReasonSerializer(data={"space_id": SPACE_ID, "disable_reason": "原因", "replace_plugin_id": ""})
 
         assert not ser.is_valid()
         assert "replace_plugin_id" in ser.errors
 
     def test_replace_plugin_id_accepts_integer(self):
-        ser = PluginDisableReasonSerializer(
-            data={"space_id": SPACE_ID, "disable_reason": "原因", "replace_plugin_id": 12}
-        )
+        ser = PluginDisableReasonSerializer(data={"space_id": SPACE_ID, "disable_reason": "原因", "replace_plugin_id": 12})
 
         assert ser.is_valid(), ser.errors
         assert ser.validated_data["replace_plugin_id"] == 12
-
 
 ALL_SERIALIZERS = [
     PluginListQuerySerializer,

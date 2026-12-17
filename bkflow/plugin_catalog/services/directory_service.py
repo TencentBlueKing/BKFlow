@@ -51,6 +51,7 @@ class DirectoryService:
 
     REVISION_CONFIG = PluginCatalogRevisionConfig
 
+
     @classmethod
     def get_manage_data(cls, space_id):
         revision = (cls._get_revision_value(space_id) or {}).get("directory_revision", 0)
@@ -93,6 +94,7 @@ class DirectoryService:
     @classmethod
     def _get_revision_value(cls, space_id):
         return SpaceConfig.get_config(space_id=space_id, config_name=cls.REVISION_CONFIG.name)
+
 
     @classmethod
     def save_manage_data(

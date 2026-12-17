@@ -53,9 +53,7 @@ class PluginMigrationService:
 
     @classmethod
     def is_ready(cls, space_id):
-        status = cls.get_status(space_id)
-        if not isinstance(status, dict):
-            return False
+        status = cls.get_status(space_id) or {}
         return bool(status.get("ready"))
 
     # 旧配置「过滤方式」的展示文案

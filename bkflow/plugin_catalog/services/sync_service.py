@@ -588,6 +588,7 @@ class PluginSyncService:
             if isinstance(space_config.json_value, dict) and space_config.json_value.get("ready"):
                 yield space_config.space_id
 
+
     @classmethod
     def current_config_generation(cls, space_id):
         """

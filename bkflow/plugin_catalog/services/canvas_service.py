@@ -33,7 +33,6 @@ from bkflow.utils.strings import pinyin_sort_key
 
 logger = logging.getLogger(__name__)
 
-
 class PluginCanvasService:
     """
     画布统一选择列表：供流程画布「选择插件」面板使用，只返回可用(visible)的插件。
@@ -157,6 +156,7 @@ class PluginCanvasService:
         for item in results:
             item.pop("publish_time", None)
             item.pop("_entry_id", None)
+
 
     # 插件目录的 plugin_type -> PluginSchemaService 内部的 plugin_type
     SCHEMA_TYPE_MAP = {
