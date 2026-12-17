@@ -17,10 +17,12 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import runpy
 from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from django.db.models import BinaryField, Value
 from django.utils import timezone
 from pipeline.core.constants import PE
 from pipeline.eri.models import CallbackData, Data, LogEntry, Node, Process, State
@@ -36,9 +38,39 @@ from bkflow.task.models import (
     TaskInstance,
     TaskMockData,
     TaskOperationRecord,
+    TaskSnapshot,
     TaskTreeInfo,
 )
 from bkflow.utils.pipeline import build_default_pipeline_tree
+
+
+@pytest.mark.parametrize(
+    "raw, enabled",
+    [(None, False), ("false", False), ("0", False), ("", False), ("invalid", False), ("1", True), (" True ", True)],
+)
+def test_clean_switch_from_env(monkeypatch, settings, raw, enabled):
+    """直接验证环境变量解析及定时任务入口，关闭时不得触发清理。"""
+    if raw is None:
+        monkeypatch.delenv("ENABLE_CLEAN_TASK", raising=False)
+    else:
+        monkeypatch.setenv("ENABLE_CLEAN_TASK", raw)
+    monkeypatch.setenv("CLEAN_TASK_NODE_BATCH_NUM", "5000")
+    settings.ENABLE_CLEAN_TASK = runpy.run_module("env")["ENABLE_CLEAN_TASK"]
+    assert settings.ENABLE_CLEAN_TASK is enabled
+    with patch("bkflow.contrib.expired_cleaner.tasks.delete_expired_data") as delete:
+        clean_task()
+        assert delete.call_count == int(enabled)
+
+
+@pytest.mark.parametrize("raw, expected", [("", 5000), ("bad", 5000), ("0", 5000), ("-1", 5000), ("2", 2)])
+def test_node_batch_size_from_env(monkeypatch, raw, expected):
+    """非法批量数回退到默认值并告警，分块不能跳过任何节点。"""
+    monkeypatch.setenv("CLEAN_TASK_NODE_BATCH_NUM", raw)
+    with patch("logging.Logger.warning") as warn:
+        size = runpy.run_module("env")["CLEAN_TASK_NODE_BATCH_NUM"]
+    assert size == expected
+    assert any("CLEAN_TASK_NODE_BATCH_NUM" in call.args for call in warn.call_args_list) == (expected == 5000)
+    assert sum(chunk_data([1, 2, 3], size, len)) == 3
 
 
 @pytest.mark.django_db(transaction=True)
@@ -97,6 +129,7 @@ class TestExpiredCleaner:
 
         # 验证数据已被删除
         assert not TaskInstance.objects.filter(id=task_instance.id).exists()
+        assert not TaskSnapshot.objects.filter(pk=task_instance.snapshot_id).exists()
         assert not TaskMockData.objects.filter(id=task_mock_data.id).exists()
         assert not TaskOperationRecord.objects.filter(id=task_operation_record.id).exists()
 
@@ -153,6 +186,10 @@ class TestExpiredCleaner:
         assert clone.data == original
         assert clone.execution_data["id"] == clone.instance_id
 
+        TaskInstance.objects.filter(pk=clone.pk).update(create_time=cutoff - timedelta(days=1), is_finished=True)
+        delete_expired_data(cutoff)
+        assert not TaskSnapshot.objects.filter(pk=task.snapshot_id).exists()
+
     @pytest.mark.parametrize("cached", [True, False])
     def test_clean_preserves_execution_snapshot_referenced_by_another_task(self, cached):
         """历史克隆任务误引用其他任务的执行快照时，不删除其快照和节点。"""
@@ -205,3 +242,51 @@ class TestExpiredCleaner:
         assert not State.objects.filter(root_id=task.instance_id).exists()
         assert not Process.objects.filter(root_pipeline_id=task.instance_id).exists()
         assert not TaskTreeInfo.objects.filter(pk=task.tree_info_id).exists()
+
+    @pytest.mark.parametrize("broken", ["missing_field", "compressed", "invalid_cache"])
+    def test_bad_tree_does_not_block_batch(self, broken):
+        """损坏的树不能阻塞同批任务，解析失败时仅使用可靠的节点来源。"""
+        good, bad, recent = (
+            TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+            for _ in range(3)
+        )
+        cutoff = timezone.now() - timedelta(days=180)
+        TaskInstance.objects.filter(pk__in=[good.pk, bad.pk]).update(
+            create_time=cutoff - timedelta(days=1), is_finished=True
+        )
+        recent_node = recent.execution_data[PE.start_event]["id"]
+        good_node = good.execution_data[PE.start_event]["id"]
+        for node_id in (good_node, recent_node, "runtime", "current"):
+            Node.objects.create(node_id=node_id, detail="{}")
+        State.objects.create(node_id="runtime", root_id=bad.instance_id, name="FINISHED", version="v")
+        Process.objects.create(root_pipeline_id=bad.instance_id, current_node_id="current", priority=1)
+        snapshots = TaskExecutionSnapshot.objects.filter(pk=bad.execution_snapshot_id)
+        if broken == "compressed":
+            snapshots.update(data=Value(b"broken", output_field=BinaryField()))
+        elif broken == "missing_field":
+            snapshots.update(data={"id": bad.instance_id, PE.start_event: {"id": recent_node}})
+        else:
+            bad.calculate_tree_info()
+            TaskTreeInfo.objects.filter(pk=bad.tree_info_id).update(data={"node_id_set": "bad"})
+            Node.objects.create(node_id=bad.execution_data[PE.start_event]["id"], detail="{}")
+
+        with patch("bkflow.contrib.expired_cleaner.utils.logger.warning") as warn:
+            delete_expired_data(cutoff)
+
+        warn.assert_called()
+        assert list(TaskInstance.objects.values_list("pk", flat=True)) == [recent.pk]
+        assert list(Node.objects.values_list("node_id", flat=True)) == [recent_node]
+        assert list(TaskSnapshot.objects.values_list("pk", flat=True)) == [recent.snapshot_id]
+
+    def test_clean_preserves_late_snapshot_reference(self):
+        """选中候选后新增的克隆仍可读取原始快照，清理完成后不能再克隆已删任务。"""
+        task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        cutoff = timezone.now() - timedelta(days=180)
+        TaskInstance.objects.filter(pk=task.pk).update(create_time=cutoff - timedelta(days=1), is_finished=True)
+        batch = get_expired_data(cutoff)
+        clone = task.clone(creator="tester", name="late")
+        with patch("bkflow.contrib.expired_cleaner.utils.get_expired_data", return_value=batch):
+            delete_expired_data(cutoff)
+        assert clone.data["id"] == task.instance_id
+        with pytest.raises(TaskInstance.DoesNotExist):
+            task.clone(creator="tester", name="stale")

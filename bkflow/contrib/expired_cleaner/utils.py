@@ -18,10 +18,11 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import logging
+import zlib
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import BinaryField, Exists, ExpressionWrapper, F, OuterRef, Q
 from pipeline.eri.models import (
     CallbackData,
     ContextOutputs,
@@ -42,6 +43,7 @@ from bkflow.task.models import (
     TaskInstance,
     TaskMockData,
     TaskOperationRecord,
+    TaskSnapshot,
     TaskTreeInfo,
     TimeoutNodeConfig,
 )
@@ -53,11 +55,37 @@ def chunk_data(data, chunk_size, func, *args, **kwargs):
     return [(func)(data[i : i + chunk_size], *args, **kwargs) for i in range(0, len(data), chunk_size)]
 
 
+def _iter_tree_data(queryset):
+    """逐条解码压缩字段，防止单条坏数据在 ORM 构造整批对象时中断查询。"""
+    field = queryset.model._meta.get_field("data")
+    raw_data = ExpressionWrapper(F("data"), output_field=BinaryField())
+    for pk, raw in queryset.values_list("pk", raw_data).iterator(chunk_size=20):
+        try:
+            data = field.to_python(raw)
+        except (zlib.error, ValueError, TypeError, RecursionError):
+            logger.warning("Cannot decode %s id=%s, skipping tree data", queryset.model.__name__, pk)
+            continue
+        if not isinstance(data, dict):
+            logger.warning("Invalid tree data in %s id=%s", queryset.model.__name__, pk)
+            continue
+        yield pk, data
+
+
+def _valid_node_ids(ids):
+    """只接受非空字符串节点 ID，避免异常缓存被当成字符序列。"""
+    return isinstance(ids, (list, set)) and bool(ids) and all(isinstance(node, str) and node for node in ids)
+
+
 def _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids):
     """优先使用预计算的节点集合，旧任务从执行树递归提取子流程节点。"""
     root_ids = [task.instance_id for task in tasks]
     node_ids = set(root_ids)
-    cached = {info.id: (info.data or {}).get("node_id_set") for info in tree_infos}
+    cached = {}
+    for pk, data in _iter_tree_data(tree_infos):
+        if _valid_node_ids(data.get("node_id_set")):
+            cached[pk] = data["node_id_set"]
+        else:
+            logger.warning("Invalid node cache in TaskTreeInfo id=%s, using execution snapshot", pk)
     missing = {}
     for task in tasks:
         # 旧克隆可能从其他实例的执行快照生成了缓存，不能据此删除节点。
@@ -68,11 +96,22 @@ def _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids):
         elif task.execution_snapshot_id:
             missing[task.execution_snapshot_id] = task
 
-    for snapshot in execution_snapshots.filter(pk__in=missing).iterator():
-        task = missing[snapshot.pk]
-        # 旧版克隆可能写入错误的快照表，不能用其他实例的流程树清理节点。
-        if snapshot.data and snapshot.data.get("id") == task.instance_id:
-            task._get_node_id_set(node_ids, snapshot.data)
+    for pk, data in _iter_tree_data(execution_snapshots.filter(pk__in=missing)):
+        task = missing[pk]
+        if data.get("id") != task.instance_id:
+            logger.warning("Execution snapshot id=%s does not match task id=%s", pk, task.pk)
+            continue
+        # 先在独立集合中解析，失败时不能使用半棵树中的节点 ID。
+        parsed = set()
+        try:
+            task._get_node_id_set(parsed, data)
+        except (KeyError, TypeError, AttributeError, IndexError, RecursionError):
+            logger.warning("Malformed execution tree for task id=%s, using runtime nodes", task.pk)
+            continue
+        if _valid_node_ids(parsed):
+            node_ids.update(parsed)
+        else:
+            logger.warning("Invalid node IDs for task id=%s, using runtime nodes", task.pk)
 
     # 兼容快照缺失的历史任务，并补充运行时生成的节点。
     node_ids.update(State.objects.filter(root_id__in=root_ids).values_list("node_id", flat=True))
@@ -103,7 +142,7 @@ def get_expired_data(expired_time):
     task_operation_record = TaskOperationRecord.objects.filter(instance_id__in=task_ids)
     task_mock_data = TaskMockData.objects.filter(taskflow_id__in=task_ids)
 
-    # 原始快照由克隆任务共享，只清理本批任务独占的执行快照。
+    # 避免旧克隆误引用其他任务的执行快照。
     shared_ids = set(
         TaskInstance.objects.filter(execution_snapshot_id__in=execution_snapshot_ids)
         .exclude(pk__in=task_ids)
@@ -115,6 +154,9 @@ def get_expired_data(expired_time):
     node_ids = _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids)
     logger.info("batch cleaning %s nodes", len(node_ids))
 
+    # 删除任务后再检查原始快照的引用，范围仅限本批候选，包含软删除任务的引用。
+    snapshot_ids = {task.snapshot_id for task in tasks if task.snapshot_id}
+    references = TaskInstance.objects.filter(snapshot_id=OuterRef("pk"))
     expired_data = {
         "task_execution_snapshot": execution_snapshots,
         "tree_info": tree_infos,
@@ -125,6 +167,7 @@ def get_expired_data(expired_time):
         "task_mock_data": task_mock_data,
         "process": Process.objects.filter(root_pipeline_id__in=task_instance_ids),
         "task_instance": TaskInstance.objects.filter(pk__in=task_ids),
+        "task_snapshot": TaskSnapshot.objects.filter(~Exists(references), pk__in=snapshot_ids),
     }
 
     chunk_size = settings.CLEAN_TASK_NODE_BATCH_NUM

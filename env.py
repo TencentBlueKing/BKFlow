@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import json
+import logging
 import os
 from base64 import urlsafe_b64encode
 from hashlib import sha256
@@ -31,6 +32,18 @@ def _env_bool(name, default=False):
     """解析布尔环境变量，避免字符串 ``"0"`` 被当成真值。"""
     raw = os.getenv(name)
     return default if raw is None else raw.strip().lower() in _TRUE_ENV_VALUES
+
+
+def _positive_batch_size(name, default):
+    """批量大小必须为正整数，非法配置不影响服务启动。"""
+    try:
+        value = int(os.getenv(name, default))
+        if value > 0:
+            return value
+    except ValueError:
+        pass
+    logging.getLogger(__name__).warning("%s must be a positive integer, using %s", name, default)
+    return default
 
 
 ENGINE_ADMIN_CROSS_SPACE_COMPAT = _env_bool("ENGINE_ADMIN_CROSS_SPACE_COMPAT", True)
@@ -308,10 +321,10 @@ USE_PYINSTRUMENT = os.getenv("USE_PYINSTRUMENT", False)
 CLEAN_TASK_BATCH_NUM = os.getenv("CLEAN_TASK_BATCH_NUM", 200)
 
 # 清理节点批量数目
-CLEAN_TASK_NODE_BATCH_NUM = int(os.getenv("CLEAN_TASK_NODE_BATCH_NUM", 5000))
+CLEAN_TASK_NODE_BATCH_NUM = _positive_batch_size("CLEAN_TASK_NODE_BATCH_NUM", 5000)
 
 # 是否开启清理任务 默认关闭
-ENABLE_CLEAN_TASK = os.getenv("ENABLE_CLEAN_TASK", False)
+ENABLE_CLEAN_TASK = _env_bool("ENABLE_CLEAN_TASK")
 
 # 默认清理所有过期任务，开启保护后只清理已完成或已撤销的任务
 CLEAN_TASK_SKIP_UNFINISHED = os.getenv("CLEAN_TASK_SKIP_UNFINISHED", "false").strip().lower() in ("true", "1")
