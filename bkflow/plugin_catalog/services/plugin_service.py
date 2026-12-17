@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 # 未提供该参数（区别于显式传 None="未分类"）的哨兵值
 UNSET = object()
 
+
 def _filter_options_key(
     space_id,
     directory_id=None,
@@ -94,6 +95,7 @@ ALLOWED_TRANSITIONS = {
     PluginCatalogStatus.DISABLED: {PluginCatalogStatus.ENABLE},
     PluginCatalogStatus.EXPIRED: set(),
 }
+
 
 class PluginService:
     """
@@ -600,7 +602,6 @@ class PluginService:
         for parent_id, children in child_ids.items():
             counts[parent_id] = counts.get(parent_id, 0) + sum(counts.get(cid, 0) for cid in children)
         return counts
-
 
     # --------------------------------------------------------------- 基础工具 ----
 

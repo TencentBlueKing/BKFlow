@@ -21,7 +21,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
-from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
 
 from bkflow.apigw.serializers.plugin import (
     GetPluginSchemaSerializer,
@@ -88,7 +88,7 @@ class TestGetPluginSchemaSerializer:
         assert ser.is_valid()
 
 
-class TestListPluginsView(SimpleTestCase):
+class TestListPluginsView(TestCase):
     def setUp(self):
         self.factory = RequestFactory()
 
