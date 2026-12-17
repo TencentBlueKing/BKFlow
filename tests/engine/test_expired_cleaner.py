@@ -34,12 +34,14 @@ from bkflow.contrib.expired_cleaner.utils import (
     get_expired_data,
 )
 from bkflow.task.models import (
+    AutoRetryNodeStrategy,
     TaskExecutionSnapshot,
     TaskInstance,
     TaskMockData,
     TaskOperationRecord,
     TaskSnapshot,
     TaskTreeInfo,
+    TimeoutNodeConfig,
 )
 from bkflow.utils.pipeline import build_default_pipeline_tree
 
@@ -210,8 +212,8 @@ class TestExpiredCleaner:
         assert recent.execution_data["id"] == recent.instance_id
         assert Node.objects.filter(node_id=node_id).exists()
 
-    @pytest.mark.parametrize("cached", [True, False])
-    def test_clean_all_pipeline_nodes(self, settings, cached):
+    @pytest.mark.parametrize("source", ["snapshot", "cache_and_snapshot", "cache_and_runtime"])
+    def test_clean_all_pipeline_nodes(self, settings, source):
         """使用预计算节点或递归执行树，跨批清理历史节点、子流程和根节点。"""
         settings.CLEAN_TASK_NODE_BATCH_NUM = 2
         task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
@@ -221,9 +223,13 @@ class TestExpiredCleaner:
         snapshot = task.execution_snapshot
         snapshot.data = tree
         snapshot.save()
-        if cached:
+        if source != "snapshot":
             task.calculate_tree_info()
+        if source == "cache_and_runtime":
             snapshot.delete()
+            # 快照丢失时，用运行记录确认历史节点和子流程的归属。
+            for node_id in task.node_id_set:
+                State.objects.create(node_id=node_id, root_id=task.instance_id, name="FINISHED", version="v")
         cutoff = timezone.now() - timedelta(days=180)
         TaskInstance.objects.filter(pk=task.pk).update(create_time=cutoff - timedelta(days=1), is_finished=True)
         current = tree[PE.end_event]["id"]
@@ -303,6 +309,10 @@ class TestExpiredCleaner:
         cutoff = timezone.now() - timedelta(days=180)
         old_node = old.execution_data[PE.start_event]["id"]
         active_node = active.instance_id if owner == "root" else active.execution_data[PE.start_event]["id"]
+        # 即使缓存和执行树同时错指其他流程，明确的归属记录仍应优先。
+        snapshot = old.execution_snapshot
+        snapshot.data[PE.end_event]["id"] = active_node
+        snapshot.save()
         cache = TaskTreeInfo.objects.create(data={"node_id_set": [old_node, active_node]})
         TaskInstance.objects.filter(pk=old.pk).update(
             create_time=cutoff - timedelta(days=1), is_finished=True, tree_info_id=cache.pk
@@ -350,3 +360,69 @@ class TestExpiredCleaner:
 
         assert not TaskInstance.objects.filter(pk=old.pk).exists()
         assert TaskExecutionSnapshot.objects.filter(pk=snapshot_id).exists()
+
+    @pytest.mark.parametrize("missing_snapshot", [False, True])
+    def test_clean_preserves_unstarted_foreign_nodes(self, settings, missing_snapshot):
+        """缓存混入未启动任务的节点时，保留其数据和创建时生成的重试、超时配置。"""
+        settings.CLEAN_TASK_SKIP_UNFINISHED = True
+        tasks = []
+        for _ in range(2):
+            tree = build_default_pipeline_tree()
+            activity = next(iter(tree[PE.activities].values()))
+            activity["auto_retry"] = {"enable": True, "times": 2, "interval": 5}
+            activity["timeout_config"] = {"enable": True, "action": "forced_fail", "seconds": 120}
+            tasks.append(TaskInstance.objects.create_instance(space_id=1, pipeline_tree=tree))
+        old, recent = tasks
+        old_node, recent_node = (next(iter(task.execution_data[PE.activities])) for task in tasks)
+        for model in (AutoRetryNodeStrategy, TimeoutNodeConfig):
+            assert set(model.objects.values_list("node_id", flat=True)) == {old_node, recent_node}
+        foreign_event = recent.execution_data[PE.end_event]["id"]
+        cache = TaskTreeInfo.objects.create(data={"node_id_set": [old_node, recent_node, foreign_event]})
+        cutoff = timezone.now() - timedelta(days=180)
+        TaskInstance.objects.filter(pk=old.pk).update(
+            create_time=cutoff - timedelta(days=1), is_finished=True, tree_info_id=cache.pk
+        )
+        if missing_snapshot:
+            old.execution_snapshot.delete()
+        else:
+            # 错误的执行树也不能覆盖重试、超时配置中记录的真实归属。
+            snapshot = old.execution_snapshot
+            snapshot.data[PE.start_event]["id"] = recent_node
+            snapshot.save()
+        for node_id in (old_node, recent_node, foreign_event):
+            Node.objects.create(node_id=node_id, detail="{}")
+        assert not State.objects.filter(node_id__in=[recent_node, foreign_event]).exists()
+
+        delete_expired_data(cutoff)
+
+        for model in (AutoRetryNodeStrategy, TimeoutNodeConfig):
+            assert list(model.objects.values_list("node_id", flat=True)) == [recent_node]
+        assert set(Node.objects.values_list("node_id", flat=True)) == {recent_node, foreign_event}
+
+    @pytest.mark.parametrize("late_reference", [False, True])
+    def test_clean_shared_tree_info(self, late_reference):
+        """保留其他任务引用的流程树缓存，最后一个引用被清理后才回收。"""
+        old, recent = (
+            TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+            for _ in range(2)
+        )
+        recent.calculate_tree_info()
+        node_ids = recent.node_id_set
+        cache_id = recent.tree_info_id
+        cutoff = timezone.now() - timedelta(days=180)
+        TaskInstance.objects.filter(pk=old.pk).update(
+            create_time=cutoff - timedelta(days=1), is_finished=True, tree_info_id=cache_id
+        )
+        if late_reference:
+            TaskInstance.objects.filter(pk=recent.pk).update(tree_info_id=None)
+        batch = get_expired_data(cutoff)
+        if late_reference:
+            TaskInstance.objects.filter(pk=recent.pk).update(tree_info_id=cache_id)
+        with patch("bkflow.contrib.expired_cleaner.utils.get_expired_data", return_value=batch):
+            delete_expired_data(cutoff)
+
+        recent.refresh_from_db()
+        assert recent.node_id_set == node_ids
+        TaskInstance.objects.filter(pk=recent.pk).update(create_time=cutoff - timedelta(days=1), is_finished=True)
+        delete_expired_data(cutoff)
+        assert not TaskTreeInfo.objects.filter(pk=cache_id).exists()

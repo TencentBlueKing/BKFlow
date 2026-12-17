@@ -90,29 +90,42 @@ def _exclude_foreign_nodes(node_ids, root_ids):
         foreign.update(roots.order_by().values_list("instance_id", flat=True))
         processes = Process.objects.filter(current_node_id__in=batch).exclude(root_pipeline_id__in=[*root_ids, ""])
         foreign.update(processes.values_list("current_node_id", flat=True))
+        for model in (AutoRetryNodeStrategy, TimeoutNodeConfig):
+            configs = model.objects.filter(node_id__in=batch).exclude(root_pipeline_id__in=root_ids)
+            foreign.update(configs.values_list("node_id", flat=True))
     if foreign:
         logger.warning("Skipping %s nodes owned by other tasks, sample=%s", len(foreign), sorted(foreign)[:5])
     return list(node_ids - foreign)
 
 
 def _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids):
-    """优先使用预计算的节点集合，旧任务从执行树递归提取子流程节点。"""
+    """用流程归属和执行快照核对缓存，不依赖缓存单独判定节点归属。"""
     root_ids = [task.instance_id for task in tasks]
     node_ids = set(root_ids)
+    node_ids.update(State.objects.filter(root_id__in=root_ids).values_list("node_id", flat=True))
+    node_ids.update(Process.objects.filter(root_pipeline_id__in=root_ids).values_list("current_node_id", flat=True))
+    node_ids.discard("")
+    for model in (AutoRetryNodeStrategy, TimeoutNodeConfig):
+        node_ids.update(model.objects.filter(root_pipeline_id__in=root_ids).values_list("node_id", flat=True))
+
     cached = {}
     for pk, data in _iter_tree_data(tree_infos):
         if _valid_node_ids(data.get("node_id_set")):
-            cached[pk] = data["node_id_set"]
+            cached[pk] = set(data["node_id_set"])
         else:
             logger.warning("Invalid node cache in TaskTreeInfo id=%s, using execution snapshot", pk)
+    cached_nodes = set()
     missing = {}
     for task in tasks:
         # 旧克隆可能从其他实例的执行快照生成了缓存，不能据此删除节点。
         if task.execution_snapshot_id in shared_ids:
             continue
-        if cached.get(task.tree_info_id):
-            node_ids.update(cached[task.tree_info_id])
-        elif task.execution_snapshot_id:
+        cached_ids = cached.get(task.tree_info_id)
+        if cached_ids:
+            cached_nodes.update(cached_ids)
+            if cached_ids.issubset(node_ids):
+                continue
+        if task.execution_snapshot_id:
             missing[task.execution_snapshot_id] = task
 
     for pk, data in _iter_tree_data(execution_snapshots.filter(pk__in=missing)):
@@ -132,10 +145,9 @@ def _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids):
         else:
             logger.warning("Invalid node IDs for task id=%s, using runtime nodes", task.pk)
 
-    # 兼容快照缺失的历史任务，并补充运行时生成的节点。
-    node_ids.update(State.objects.filter(root_id__in=root_ids).values_list("node_id", flat=True))
-    node_ids.update(Process.objects.filter(root_pipeline_id__in=root_ids).values_list("current_node_id", flat=True))
-    node_ids.discard("")
+    unverified = cached_nodes - node_ids
+    if unverified:
+        logger.warning("Skipping %s unverified cached nodes", len(unverified))
     return _exclude_foreign_nodes(node_ids, root_ids)
 
 
@@ -173,6 +185,13 @@ def get_expired_data(expired_time):
         .values_list("execution_snapshot_id", flat=True)
     )
     execution_snapshots = TaskExecutionSnapshot.objects.filter(pk__in=execution_snapshot_ids).exclude(pk__in=shared_ids)
+    # 批次外仍在使用的缓存不参与节点解析。固定候选，避免清理后创建的同 ID 记录。
+    tree_references = TaskInstance.objects.filter(tree_info_id=OuterRef("pk"))
+    tree_info_ids = list(
+        TaskTreeInfo.objects.filter(pk__in=tree_info_ids)
+        .filter(~Exists(tree_references.exclude(pk__in=task_ids)))
+        .values_list("pk", flat=True)
+    )
     tree_infos = TaskTreeInfo.objects.filter(pk__in=tree_info_ids)
     node_ids = _collect_node_ids(tasks, tree_infos, execution_snapshots, shared_ids)
     logger.info("batch cleaning %s nodes", len(node_ids))
@@ -182,7 +201,6 @@ def get_expired_data(expired_time):
     references = TaskInstance.objects.filter(snapshot_id=OuterRef("pk"))
     execution_references = TaskInstance.objects.filter(execution_snapshot_id=OuterRef("pk"))
     expired_data = {
-        "tree_info": tree_infos,
         "callbackdata": CallbackData.objects.filter(node_id__in=node_ids),
         "context_value": context_value,
         "context_outputs": context_outputs,
@@ -190,6 +208,7 @@ def get_expired_data(expired_time):
         "task_mock_data": task_mock_data,
         "process": Process.objects.filter(root_pipeline_id__in=task_instance_ids),
         "task_instance": TaskInstance.objects.filter(pk__in=task_ids),
+        "tree_info": tree_infos.filter(~Exists(tree_references)),
         "task_execution_snapshot": execution_snapshots.filter(~Exists(execution_references)),
         "task_snapshot": TaskSnapshot.objects.filter(~Exists(references), pk__in=snapshot_ids),
     }
@@ -203,10 +222,9 @@ def get_expired_data(expired_time):
     execution_data_list = chunk_data(node_ids, chunk_size, lambda x: ExecutionData.objects.filter(node_id__in=x))
     schedules_list = chunk_data(node_ids, chunk_size, lambda x: Schedule.objects.filter(node_id__in=x))
 
-    retry_node_list = chunk_data(node_ids, chunk_size, lambda x: AutoRetryNodeStrategy.objects.filter(node_id__in=x))
-    timeout_node_list = chunk_data(node_ids, chunk_size, lambda x: TimeoutNodeConfig.objects.filter(node_id__in=x))
-
-    # 将一对一 和 一对多的分开返回 便于删除时区分
+    # 策略在任务创建时就已写入。保留分块，同时在删除时限定所属流程。
+    retries = AutoRetryNodeStrategy.objects.filter(root_pipeline_id__in=task_instance_ids)
+    timeouts = TimeoutNodeConfig.objects.filter(root_pipeline_id__in=task_instance_ids)
     expired_batch_data = {
         "log_entry_list": chunk_data(node_ids, chunk_size, lambda x: LogEntry.objects.filter(node_id__in=x)),
         "nodes_list": nodes_list,
@@ -215,8 +233,8 @@ def get_expired_data(expired_time):
         "execution_history_list": execution_history_list,
         "execution_data_list": execution_data_list,
         "schedules_list": schedules_list,
-        "retry_node_list": retry_node_list,
-        "timeout_node_list": timeout_node_list,
+        "retry_node_list": chunk_data(node_ids, chunk_size, lambda x: retries.filter(node_id__in=x)),
+        "timeout_node_list": chunk_data(node_ids, chunk_size, lambda x: timeouts.filter(node_id__in=x)),
     }
     return expired_data, expired_batch_data
 
