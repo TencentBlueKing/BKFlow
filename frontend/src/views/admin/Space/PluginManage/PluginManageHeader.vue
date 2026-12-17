@@ -89,15 +89,16 @@ export default {
     justify-content: space-between;
     height: 52px;
     padding: 0 0 0 16px;
-    background: #fff;
-    box-shadow: 0 2px 4px 0 rgba(25, 25, 41, 0.08);
+    background: var(--bg-container);
+    box-shadow: 0 1px 2px 0 rgba(25, 25, 41, 0.02);
     position: relative;
     z-index: 1;
     flex-shrink: 0;
 
     .header-title {
         font-size: 16px;
-        color: #313238;
+        line-height: 24px;
+        color: var(--text-strong);
     }
 
     .header-right {
@@ -112,17 +113,17 @@ export default {
             gap: 1px;
             height: 100%;
             padding: 0 16px;
-            border-left: 1px solid #e4e9f2;
+            border-left: 1px solid var(--border-strong);
             cursor: pointer;
             .new-icon {
                 font-size: 20px;
-                color: #111214;
+                color: var(--text-strong);
             }
 
             .entry-text {
                 font-size: 12px;
                 line-height: 20px;
-                color: #111214;
+                color: var(--text-strong);
             }
         }
     }

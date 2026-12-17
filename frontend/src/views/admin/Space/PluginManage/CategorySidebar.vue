@@ -41,13 +41,13 @@
         v-if=" categories.length > 0"
         class="cate-divider" />
       <div
-        v-bkloading="{ isLoading: loading, color: '#f2f6fc' }"
+        v-bkloading="{ isLoading: loading, color: '#f1f6fe' }"
         class="cate-tree">
         <div
           v-for="node in visibleNodes"
           :key="node.id"
           :class="['cate-node', `is-level-${node.level}`, { active: node.id === selected }]"
-          @click="$emit('select', node.id)">
+          @click="handleNodeClick(node)">
           <i
             v-if="node.level === 1 && node.hasChildren"
             :class="['bk-icon', 'node-expand-icon', expandedIds.includes(node.id) ? 'icon-down-shape' : 'icon-right-shape']"
@@ -146,10 +146,31 @@ export default {
     },
   },
   methods: {
+    isExpanded(id) {
+      return this.expandedIds.includes(id);
+    },
+    expandNode(id) {
+      if (!this.expandedIds.includes(id)) {
+        this.expandedIds = [...this.expandedIds, id];
+      }
+    },
+    collapseNode(id) {
+      this.expandedIds = this.expandedIds.filter(item => item !== id);
+    },
+    handleNodeClick(node) {
+      this.$emit('select', node.id);
+      // 折叠态点击整行：选中并展开；展开态点击整行只选中
+      if (node.hasChildren && !this.isExpanded(node.id)) {
+        this.expandNode(node.id);
+      }
+    },
     handleToggleExpand(node) {
-      this.expandedIds = this.expandedIds.includes(node.id)
-        ? this.expandedIds.filter(id => id !== node.id)
-        : [...this.expandedIds, node.id];
+      if (this.isExpanded(node.id)) {
+        this.collapseNode(node.id);
+        return;
+      }
+      this.expandNode(node.id);
+      this.$emit('select', node.id);
     },
   },
 };
@@ -159,19 +180,16 @@ export default {
 .plugin-sidebar {
     display: flex;
     flex-direction: column;
-    width: 240px;
+    width: 210px;
     flex-shrink: 0;
     height: 100%;
-    background: #f2f6fc;
-    border-radius: 2px;
+    background: var(--bg-page);
     overflow: hidden;
 
     .sidebar-top {
         display: flex;
         flex-direction: column;
         gap: 8px;
-        margin-top: 16px;
-        padding: 0 16px;
         .batch-btn {
             width: 100%;
             height: 32px;
@@ -179,7 +197,15 @@ export default {
             font-size: 12px;
             font-weight: 500;
             font-family: "PingFang SC";
-            box-shadow: 0 2px 4px rgba(57, 116, 255, .12);
+            background-color: var(--brand-2);
+            border-color: var(--brand-2);
+            box-shadow: 0 2px 4px 0 rgba(57, 116, 255, .12);
+
+            &:hover,
+            &:active {
+                background-color: var(--brand-2);
+                border-color: var(--brand-2);
+            }
 
             ::v-deep .bk-button-text {
                 display: flex;
@@ -196,12 +222,12 @@ export default {
         .cate-search {
             ::v-deep .bk-form-input {
                 height: 32px;
-                border-color: #c1cde5;
+                border-color: var(--border-form);
                 border-radius: 6px;
                 font-size: 12px;
 
                 &::placeholder {
-                    color: #c1cde5;
+                    color: var(--text-disabled);
                 }
             }
         }
@@ -211,7 +237,8 @@ export default {
         flex: 1;
         min-height: 0;
         overflow-y: auto;
-        padding: 12px 0 16px 16px;
+        margin-top: 12px;
+        padding: 0 0 16px;
     }
 
     /* 顶部固定项行样式 */
@@ -223,24 +250,23 @@ export default {
         cursor: pointer;
 
         &:hover {
-            background: #e4e9f2;
+            background: var(--border-strong);
         }
 
         &.active {
-            background: #e5edff;
+            background: var(--brand-6);
             .cate-name,
             .cate-count,
             .cate-icon {
-                color: #3974ff;
+                color: var(--brand-2);
             }
         }
     }
     .cate-icon {
         flex-shrink: 0;
         margin-right: 8px;
-        margin-left: 3px;
         font-size: 16px;
-        color: #8f9fbd;
+        color: var(--text-caption);
     }
     .cate-name {
         flex: 1;
@@ -249,7 +275,7 @@ export default {
         font-size: 13px;
         font-weight: 500;
         line-height: 20px;
-        color: #111214;
+        color: var(--text-strong);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -261,13 +287,13 @@ export default {
         font-size: 12px;
         font-weight: 700;
         line-height: 20px;
-        color: #8f9fbd;
+        color: var(--text-caption);
     }
 
     .cate-divider {
         height: 1px;
         margin: 4px 0;
-        background: #e4e9f2;
+        background: var(--border-strong);
     }
 
     .cate-tree {
@@ -303,28 +329,29 @@ export default {
                 bottom: 0;
                 left: 22px;
                 width: 1px;
-                background: #c1cde5;
+                background: var(--text-disabled);
             }
         }
 
         &:hover {
-            background: #e5edff;
+            background: var(--border-strong);
         }
 
         &.active {
-            background: #e5edff;
+            background: var(--brand-6);
 
             .cate-name,
             .cate-count,
             .cate-icon {
-                color: #3974ff;
+                color: var(--brand-2);
             }
         }
     }
 
     .node-expand-icon {
         position: absolute;
-        left: 3px;
+        left: 0;
+        top: 11px;
         font-size: 11px;
         color: #5e7bb4;
         cursor: pointer;
