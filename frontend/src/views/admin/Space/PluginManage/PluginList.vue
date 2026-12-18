@@ -218,6 +218,7 @@
       <bk-table-column
         v-if="!isRecommend && hasSelection"
         type="selection"
+        fixed="left"
         :selectable="selectionSelectable"
         width="42" />
       <bk-table-column
@@ -228,6 +229,7 @@
         :column-key="col.id"
         :width="col.width"
         :min-width="col.minWidth"
+        :fixed="col.fixed"
         :sortable="col.sortable"
         :filters="col.filters"
         :filter-method="col.filterMethod"
@@ -286,7 +288,7 @@
           <span
             v-else-if="col.id === 'ref_count'"
             class="ref-count"
-            @click="handleRefCountClick(row)">
+            @click.stop="handleOpenDetail(row, 'reference')">
             {{ row.ref_count }}
           </span>
           <span v-else>{{ row[col.id] || "--" }}</span>
@@ -377,7 +379,7 @@
                       placement="bottom-start"
                       theme="light"
                       ext-cls="pass-category-popover"
-                      :width="315"
+                      :width="280"
                       :arrow="false"
                       :transfer="true"
                       :disabled="passAiLoading"
@@ -815,7 +817,7 @@ export default {
         updated_by: [],
       },
       total: 0,
-      // 排序字段（ref_count / update_at），空串表示默认排序
+      // 排序字段（ref_count / update_at）；空串不传 ordering，后端默认：推荐置顶 + 最近修改时间降序
       ordering: '',
       pagination: {
         current: 1,
@@ -860,8 +862,14 @@ export default {
       activePassCategoryPop: false,
       passTippyOptions: {
         hideOnClick: false,
+        theme: 'light-border review-pass',
         onCreate: (instance) => {
-          instance.tooltip && instance.tooltip.classList.add('review-pass-tooltip');
+          const el = instance.tooltip || instance.popper;
+          if (el) el.classList.add('review-pass-tooltip');
+        },
+        onShow: (instance) => {
+          const el = instance.tooltip || instance.popper;
+          if (el) el.classList.add('review-pass-tooltip');
         },
       },
       winHeight: window.innerHeight, // 响应式窗口高度，供 tableMaxHeight 随 resize 重算
@@ -1029,6 +1037,12 @@ export default {
       ];
     },
     tableColumns() {
+      const nameCol = {
+        id: 'name',
+        label: this.$t('插件'),
+        width: 250,
+        fixed: 'left',
+      };
       const typeCol = {
         id: 'type',
         label: this.$t('类型'),
@@ -1054,7 +1068,7 @@ export default {
       const incomeCol = { id: 'update_at', label: this.$t('来源入库时间'), width: 200, sortable: 'custom' };
       if (this.isRecommend) {
         return [
-          { id: 'name', label: this.$t('插件'), width: 250 },
+          nameCol,
           typeCol,
           sourceCol,
           { id: 'category', label: this.$t('目录'), width: 250 },
@@ -1066,7 +1080,7 @@ export default {
       }
       if (this.isReviewTab) {
         return [
-          { id: 'name', label: this.$t('插件'), width: 250 },
+          nameCol,
           typeCol,
           sourceCol,
           { id: 'category', label: this.$t('目标目录'), width: 250 },
@@ -1076,7 +1090,7 @@ export default {
       }
       if (this.isUnusedTab) {
         return [
-          { id: 'name', label: this.$t('插件'), width: 250 },
+          nameCol,
           typeCol,
           sourceCol,
           { id: 'category', label: this.$t('原目录'), width: 250 },
@@ -1088,7 +1102,7 @@ export default {
         ];
       }
       return [
-        { id: 'name', label: this.$t('插件'), width: 250 },
+        nameCol,
         typeCol,
         sourceCol,
         { id: 'category', label: this.$t('目录'), width: 250 },
@@ -1364,7 +1378,9 @@ export default {
         const res = await this.getPluginList(this.queryParams);
         const { count, results, status_counts: statusCounts, filter_options: filterOptions } = res;
         // 目录id统一为字符串
-        this.pluginList = (results || []).map(normalizePluginDirectoryId);
+        const list = (results || []).map(normalizePluginDirectoryId);
+        // 默认排序：推荐置顶（stag 后端未部署时，当前页也能看到效果；显式表头排序则不置顶）
+        this.pluginList = this.pinRecommendedIfDefaultSort(list);
         this.total = count;
         this.statusCounts = statusCounts || {};
         this.filterOptions = filterOptions || { plugin_type: [], source_key: [], updated_by: [] };
@@ -1402,6 +1418,10 @@ export default {
     },
     handleTabChange(value) {
       this.activeTab = value;
+    },
+    pinRecommendedIfDefaultSort(list) {
+      if (this.ordering) return list;
+      return [...list].sort((a, b) => Number(!!b.recommended) - Number(!!a.recommended));
     },
     handleSortChange({ prop, order }) {
       // resetAllFiltersAndFetch 中 clearSort 可能触发本回调，此时由重置流程统一发起请求，避免重复
@@ -1622,9 +1642,9 @@ export default {
         message: this.$t('已通过审核'),
       });
     },
-    handleOpenDetail(row, initialTab = 'basic') {
-      this.detailInitialTab = initialTab;
+    handleOpenDetail(row, tab = 'basic') {
       this.detailPlugin = row;
+      this.detailInitialTab = tab;
       this.isDetailSliderShow = true;
     },
     // 详情侧滑-查看流程
@@ -1833,11 +1853,11 @@ export default {
   }
 
   .plugin-name {
-    color: #3a84ff;
+    color: var(--brand-2);
     cursor: pointer;
 
     &:hover {
-      color: #699df4;
+      color: var(--brand-2);
     }
   }
 }
@@ -1851,14 +1871,14 @@ export default {
     font-size: 14px;
     border-radius: 4px;
     padding: 1px;
-    background: #F0F4FA;
-    color: #4E5E7A;
+    background: var(--bg-stripe);
+    color: var(--text-body);
     flex-shrink: 0;
   }
 }
 
 .ref-count {
-  color: #3a84ff;
+  color: var(--brand-2);
   font-weight: 700;
   cursor: pointer;
 }
@@ -1867,8 +1887,9 @@ export default {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: 22px;
   font-size: 12px;
-  padding: 2px 8px;
+  padding: 0 8px;
   border-radius: 4px;
 
   .bk-icon {
@@ -1877,19 +1898,19 @@ export default {
   }
 
   &.is-enable {
-      color: #1D8F70;
-      background: #E1F5F0;
+      color: var(--success-1);
+      background: var(--success-6);
   }
   &.is-pending_review {
-    color: #f59500;
-    background-color: #FFEDD1;
+    color: var(--warn-2);
+    background-color: var(--warn-6);
   }
 
   &.is-expired,
   &.is-not_enable,
   &.is-disabled {
-    color: #8F9FBD;
-    background-color: #F0F4FA;
+    color: var(--text-caption);
+    background-color: var(--bg-stripe);
   }
 }
 
@@ -1897,10 +1918,15 @@ export default {
   display: flex;
   align-items: center;
   gap: 12px;
+
+  ::v-deep .bk-button-text {
+    color: var(--brand-2);
+    font-size: 12px;
+  }
 }
 
 .empty-text {
-  color: #979ba5;
+  color: var(--text-caption);
   font-size: 12px;
 }
 
@@ -1915,19 +1941,66 @@ export default {
         padding: 0 12px;
         line-height: 32px;
         font-size: 12px;
-        color: #63656e;
+        color: var(--text-body);
         white-space: nowrap;
         cursor: pointer;
 
         &:hover {
-            background: #f0f1f5;
-            color: #3a84ff;
+            background: var(--bg-page);
+            color: var(--brand-2);
         }
     }
 }
 
 // 所属分类列头下划线
 ::v-deep .plugin-list-table {
+  flex: 0 0 auto;
+  height: auto;
+  border-radius: 6px;
+  border-color: var(--border-strong);
+
+  .bk-table-empty-block {
+    height: auto;
+  }
+
+  &:before,
+  &:after {
+    background-color: var(--border-strong);
+  }
+
+  th,
+  td,
+  .bk-table-header th.has-border,
+  .bk-table-fixed,
+  .bk-table-fixed-right,
+  .bk-table-fixed-right-patch,
+  .bk-table-footer-wrapper td,
+  .bk-table-column-setting {
+    border-color: var(--border-strong);
+  }
+
+  th.is-leaf,
+  td {
+    border-bottom-color: var(--border-strong);
+  }
+
+  th {
+    background: var(--bg-weak) !important;
+    color: var(--text-strong) !important;
+  }
+
+  td {
+    color: var(--text-body);
+  }
+
+  .bk-table-fixed {
+    border-radius: 6px 0 0 0;
+  }
+
+  .bk-table-fixed-right {
+    border-radius: 0 6px 0 0;
+  }
+
   .category-header-label {
     text-decoration-line: underline;
     text-decoration-style: dotted;
@@ -1936,24 +2009,89 @@ export default {
     }
     .bk-table-header-label {
         font-weight: 500 !important;
-        color: #111214 !important;
-        font-family: "PingFang SC" !important;
+        color: var(--text-strong) !important;
+        font-family: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif !important;
     }
+
+  .bk-table-pagination-wrapper {
+    border-top-color: var(--border-strong);
+    color: var(--text-body);
+
+    .bk-page-count,
+    .bk-page-count > span,
+    .bk-page-total-count,
+    .bk-page-total-count .stress,
+    .bk-page-selection-count,
+    .bk-page-selection-count .count {
+      color: var(--text-body);
+    }
+
+    .bk-select,
+    .page-select-small {
+      color: var(--text-body);
+      background: var(--bg-container) !important;
+      border: 1px solid var(--border-form) !important;
+      border-radius: 6px !important;
+      box-shadow: none;
+
+      &:hover,
+      &.is-focus {
+        border-color: var(--brand-2) !important;
+      }
+    }
+
+    .page-item {
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    .page-item .page-button {
+      border-color: var(--border-form);
+      border-radius: 6px;
+      color: var(--text-body);
+      background: var(--bg-container);
+
+      &:hover {
+        color: var(--brand-2);
+        border-color: var(--brand-2);
+      }
+    }
+
+    .page-item.cur-page .page-button {
+      color: var(--brand-2);
+      border-color: var(--brand-2);
+    }
+
+    .page-item.disabled .page-button {
+      color: var(--text-disabled);
+      border-color: var(--border-strong);
+      background-color: var(--bg-weak);
+
+      &:hover {
+        color: var(--text-disabled);
+      }
+    }
+  }
 }
 
 .plugin-list {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   height: 100%;
-  padding: 16px;
-  background: #fff;
-  border-radius: 2px;
-  overflow-y: auto;
+  padding: 16px 16px 0;
+  background: var(--bg-container);
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 
   .list-title {
     display: flex;
     align-items: center;
-    color: #111214;
+    gap: 4px;
+    flex-shrink: 0;
+    color: var(--text-strong);
     font-family: "PingFang SC";
     font-size: 14px;
     font-style: normal;
@@ -1961,7 +2099,6 @@ export default {
     line-height: 22px;
 
     .list-title-icon {
-      margin-right: 6px;
       margin-top: 2px;
     }
   }
@@ -1970,11 +2107,12 @@ export default {
     display: flex;
     align-items: center;
     gap: 12px;
+    flex-shrink: 0;
     .recommend-title{
       display: flex;
       align-items: center;
       gap: 4px;
-      color: #111214;
+      color: var(--text-strong);
       font-family: "PingFang SC";
       font-size: 14px;
       font-weight: 500;
@@ -1986,29 +2124,29 @@ export default {
     .recommend-divider {
       width: 1px;
       height: 14px;
-      background: #dcdee5;
+      background: var(--border-strong);
     }
 
     .recommend-count {
       font-size: 12px;
       font-weight: 500;
       line-height: 22px;
-      color: #4E5E7A;
+      color: var(--text-body);
       font-family: "PingFang SC";
-      color: #4e5e7a;
+      color: var(--text-body);
     }
   }
 
   .recommend-alert {
     margin: 16px 0;
     border-radius: 4px;
-    border: 1px solid #a3c5fd;
-    background: #f0f5ff;
+    border: 1px solid var(--brand-4);
+    background: var(--brand-7);
 
     .recommend-alert-list {
       margin: 0;
       padding-left: 16px;
-      color: #4d4f56;
+      color: var(--text-body);
 
       li {
         list-style: disc;
@@ -2018,19 +2156,34 @@ export default {
 
 
   .plugin-search-select {
-    margin-top: 12px;
-    margin-bottom: 16px;
+    margin-top: 8px;
+    margin-bottom: 8px;
     height: auto;
     min-height: 32px;
+    flex-shrink: 0;
 
     ::v-deep .bk-search-select {
       width: 100%;
-      border: 1px solid #c1cde5;
+      border: 1px solid var(--border-form);
       border-radius: 6px;
-      background: #fff;
+      background: var(--bg-container);
 
       &.is-focus {
-        border-color: #3a84ff;
+        border-color: var(--brand-2);
+      }
+
+      .search-input-input .input-before:before,
+      .search-input-input .input-after:after {
+        color: var(--text-disabled);
+      }
+
+      .search-input-chip {
+        color: var(--text-body);
+        border-radius: 4px;
+
+        .chip-name {
+          color: var(--text-body);
+        }
       }
     }
   }
@@ -2040,8 +2193,9 @@ export default {
     align-items: center;
     gap: 32px;
     margin-bottom: 12px;
-    background: #fff;
-    border-bottom: 1px solid #e4e9f2;
+    flex-shrink: 0;
+    background: var(--bg-container);
+    border-bottom: 1px solid var(--border-strong);
 
     .status-tab {
       display: flex;
@@ -2051,13 +2205,13 @@ export default {
       font-size: 13px;
       font-weight: 500;
       font-family: "PingFang SC";
-      color: #111214;
+      color: var(--text-strong);
       cursor: pointer;
       border-bottom: 2px solid transparent;
 
       .tab-icon {
         font-size: 16px;
-        color: #4e5e7a;
+        color: var(--text-body);
         margin-top: 3px;
       }
 
@@ -2069,39 +2223,39 @@ export default {
         height: 18px;
         padding: 0 5px;
         border-radius: 999px;
-        background: #f0f4fa;
+        background: var(--bg-stripe);
         font-size: 12px;
         font-weight: 700;
         line-height: 20px;
         font-family: "Arial";
-        color: #8f9fbd;
+        color: var(--text-caption);
         margin-top: 2px;
 
         &.is-warn {
-          background: #ffedd1;
-          color: #faa41e;
+          background: var(--warn-6);
+          color: var(--warn-2);
         }
       }
 
       &:hover {
-        color: #3974ff;
+        color: var(--brand-2);
 
         .tab-icon {
-          color: #3974ff;
+          color: var(--brand-2);
         }
       }
 
       &.is-active {
-        color: #3974ff;
-        border-bottom-color: #3974ff;
+        color: var(--brand-2);
+        border-bottom-color: var(--brand-2);
 
         .tab-icon {
-          color: #3974ff;
+          color: var(--brand-2);
         }
 
         .tab-count.is-active {
-          background: #e5edff;
-          color: #3974ff;
+          background: var(--brand-6);
+          color: var(--brand-2);
         }
       }
     }
@@ -2116,12 +2270,13 @@ export default {
         content: '';
         width: 1px;
         height: 18px;
-        background: #c1cde5;
+        background: var(--text-disabled);
       }
     }
   }
 
   ::v-deep .legacy-alert {
+    flex-shrink: 0;
     border-radius: 6px;
     margin: 12px 0;
     .bk-alert-wraper {
@@ -2149,20 +2304,21 @@ export default {
       margin-left: 18px;
       font-size: 12px;
       line-height: 20px;
-      color: #4e5e7a;
+      color: var(--text-body);
       word-break: break-word;
       list-style: disc;
     }
 
     .strategy-link {
       cursor: pointer;
-      color: #3974ff;
+      color: var(--brand-2);
       background-image: none;
     }
   }
 
   .list-toolbar {
     margin-bottom: 12px;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2190,8 +2346,8 @@ export default {
     }
     .bk-button.bk-primary.is-disabled,
     .bk-button.bk-primary[disabled] {
-      background-color: #C1CDE5;
-      border-color: #C1CDE5;
+      background-color: var(--text-disabled);
+      border-color: var(--border-form);
     }
   }
   .category-cell {
@@ -2207,11 +2363,11 @@ export default {
       transition: background-color 0.15s ease;
 
       &:hover {
-        background: #EAEBF0;
+        background: var(--border-strong);
       }
       &.is-active {
-        background: #fff;
-        box-shadow: inset 0 0 0 1px #3A84FF;
+        background: var(--bg-container);
+        box-shadow: inset 0 0 0 1px var(--brand-2);
       }
 
       &.is-plain {
@@ -2230,7 +2386,7 @@ export default {
 
   .row-more-icon {
     font-size: 16px;
-    color: #3a84ff;
+    color: var(--brand-2);
     cursor: pointer;
   }
 
@@ -2256,7 +2412,7 @@ export default {
       flex-direction: column;
       gap: 12px;
       padding: 16px;
-      background: #f2f6fc;
+      background: var(--bg-page);
       border-radius: 6px;
 
       .info-main {
@@ -2272,9 +2428,9 @@ export default {
           height: 40px;
           flex-shrink: 0;
           border-radius: 8px;
-          background: linear-gradient(135deg, #3a84ff 0%, #3269fe 100%);
+          background: linear-gradient(135deg, var(--brand-2) 0%, #3269fe 100%);
           box-shadow: 0 10px 7.5px rgba(21, 75, 252, 0.2);
-          color: #fff;
+          color: var(--text-reverse);
           font-size: 20px;
           font-weight: 600;
           line-height: 28px;
@@ -2293,7 +2449,7 @@ export default {
               font-size: 16px;
               font-weight: 500;
               line-height: 24px;
-              color: #111214;
+              color: var(--text-strong);
               white-space: nowrap;
             }
           }
@@ -2302,7 +2458,7 @@ export default {
             margin-top: 2px;
             font-size: 12px;
             line-height: 20px;
-            color: #8f9fbd;
+            color: var(--text-caption);
             word-break: break-all;
             max-width: 500px;
           }
@@ -2323,13 +2479,13 @@ export default {
 
           .meta-label {
             flex-shrink: 0;
-            color: #8f9fbd;
+            color: var(--text-caption);
           }
 
           .meta-value {
             flex: 1;
             min-width: 0;
-            color: #4e5e7a;
+            color: var(--text-body);
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -2351,27 +2507,30 @@ export default {
         flex-shrink: 0;
 
         &.is-enable {
-          color: #1d8f70;
-          background: #e1f5f0;
+          color: var(--success-1);
+          background: var(--success-6);
           border-radius: 8px;
         }
 
         &.is-pending_review {
-          background: #fff4e2;
-          color: #ff9c01;
+          background: var(--warn-7);
+          color: var(--warn-2);
           border-radius: 8px;
         }
 
         &.is-expired,
         &.is-not_enable,
         &.is-disabled {
-          color: #FFF;
-          background-color: #FAA41E;
+          color: var(--text-reverse);
+          background-color: var(--warn-2);
           border-radius: 4px;
         }
 
         .bk-icon {
-          margin-top: 2px;
+          margin-top: 0;
+          line-height: 1;
+          display: inline-flex;
+          align-items: center;
         }
       }
       .recommend-tag {
@@ -2404,10 +2563,10 @@ export default {
         gap: 2px;
         font-size: 12px;
         line-height: 20px;
-        color: #4e5e7a;
+        color: var(--text-body);
 
         .required {
-          color: #ea3636;
+          color: var(--danger-2);
         }
 
         .label-divider {
@@ -2419,7 +2578,7 @@ export default {
         }
 
         .label-tips {
-          color: #8f9fbd;
+          color: var(--text-caption);
         }
       }
     }
@@ -2433,7 +2592,7 @@ export default {
         font-size: 14px;
         font-weight: 700;
         line-height: 22px;
-        color: #313238;
+        color: var(--text-strong);
     }
 
     .tips-list {
@@ -2446,10 +2605,10 @@ export default {
         list-style: disc;
         font-size: 12px;
         line-height: 20px;
-        color: #313238;
+        color: var(--text-strong);
 
         &::marker {
-            color: #313238;
+            color: var(--text-strong);
         }
 
         .tips-item-inner {
@@ -2467,9 +2626,9 @@ export default {
         width: 16px;
         height: 16px;
         border-radius: 4px;
-        background: #f0f4fa;
+        background: var(--bg-stripe);
         font-size: 14px;
-        color: #4E5E7A;
+        color: var(--text-body);
     }
 }
 </style>
@@ -2487,7 +2646,7 @@ export default {
             border-radius: 6px !important;
         }
         button.primary {
-            background: #e54040 !important;
+            background: var(--danger-2) !important;
         }
     }
 }
@@ -2506,26 +2665,26 @@ export default {
     width: 36px;
     height: 36px;
     border-radius: 6px;
-    background: #fff0f0;
+    background: var(--danger-7);
 
     .bk-icon {
         font-size: 19px !important;
-        color: #e54040;
+        color: var(--danger-2);
     }
 
     &.is-info {
-        background: #f0f4ff;
+        background: var(--brand-7);
 
         .bk-icon {
-            color: #3974ff;
+            color: var(--brand-2);
         }
     }
 
     &.is-warn {
-        background: #fff3e0;
+        background: var(--warn-7);
 
         .bk-icon {
-            color: #faa41e;
+            color: var(--warn-2);
         }
     }
 }
@@ -2543,38 +2702,73 @@ export default {
     }
 }
 
+.tippy-popper.review-popconfirm .tippy-tooltip {
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--bg-container) !important;
+    border: 1px solid var(--border-weak) !important;
+    box-shadow: 0 2px 4px 0 rgba(25, 25, 41, 0.12);
 
-.review-pass-popconfirm {
-    &.bk-popconfirm-content,
-    .bk-popconfirm-content {
-        padding: 16px 16px 0 16px;
-        background: #fff;
+    .tippy-arrow,
+    .tippy-arrow::before,
+    .tippy-arrow::after {
+        display: none !important;
     }
-    .popconfirm-operate {
+}
+
+
+.tippy-popper.review-pass-popconfirm {
+    .tippy-tooltip {
+        padding: 0 !important;
         overflow: hidden;
-        margin: 16px -26px 0px -26px;
-        padding: 8px 16px;
-        margin-bottom: 0px !important;
-        border-top: 1px solid #E9EDF5;
-        background: #F7F9FC;
-        button {
-            border-radius: 6px !important;
+        border-radius: 8px;
+        background: var(--bg-container) !important;
+        border: 1px solid var(--border-weak) !important;
+        box-shadow: 0 2px 4px 0 rgba(25, 25, 41, 0.12);
+        color: var(--text-body);
+
+        .tippy-arrow,
+        .tippy-arrow::before,
+        .tippy-arrow::after {
+            display: none !important;
         }
     }
-    .tippy-tooltip {
-      padding-bottom: 0px;
-      overflow: hidden;
+
+    .bk-popconfirm-content {
+        padding: 12px 16px 0;
+        background: var(--bg-container);
+    }
+
+    .popconfirm-operate {
+        overflow: hidden;
+        margin: 16px -16px 0;
+        padding: 8px 16px;
+        margin-bottom: 0 !important;
+        border-top: 1px solid var(--border-weak);
+        background: var(--bg-weak);
+        button {
+            height: 26px !important;
+            min-width: auto;
+            padding: 3px 12px !important;
+            border-radius: var(--radius-6) !important;
+            font-size: 12px;
+            line-height: 20px;
+        }
+        button.primary {
+            background: var(--brand-2) !important;
+            border-color: var(--brand-2) !important;
+        }
     }
 }
 
-.tippy-tooltip.review-pass-tooltip {
-    padding: 0;
-    background: #fff;
-    overflow: hidden;
-}
-
+.tippy-tooltip.pass-category-popover,
 .pass-category-popover .tippy-tooltip {
-    padding: 0;
+    padding: 0 !important;
+    overflow: hidden;
+    border-radius: var(--radius-6);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-container);
+    box-shadow: 0 2px 8px 0 rgba(25, 25, 41, 0.06);
 }
 
 .review-pass-pop {
@@ -2584,28 +2778,30 @@ export default {
         align-items: center;
         justify-content: space-between;
         height: 32px;
-        padding: 0 10px;
-        border: 1px solid #c4c6cc;
-        border-radius: 2px;
+        padding: 6px 8px;
+        border: 1px solid var(--border-form);
+        border-radius: var(--radius-6);
+        background: var(--bg-container);
         font-size: 12px;
-        color: #63656e;
+        line-height: 20px;
+        color: var(--text-body);
         cursor: pointer;
         transition: border-color 0.15s ease;
 
         .bk-icon {
-            font-size: 14px;
-            color: #979ba5;
+            font-size: 12px;
+            color: var(--text-caption);
         }
 
         &:hover {
-            border-color: #979ba5;
+            border-color: var(--brand-2);
         }
 
         &.is-active {
-            border-color: #3a84ff;
+            border-color: var(--brand-2);
 
             .bk-icon {
-                color: #3a84ff;
+                color: var(--brand-2);
             }
         }
     }
@@ -2613,9 +2809,10 @@ export default {
     .pop-title {
         margin: 0 0 12px;
         font-size: 14px;
-        font-weight: 700;
+        font-weight: 500;
         line-height: 22px;
-        color: #313238;
+        color: var(--text-strong);
+        font-family: "PingFang SC";
     }
 
     .pop-label {
@@ -2624,11 +2821,11 @@ export default {
         margin-bottom: 6px;
         font-size: 12px;
         line-height: 20px;
-        color: #4e5e7a;
+        color: var(--text-body);
 
         .required {
             margin: 0 2px;
-            color: #ea3636;
+            color: var(--danger-2);
         }
 
         .ai-recommend-link {
@@ -2677,7 +2874,7 @@ export default {
         font-size: 16px;
         font-weight: 500;
         line-height: 24px;
-        color: #313238;
+        color: var(--text-strong);
         font-family: "PingFang SC";
     }
 
@@ -2686,11 +2883,11 @@ export default {
         margin: 8px 0 0;
         font-size: 12px;
         line-height: 20px;
-        color: #4e5e7a;
+        color: var(--text-body);
     }
 
     .clean-pop-name span {
-        color: #111214;
+        color: var(--text-strong);
     }
 }
 </style>
@@ -2709,6 +2906,7 @@ export default {
         .bk-textarea-wrapper {
           border-radius: 6px;
           overflow: hidden;
+          border-color: var(--border-form);
         }
     }
     .disabled-alert {
@@ -2726,8 +2924,8 @@ export default {
     .bk-dialog-footer {
         height: 48px;
         padding: 8px 24px;
-        background: #fafbfd;
-        border-top: 1px solid #eaebf0;
+        background: var(--bg-weak);
+        border-top: 1px solid var(--border-weak);
         .bk-button {
           border-radius: 6px;
         }
@@ -2737,11 +2935,11 @@ export default {
     }
     .bk-select{
       border-radius: 6px;
-      border: 1px solid #C1CDE5;
-      background: #FFF;
+      border: 1px solid var(--border-form);
+      background: var(--bg-container);
     }
     .bk-select.is-focus {
-      border-color: #3a84ff;
+      border-color: var(--brand-2);
     }
 }
 
@@ -2755,17 +2953,17 @@ export default {
         align-items: flex-start;
         gap: 8px;
         padding: 6px 8px;
-        background: #fdf4e8;
-        border: 1px solid #f9d090;
+        background: var(--warn-7);
+        border: 1px solid var(--warn-4);
         border-radius: 2px;
         font-size: 12px;
         line-height: 20px;
-        color: #4d4f56;
+        color: var(--text-body);
 
         .bk-icon {
             margin-top: 2px;
             font-size: 16px;
-            color: #ff9c01;
+            color: var(--warn-2);
         }
 
         .alert-title {
@@ -2795,12 +2993,13 @@ export default {
         }
         .bk-textarea-wrapper {
             overflow: hidden;
+            border-color: var(--border-form);
         }
 
         .form-label {
             font-size: 12px;
             line-height: 20px;
-            color: #4d4f56;
+            color: var(--text-body);
         }
     }
     .replace-cascade {
@@ -2811,7 +3010,7 @@ export default {
     .dialog-tips {
         font-size: 12px;
         line-height: 20px;
-        color: #979ba5;
+        color: var(--text-caption);
     }
 }
 
@@ -2826,7 +3025,7 @@ export default {
         flex-shrink: 0;
         margin-right: 8px;
         font-size: 16px;
-        color: #8f9fbd;
+        color: var(--text-caption);
     }
 
     .cascade-cate-name {
@@ -2845,7 +3044,7 @@ export default {
         left: 12px;
         right: 12px;
         height: 1px;
-        background: #dcdee5;
+        background: var(--border-strong);
     }
 }
 </style>
@@ -2853,7 +3052,7 @@ export default {
 <style lang="scss">
 
 .bk-options-wrapper .category-top-option {
-  color: #111214;
+  color: var(--text-strong);
   font-family: "PingFang SC";
 }
 
@@ -2862,7 +3061,7 @@ export default {
   display: inline-block;
   margin-left: 6px;
   padding-left: 14px;
-  color: #4E5E7A;
+  color: var(--text-body);
 
   &::before {
     content: '';
@@ -2871,7 +3070,7 @@ export default {
     bottom: 0;
     left: 0;
     width: 1px;
-    background: #dcdee5;
+    background: var(--border-strong);
   }
 }
 
@@ -2909,7 +3108,7 @@ export default {
     left: 16px;
     right: 16px;
     height: 1px;
-    background: #dcdee5;
+    background: var(--border-strong);
   }
 }
 </style>
@@ -2920,7 +3119,7 @@ export default {
     .bk-dialog-title {
       font-size: 20px;
       line-height: 28px;
-      color: #111214;
+      color: var(--text-strong);
     }
   }
 
@@ -2935,8 +3134,8 @@ export default {
   .bk-dialog-footer {
     height: 48px;
     padding: 8px 24px;
-    background: #f7f9fc;
-    border-top: 1px solid #e9edf5;
+    background: var(--bg-weak);
+    border-top: 1px solid var(--border-weak);
 
     .bk-button {
       height: 32px;
@@ -2945,16 +3144,21 @@ export default {
   }
   .bk-select{
     border-radius: 6px;
-    border: 1px solid #C1CDE5;
-    background: #FFF;
+    border: 1px solid var(--border-form);
+    background: var(--bg-container);
+
+    .bk-select-name {
+      color: var(--text-body);
+    }
   }
   .bk-select.is-focus {
-    border-color: #3a84ff;
+    border-color: var(--brand-2);
   }
   .disabled-config-form {
     .bk-textarea-wrapper {
       border-radius: 6px;
       overflow: hidden;
+      border-color: var(--border-form);
     }
 
     .replace-cascade {
@@ -2966,7 +3170,7 @@ export default {
       margin: 0;
       font-size: 12px;
       line-height: 20px;
-      color: #979ba5;
+      color: var(--text-caption);
     }
   }
 }
@@ -2976,10 +3180,10 @@ export default {
 .category-select-popover {
   .tippy-tooltip {
     padding: 0;
-    border: 1px solid #dcdee5;
-    border-radius: 2px;
-    box-shadow: 0 1px 2px rgba(25, 25, 41, 0.02);
-    background-color: #fff !important;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-6);
+    box-shadow: 0 2px 8px 0 rgba(25, 25, 41, 0.06);
+    background-color: var(--bg-container) !important;
   }
 }
 </style>

@@ -4,14 +4,14 @@
     <bk-select
       ref="spaceSelector"
       class="space-select"
-      :style="{ background: isExpand ? '#464d60' : 'none' }"
       :value="spaceId"
       :placeholder="$t('请选择空间')"
       searchable
       :clearable="false"
+      ext-popover-cls="space-select-dropdown"
       enable-scroll-load
       :scroll-loading="bottomLoadingOptions"
-      :popover-options="{ appendTo: 'parent' }"
+      :popover-options="spaceSelectPopoverOptions"
       :remote-method="onRemoteSearch"
       @selected="handleSpaceSelected"
       @scroll-end="handleScrollToBottom">
@@ -20,25 +20,33 @@
         class="select-trigger">
         <span
           v-if="spaceName"
-          class="menu-title"
-          :style="`backgroundColor: ${spaceBgColor}`">
+          class="menu-title">
           {{ spaceName[0].toLocaleUpperCase() }}
         </span>
         <span
-          v-if="isExpand && spaceName"
+          v-if="spaceName"
           v-bk-overflow-tips="{
-            content: spaceName,
+            content: `${spaceName} (${spaceId})`,
             theme: 'light'
           }"
-          class="space-name">
-          {{ `${spaceName} (${spaceId})` }}
+          class="space-label">
+          <span class="space-name">{{ spaceName }}</span>
+          <span class="space-id">({{ spaceId }})</span>
         </span>
+        <i class="bk-icon icon-angle-down space-select-angle" />
       </div>
       <bk-option
         v-for="option in spaceList"
         :id="option.id"
         :key="option.id"
-        :name="`${option.name} (${option.id})`" />
+        :name="`${option.name} (${option.id})`">
+        <div
+          class="space-option"
+          :title="`${option.name} (${option.id})`">
+          <span class="space-option-name">{{ option.name }}</span>
+          <span class="space-option-id">({{ option.id }})</span>
+        </div>
+      </bk-option>
       <div
         slot="extension"
         style="text-align: center;"
@@ -83,7 +91,6 @@
           limit: 20,
         },
         totalPage: 1,
-        spaceBgColor: '#3799ba',
         spaceName: '',
         searchValue: '',
         isVisible: false,
@@ -95,6 +102,12 @@
         isAdmin: state => state.isAdmin,
         isSpaceSuperuser: state => state.isSpaceSuperuser,
       }),
+      spaceSelectPopoverOptions() {
+        return {
+          appendTo: () => document.body,
+          theme: 'light bk-select-dropdown space-select-popper',
+        };
+      },
     },
     watch: {
       isExpand(val) {
@@ -202,7 +215,6 @@
             const resp = await this.getSpaceDetail({ id: this.spaceId });
             spaceInfo = resp.data;
           }
-          this.spaceBgColor = this.randomColor(spaceInfo.id);
           this.spaceName = spaceInfo.name;
         } catch (error) {
           console.warn(error);
@@ -257,26 +269,6 @@
           this.bottomLoadingOptions.isLoading = false;
         }
       },
-      randomColor(seed = 0) {
-        const totalColors = 1000; // 最大支持颜色种类数
-        // 计算对应下标
-        const idx = (seed + 1) % totalColors;
-        // 默认返回红色
-        let ret = 0xFF0000;
-        // RGB的最大值
-        const full = 0xFFFFFF;
-        // 总共需要支持多少种颜色，若传0则取255
-        const total = totalColors || 0xFF;
-        // 将所有颜色平均分成x份
-        const perVal = full / total;
-        if (idx >= 0 && idx <= total) {
-          ret = perVal * idx;
-        }
-        ret = Math.round(ret);
-        // 转成RGB 16进制字符串
-        ret = ret.toString(16).padEnd(6, 'f');
-        return `#${ret}`;
-      },
     },
   };
 </script>
@@ -284,19 +276,35 @@
 <style lang="scss" scoped>
   .menu-select {
     position: relative;
-    height: 32px;
-    width: calc(100% - 16px);
-    margin: -2px 8px 10px;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 52px;
+    margin: 0;
+    padding: 0 16px;
+    box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.1);
     .space-select {
-      line-height: 32px;
+      width: 100%;
+      height: 34px;
+      line-height: 34px;
       border: none;
-      color: #dcdee5;
-      background: #464d60;
+      border-radius: 6px;
+      color: #f2f6fc;
+      background: #31394f;
+      transition: background-color 0.15s ease;
+      &:hover,
+      &.is-focus {
+        background: #3a4458;
+      }
+      &.is-focus ::v-deep .space-select-angle {
+        transform: rotate(-180deg);
+      }
       ::v-deep .select-trigger {
         display: flex;
         align-items: center;
-        height: 32px;
-        padding: 0 8px;
+        height: 34px;
+        padding: 0 4px 0 8px;
         .menu-title {
           flex-shrink: 0;
           width: 20px;
@@ -305,34 +313,236 @@
           line-height: 20px;
           margin-right: 6px;
           font-size: 12px;
-          font-weight: 700;
+          font-weight: 500;
           color: #fff;
-          background: #a09e21;
-          border-radius: 2px;
+          background: linear-gradient(135deg, #3967ff 0%, #5151fc 100%);
+          box-shadow: 0 2px 3px 0 rgba(21, 75, 252, 0.4);
+          border-radius: 4px;
           overflow: hidden;
         }
-        .space-name {
+        .space-label {
           flex: 1;
+          display: flex;
+          align-items: center;
+          min-width: 0;
+          font-size: 13px;
+          font-weight: 500;
+          line-height: 22px;
+        }
+        .space-name {
           overflow: hidden;
           white-space: nowrap;
           text-overflow: ellipsis;
+          color: #f2f6fc;
+        }
+        .space-id {
+          flex-shrink: 0;
+          margin-left: 4px;
+          color: var(--text-caption);
+        }
+        .space-select-angle {
+          flex-shrink: 0;
+          margin-left: auto;
+          font-size: 20px;
+          color: #8f9fbd;
+          transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
         }
       }
-      ::v-deep .tippy-popper{
-        .tippy-content{
+      ::v-deep .tippy-popper {
+        max-width: none !important;
+        .tippy-tooltip {
+          background: #242b3b;
+          border: none;
+          border-radius: 6px;
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+          overflow: hidden;
+        }
+        .tippy-content {
           padding: 0 !important;
         }
       }
+      ::v-deep .bk-select-dropdown-content {
+        background: #242b3b;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 6px;
+        color: #f2f6fc;
+      }
+      ::v-deep .bk-select-search-input {
+        background: #242b3b;
+        color: #f2f6fc;
+        border-bottom-color: rgba(255, 255, 255, 0.1);
+        &::-webkit-input-placeholder {
+          color: #8f9fbd;
+        }
+      }
+      ::v-deep .bk-select-search-wrapper .left-icon {
+        color: #8f9fbd;
+      }
+      ::v-deep .bk-options {
+        &::-webkit-scrollbar-thumb {
+          background-color: rgba(255, 255, 255, 0.16);
+        }
+        .bk-option {
+          color: #f2f6fc;
+          &:hover,
+          &.is-highlight {
+            color: #fff;
+            background-color: #31394f;
+          }
+          &.is-selected {
+            color: #fff;
+            background-color: #3974ff;
+          }
+          &.is-selected:hover {
+            color: #fff;
+            background-color: #3974ff;
+          }
+        }
+        &.bk-options-single .bk-option {
+          &:hover,
+          &.is-highlight {
+            background-color: #31394f;
+          }
+          &.is-selected {
+            background-color: #3974ff;
+          }
+        }
+        .bk-option-name {
+          color: inherit;
+        }
+      }
+      .space-id,
+      .space-option-id {
+        color: var(--text-caption);
+      }
+      ::v-deep .bk-select-empty {
+        color: #8f9fbd;
+      }
+      ::v-deep .bk-select-extension {
+        background: #31394f;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        color: #a1aec7;
+        &:hover {
+          background-color: #3a4458;
+          color: #f2f6fc;
+        }
+      }
     }
-    &::after {
-      content: '';
-      display: block;
-      height: 1px;
-      width: calc(100%  + 16px);
-      position: absolute;
-      bottom: -10px;
-      left: -8px;
-      background: #ffffff1a;;
+  }
+</style>
+
+<style lang="scss">
+  /* 空间选择下拉：跟随左侧导航深色，覆盖 bk-select light-theme */
+  .menu-select {
+    .tippy-popper {
+      max-width: none !important;
+    }
+    .tippy-tooltip.light-theme,
+    .tippy-tooltip.bk-select-dropdown-theme {
+      color: #f2f6fc;
+      background-color: #242b3b !important;
+      border: none;
+      border-radius: 6px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4) !important;
+      overflow: hidden;
+    }
+  }
+  .tippy-tooltip.space-select-popper-theme {
+    color: #f2f6fc;
+    background-color: #242b3b !important;
+    border: none;
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4) !important;
+    overflow: hidden;
+  }
+  .space-select-dropdown.bk-select-dropdown-content {
+    background: #242b3b;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 6px;
+    color: #f2f6fc;
+    .bk-select-search-wrapper .left-icon {
+      color: #8f9fbd;
+    }
+    .bk-select-search-input {
+      background: #242b3b;
+      color: #f2f6fc;
+      border-bottom-color: rgba(255, 255, 255, 0.1);
+      &::-webkit-input-placeholder {
+        color: #8f9fbd;
+      }
+    }
+    .bk-options {
+      &::-webkit-scrollbar-thumb {
+        background-color: rgba(255, 255, 255, 0.16);
+      }
+      .bk-option {
+        color: #f2f6fc;
+        &:hover,
+        &.is-highlight {
+          color: #fff;
+          background-color: #31394f;
+        }
+        &.is-selected {
+          color: #fff;
+          background-color: #3974ff;
+        }
+        &.is-selected:hover,
+        &.is-selected.is-highlight {
+          color: #fff;
+          background-color: #3974ff;
+        }
+        .bk-option-name {
+          color: inherit;
+        }
+        .bk-option-icon {
+          color: #fff;
+        }
+        .space-option {
+          display: flex;
+          align-items: center;
+          min-width: 0;
+          overflow: hidden;
+        }
+        .space-option-name {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .space-option-id {
+          flex-shrink: 0;
+          margin-left: 4px;
+          color: var(--text-caption);
+        }
+        &.is-selected .space-option-id,
+        &.is-selected:hover .space-option-id {
+          color: var(--text-caption);
+        }
+      }
+      &.bk-options-single .bk-option {
+        &:hover,
+        &.is-highlight {
+          color: #fff;
+          background-color: #31394f;
+        }
+        &.is-selected,
+        &.is-selected:hover,
+        &.is-selected.is-highlight {
+          color: #fff;
+          background-color: #3974ff;
+        }
+      }
+    }
+    .bk-select-empty {
+      color: #8f9fbd;
+    }
+    .bk-select-extension {
+      background: #31394f;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      color: #a1aec7;
+      &:hover {
+        background-color: #3a4458;
+        color: #f2f6fc;
+      }
     }
   }
 </style>

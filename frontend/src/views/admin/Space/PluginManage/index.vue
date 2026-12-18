@@ -374,17 +374,23 @@ export default {
 };
 </script>
 
+<style lang="scss">
+@import './dropdown.scss';
+</style>
+
 <style lang="scss" scoped>
 .plugin-manage {
     height: 100%;
     display: flex;
     flex-direction: column;
+    background: var(--bg-page);
     .page-body {
         position: relative;
         flex: 1;
         display: flex;
-        gap: 10px;
+        gap: 16px;
         min-height: 0;
+        padding: 16px;
     }
 }
 </style>

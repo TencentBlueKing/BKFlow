@@ -1,7 +1,10 @@
 <template>
   <bk-navigation
+    :class="{ 'is-nav-collapsed': !isExpand }"
     :side-title="appName"
     :default-open="true"
+    :hover-width="isExpand ? 240 : 60"
+    theme-color="#242b3b"
     navigation-type="top-bottom"
     :need-menu="isNeedMenu"
     @toggle="isExpand = $event">
@@ -11,8 +14,8 @@
       @click="$router.push({ name: 'home' })">
       <img
         :src="platformInfo.appLogo || logo"
-        height="24px"
-        class="logo mt5">
+        height="32"
+        class="logo">
     </div>
     <template slot="header">
       <navigator-head-left />
@@ -114,14 +117,112 @@
     }
 
     ::v-deep .nav-slider {
-      background: #1f2738 !important;
+      background: #242b3b !important;
+      border-right: none !important;
       .nav-slider-list {
         height: 100% !important;
+        padding: 0;
+      }
+      .nav-slider-footer {
+        flex: 0 0 52px;
+        padding-left: 20px;
+        .footer-icon {
+          width: 28px;
+          height: 28px;
+          border-radius: 50%;
+          color: #8f9fbd;
+          transition: background-color .15s ease;
+          &:hover {
+            background: rgba(255, 255, 255, 0.08) !important;
+            color: #c4cddd;
+          }
+        }
+      }
+
+    }
+    &.is-nav-collapsed {
+      ::v-deep .nav-slider {
+        overflow: hidden;
+
+        .nav-slider-footer {
+          padding-left: 0;
+          justify-content: center;
+        }
+
+        .navigation-menu .navigation-menu {
+          padding: 8px 0 0;
+        }
+
+        .navigation-menu-item {
+          width: 36px;
+          min-width: 36px;
+          margin-left: auto;
+          margin-right: auto;
+          padding: 10px 0;
+          justify-content: center;
+        }
+
+        .navigation-menu-item-icon.bk-icon {
+          margin-right: 0 !important;
+        }
+
+        .navigation-menu-item-name {
+          display: none !important;
+        }
+
+        .menu-select {
+          padding: 0;
+          justify-content: center;
+        }
+
+        .space-select {
+          width: 34px !important;
+          min-width: 34px;
+          background: none !important;
+        }
+
+        .select-trigger {
+          padding: 0 !important;
+          justify-content: center;
+        }
+
+        .space-name,
+        .space-label,
+        .bk-select-angle,
+        .bk-icon.icon-angle-down {
+          display: none !important;
+        }
+
+        .menu-title {
+          margin-right: 0 !important;
+        }
       }
     }
     ::v-deep .bk-navigation-header {
       overflow: visible !important;
       z-index: 999;
+      background: #182132;
+    }
+    ::v-deep .bk-navigation-title {
+      flex: 0 0 240px;
+      padding: 0 0 0 16px;
+      border-bottom: 0;
+      .title-icon {
+        flex: 0 0 32px;
+        font-size: 32px;
+      }
+      .title-desc {
+        margin-left: 12px;
+        color: var(--text-reverse);
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 24px;
+      }
+    }
+    .logo {
+      display: block;
+      width: 32px;
+      height: 32px;
     }
   }
 </style>

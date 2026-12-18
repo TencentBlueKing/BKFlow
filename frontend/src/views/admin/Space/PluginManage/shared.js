@@ -37,7 +37,6 @@ export function getStatusMap(t) {
 export function getStatusTabs(counts = {}, t) {
   return [
     { value: 'enable', label: t('启用'), icon: 'commonicon-icon common-icon-yuan-dui', count: counts.enable || 0, badgeClass: 'is-active' },
-    { divider: true },
     { value: 'pending_review', label: t('待审核'), icon: 'commonicon-icon common-icon-daishenhe', count: counts.pending_review || 0, badgeClass: 'is-warn' },
     { value: 'not_enable', label: t('未启用'), icon: 'commonicon-icon common-icon-shixiao', count: counts.not_enable || 0, badgeClass: 'is-active' },
   ];

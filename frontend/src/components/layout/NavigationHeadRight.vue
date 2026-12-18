@@ -214,41 +214,53 @@
   .navigation-head-right {
     display: flex;
     align-items: center;
+    gap: 24px;
+    height: 52px;
+    padding: 10px 0 10px 10px;
     .language-icon,
     .help-icon {
       display: flex;
       justify-content: center;
       align-items: center;
-      width: 32px;
-      height: 32px;
-      font-size: 16px;
-      color: #768197;
-      border-radius: 50%;
+      width: 20px;
+      height: 20px;
+      color: #96a2b9;
       cursor: pointer;
-      transition: brackground .2s;
+      transition: background .2s;
+      i {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        font-size: 20px;
+        line-height: 20px;
+      }
       &.tippy-active {
-        background: linear-gradient(270deg,#253047,#263247);
         i {
-          color: #d3d9e4;
+          color: var(--text-reverse);
         }
       }
     }
-    .language-icon {
-      margin-right: 10px;
-      font-size: 18px;
-    }
-    .common-icon-help {
-      font-size: 14px;
+    .help-icon {
+      width: 16px;
+      height: 16px;
+      i {
+        width: 16px;
+        height: 16px;
+        font-size: 16px;
+        line-height: 16px;
+      }
     }
     .user-avatar {
-      margin-left: 16px;
-      font-size: 14px;
+      margin-left: 0;
+      font-size: 12px;
       color: #96a2b9;
       cursor: pointer;
       .icon-down-shape {
         position: relative;
         top: -1px;
-        color: #979ba5;
+        color: #96a2b9;
       }
       &:hover {
         color: #d3d9e4;
@@ -261,8 +273,28 @@
       background: none;
     }
     .user-info {
-      color: #768197;
-      margin-top: -4px;
+      display: flex;
+      align-items: center;
+      height: 28px;
+      margin-top: 0;
+      color: #96a2b9;
+      ::v-deep .bk-login-userinfo {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: #96a2b9;
+        font-size: 12px;
+        line-height: 20px;
+      }
+      ::v-deep .bk-login-userinfo-name {
+        color: #96a2b9;
+        font-size: 12px;
+        line-height: 20px;
+      }
+      ::v-deep .bk-login-userinfo-icon {
+        font-size: 12px;
+        color: #96a2b9;
+      }
     }
   }
 </style>
