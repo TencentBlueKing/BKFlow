@@ -45,7 +45,7 @@
           <ul class="alert-list">
             <li>{{ $t('支持手动拖拽移动插件和目录（但注意最多只有 2 层目录，含有子目录的目录不能再移动到别的目录下）') }}</li>
             <li>{{ $t('支持多选插件、目录，选择「移动至...」') }}</li>
-            <li>{{ $t('也可以用自然语言「AI 智能分类」') }}</li>
+            <li>{{ $t('也可以用自然语言「AI 全局分类」') }}</li>
           </ul>
         </div>
         <div class="manage-toolbar">
@@ -84,7 +84,7 @@
               theme="primary"
               @click="showAiPanel">
               <i class="commonicon-icon common-icon-ai-meihua" />
-              <span>{{ $t('AI 智能分类') }}</span>
+              <span>{{ $t('AI 全局分类') }}</span>
             </bk-button>
           </bk-popover>
           <bk-button
@@ -125,8 +125,6 @@
               :disabled="moveDisabled">
               <bk-button
                 class="tool-btn"
-                theme="primary"
-                :outline="true"
                 :disabled="moveDisabled || aiSmartLoading">
                 <i class="bk-icon icon-sort btn-move-icon" />
                 {{ $t('移动至目标目录') }}
@@ -148,8 +146,6 @@
             class="del-btn-wrap">
             <bk-button
               class="tool-btn"
-              theme="primary"
-              :outline="true"
               :disabled="deleteDisabled"
               @click="handleDeleteChecked">
               <i class="commonicon-icon common-icon-delete del-icon" />
@@ -1887,12 +1883,16 @@ export default {
 };
 </script>
 
+<style lang="scss">
+@import '../dropdown.scss';
+</style>
+
 <style lang="scss" scoped>
 .category-manage {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #f5f7fa;
+  background: var(--bg-page);
 
   .page-header {
     height: 52px;
@@ -1901,7 +1901,7 @@ export default {
     justify-content: space-between;
     flex-shrink: 0;
     padding: 0 16px;
-    background: #fff;
+    background: var(--bg-container);
     box-shadow: 0 1px 1px rgba(25, 25, 41, .02);
 
     .header-left {
@@ -1912,14 +1912,14 @@ export default {
 
       .back-icon {
         font-size: 28px;
-        color: #3a84ff;
+        color: var(--brand-2);
         cursor: pointer;
       }
 
       .page-title {
         font-size: 16px;
         line-height: 24px;
-        color: #111214;
+        color: var(--text-strong);
       }
     }
 
@@ -1949,9 +1949,11 @@ export default {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 16px;
-    background: #fff;
+    width: 100%;
     max-width: 1280px;
+    margin: 0 auto;
+    padding: 16px;
+    background: var(--bg-container);
     border-radius: 8px;
     box-shadow: 0 1px 2px rgba(25, 25, 41, .02);
   }
@@ -1960,15 +1962,15 @@ export default {
     display: flex;
     gap: 8px;
     padding: 6px 8px;
-    background: #f0f4ff;
-    border: 1px solid #b0c8ff;
+    background: var(--brand-7);
+    border: 1px solid var(--brand-4);
     border-radius: 6px;
 
     .alert-icon {
       flex-shrink: 0;
       padding: 2px 0;
       font-size: 16px;
-      color: #3974ff;
+      color: var(--brand-2);
     }
 
     .alert-list {
@@ -1977,7 +1979,7 @@ export default {
       padding-left: 18px;
       font-size: 12px;
       line-height: 20px;
-      color: #4e5e7a;
+      color: var(--text-body);
       li {
         list-style: disc;
       }
@@ -1998,7 +2000,7 @@ export default {
       padding: 0 16px 0 12px;
       font-size: 13px;
       font-family: "PingFang SC";
-      color: #fff;
+      color: var(--text-reverse);
       background: linear-gradient(104deg, #6066ff 0%, #8c63ff 100%);
       border-radius: 6px;
       cursor: pointer;
@@ -2014,6 +2016,37 @@ export default {
       font-size: 13px;
       border-radius: 6px;
 
+      &.bk-primary.is-outline:not(.is-disabled):not([disabled]),
+      &.bk-primary.bk-button-outline:not(.is-disabled):not([disabled]) {
+        color: var(--brand-2);
+        border-color: var(--brand-2);
+        background-color: var(--bg-container);
+
+        .btn-icon {
+          color: var(--brand-2);
+        }
+
+        &:hover {
+          color: var(--text-reverse);
+          border-color: var(--brand-2);
+          background-color: var(--brand-2);
+
+          .btn-icon {
+            color: var(--text-reverse);
+          }
+        }
+
+        &:active {
+          color: var(--text-reverse);
+          border-color: var(--brand-1);
+          background-color: var(--brand-1);
+
+          .btn-icon {
+            color: var(--text-reverse);
+          }
+        }
+      }
+
       .btn-icon {
         font-size: 20px;
       }
@@ -2024,7 +2057,7 @@ export default {
         margin-right: 4px;
       }
       &.is-disabled .btn-move-icon {
-        color: #C1CDE5;
+        color: var(--text-disabled);
       }
       .del-icon {
         font-size: 16px;
@@ -2034,7 +2067,7 @@ export default {
     .tool-divider {
       width: 1px;
       height: 16px;
-      background: #e4e9f2;
+      background: var(--border-strong);
     }
 
     .toolbar-search {
@@ -2043,12 +2076,12 @@ export default {
       min-width: 200px;
 
       ::v-deep .bk-form-input {
-        border: 1px solid #C1CDE5;
+        border: 1px solid var(--border-form);
         border-radius: 6px;
-        background: #FFF;
+        background: var(--bg-container);
 
         &:focus {
-          border-color: #3a84ff;
+          border-color: var(--brand-2);
         }
       }
 
@@ -2060,17 +2093,17 @@ export default {
         z-index: 20;
         max-height: 320px;
         overflow-y: auto;
-        background: #fff;
-        border: 1px solid #e4e9f2;
-        border-radius: 6px;
-        box-shadow: 0 2px 4px rgba(25, 25, 41, .06);
+        background: var(--bg-container);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-6);
+        box-shadow: 0 2px 8px 0 rgba(25, 25, 41, 0.06);
 
         .search-option {
           display: flex;
           align-items: center;
           gap: 8px;
           padding: 6px 12px;
-          border-bottom: 1px solid #e4e9f2;
+          border-bottom: 1px solid var(--border-strong);
           cursor: pointer;
 
           &:last-child {
@@ -2078,13 +2111,13 @@ export default {
           }
 
           &:hover {
-            background: #f2f6fc;
+            background: var(--bg-page);
           }
 
           .option-icon {
             flex-shrink: 0;
             font-size: 24px;
-            color: #8f9fbd;
+            color: var(--text-caption);
 
             &.is-plugin {
               font-size: 16px;
@@ -2103,12 +2136,12 @@ export default {
             font-size: 12px;
             font-weight: 500;
             line-height: 20px;
-            color: #111214;
+            color: var(--text-strong);
             text-overflow: ellipsis;
             white-space: nowrap;
 
             .option-hit {
-              color: #3974ff;
+              color: var(--brand-2);
             }
           }
 
@@ -2117,7 +2150,7 @@ export default {
             overflow: hidden;
             font-size: 12px;
             line-height: 20px;
-            color: #8f9fbd;
+            color: var(--text-caption);
             text-overflow: ellipsis;
             white-space: nowrap;
           }
@@ -2130,7 +2163,7 @@ export default {
     display: flex;
     height: calc(100vh - 320px);
     min-height: 480px;
-    border: 1px solid #c1cde5;
+    border: 1px solid var(--border-form);
     border-radius: 8px;
     overflow: hidden;
 
@@ -2141,7 +2174,7 @@ export default {
       min-width: 0;
 
       &:not(.is-last) {
-        border-right: 1px solid #c1cde5;
+        border-right: 1px solid var(--border-form);
       }
 
       .column-header {
@@ -2151,19 +2184,19 @@ export default {
         flex-shrink: 0;
         height: 40px;
         padding: 0 12px;
-        background: #f2f6fc;
+        background: var(--bg-page);
 
         .column-title {
           font-size: 13px;
           font-weight: 500;
           line-height: 22px;
-          color: #111214;
+          color: var(--text-strong);
         }
 
         .column-meta {
           font-size: 12px;
           line-height: 20px;
-          color: #4e5e7a;
+          color: var(--text-body);
 
           b {
             font-weight: 600;
@@ -2175,8 +2208,9 @@ export default {
         position: relative;
         flex: 1;
         min-height: 0;
+        padding-top: 8px;
         overflow-y: auto;
-        background: #fff;
+        background: var(--bg-container);
 
         .column-empty {
           margin-top: 40px;
@@ -2192,20 +2226,20 @@ export default {
             bottom: 0;
             left: 0;
             z-index: 5;
-            border: 2px solid #3974ff;
+            border: 2px solid var(--brand-2);
             pointer-events: none;
           }
         }
 
         &.is-col-drop-ok {
-          background: #e5edff;
+          background: var(--brand-6);
         }
 
         &.is-col-drop-deny {
-          background: #ffebeb;
+          background: var(--danger-6);
 
           &::after {
-            border-color: #e54040;
+            border-color: var(--danger-2);
           }
         }
       }
@@ -2218,20 +2252,20 @@ export default {
     gap: 6px;
     height: 36px;
     padding: 0 8px;
-    background: #fff;
+    background: var(--bg-container);
     cursor: pointer;
     user-select: none;
     position: relative;
     i {
-        color: #c1cde5;
+        color: var(--text-disabled);
     }
 
     &:hover {
-      background: #f5f7fa;
+      background: var(--bg-page);
     }
 
     &.is-active {
-      background: #e5edff;
+      background: var(--brand-6);
     }
 
     &.is-flash {
@@ -2269,30 +2303,30 @@ export default {
 
     &.is-drop-before-ok::before,
     &.is-drop-after-ok::after {
-      background: #3974ff;
+      background: var(--brand-2);
     }
 
     &.is-drop-before-deny::before,
     &.is-drop-after-deny::after {
-      background: #e54040;
+      background: var(--danger-2);
     }
 
     &.is-drop-into-ok {
-      background: #e5edff;
-      outline: 2px solid #3974ff;
+      background: var(--brand-6);
+      outline: 2px solid var(--brand-2);
       outline-offset: -2px;
     }
 
     &.is-drop-into-deny {
-      background: #ffebeb;
-      outline: 2px solid #e54040;
+      background: var(--danger-6);
+      outline: 2px solid var(--danger-2);
       outline-offset: -2px;
     }
 
     .row-drag {
       flex-shrink: 0;
       font-size: 14px;
-      color: #c4c6cc;
+      color: var(--text-disabled);
       cursor: grab;
     }
 
@@ -2304,14 +2338,14 @@ export default {
     .uncategorized-checkbox {
         padding-left: 22px;
         .bk-form-checkbox .bk-checkbox {
-            border: 1px solid #979ba5;
+            border: 1px solid var(--text-caption);
         }
     }
 
     .row-icon {
       flex-shrink: 0;
       font-size: 16px;
-      color: #8f9fbd;
+      color: var(--text-caption);
 
       &.is-plugin {
         color: #BECE9C;
@@ -2324,7 +2358,7 @@ export default {
       overflow: hidden;
       font-size: 12px;
       line-height: 20px;
-      color: #111214;
+      color: var(--text-strong);
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -2337,22 +2371,22 @@ export default {
       font-size: 12px;
       font-weight: 700;
       line-height: 18px;
-      color: #8f9fbd;
+      color: var(--text-caption);
       text-align: center;
-      background: #f0f4fa;
+      background: var(--bg-stripe);
       border-radius: 999px;
     }
 
     .row-arrow {
       flex-shrink: 0;
       font-size: 20px;
-      color: #8f9fbd;
+      color: var(--text-caption);
     }
   }
 
   .row-divider {
     height: 1px;
-    background: #e4e9f2;
+    background: var(--border-strong);
   }
 
   /* 拖拽光标 */
@@ -2363,7 +2397,7 @@ export default {
     z-index: 3000;
     font-size: 18px;
     line-height: 1;
-    color: #111214;
+    color: var(--text-strong);
     pointer-events: none;
     will-change: transform;
   }
@@ -2380,8 +2414,8 @@ export default {
     height: 36px;
     max-width: 280px;
     padding: 0 24px 0 12px;
-    background: #fff;
-    border: 1px solid #3974ff;
+    background: var(--bg-container);
+    border: 1px solid var(--brand-2);
     border-radius: 5px;
     box-shadow: 0 2px 4px rgba(25, 25, 41, .06);
     pointer-events: none;
@@ -2399,8 +2433,8 @@ export default {
       font-size: 12px;
       font-weight: 700;
       line-height: 20px;
-      color: #3974ff;
-      background: #e5edff;
+      color: var(--brand-2);
+      background: var(--brand-6);
       border-radius: 4px;
     }
 
@@ -2408,7 +2442,7 @@ export default {
       flex-shrink: 0;
       margin-right: -2px;
       font-size: 16px;
-      color: #8f9fbd;
+      color: var(--text-caption);
 
       &.is-plugin {
         color: #BECE9C;
@@ -2419,7 +2453,7 @@ export default {
       overflow: hidden;
       font-size: 12px;
       line-height: 20px;
-      color: #111214;
+      color: var(--text-strong);
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -2433,7 +2467,7 @@ export default {
     padding: 6px 8px;
     font-size: 12px;
     line-height: 20px;
-    color: #fff;
+    color: var(--text-reverse);
     background: rgba(0, 0, 0, .8);
     border-radius: 4px;
     transform: translateY(-50%);
@@ -2455,11 +2489,11 @@ export default {
 
   @keyframes locate-flash {
     0%, 100% {
-      background: #fff;
+      background: var(--bg-container);
     }
 
     50% {
-      background: #ffedd1;
+      background: var(--warn-6);
     }
   }
 
@@ -2487,13 +2521,13 @@ export default {
   }
 }
 .category-select-popover {
-    background: #fff;
+    background: var(--bg-container);
     .tippy-tooltip {
         padding: 0;
-        border: 1px solid #dcdee5;
-        background-color: #fff !important;
-        border-radius: 2px;
-        box-shadow: 0 1px 2px rgba(25, 25, 41, 0.02);
+        border: 1px solid var(--border-strong);
+        background-color: var(--bg-container) !important;
+        border-radius: var(--radius-6);
+        box-shadow: 0 2px 8px 0 rgba(25, 25, 41, 0.06);
     }
 }
 .ai-classify-tippy {
@@ -2502,8 +2536,8 @@ export default {
         top: -10px;
         left: -8px;
         padding: 0;
-        background: #FFF;
-        border: 1px solid #C1CDE5;
+        background: var(--bg-container);
+        border: 1px solid var(--border-form);
         border-radius: 8px;
         box-shadow: 0 2px 8px 0 rgba(25, 25, 41, 0.06);
     }
@@ -2527,7 +2561,7 @@ export default {
         background: #7A7FFF;
         border-radius: 8px;
         cursor: pointer;
-        color: #fff;
+        color: var(--text-reverse);
         font-size: 28px;
 
         &.is-loading {
@@ -2547,10 +2581,15 @@ export default {
         height: 70px;
         margin-bottom: 8px;
         line-height: 20px;
-        color: #313238;
+        color: var(--text-body);
         border: none;
         resize: none;
         padding: 11px 0 0 11px;
+
+        &::placeholder,
+        &::-webkit-input-placeholder {
+            color: var(--text-disabled);
+        }
     }
 }
 .create-dialog {
@@ -2566,15 +2605,34 @@ export default {
     .bk-dialog-header {
         padding: 0px 24px 20px;
     }
+    .bk-label {
+        display: flex;
+        align-items: center;
+        font-size: 12px;
+        line-height: 20px;
+        color: var(--text-body);
+    }
+    .bk-label-text {
+        font-size: 12px;
+        line-height: 20px;
+        color: var(--text-body);
+    }
+    .bk-form-item.is-required .bk-label::after {
+        position: static;
+        transform: none;
+        height: auto;
+        line-height: 20px;
+        margin-left: 4px;
+    }
     .bk-select,
     .bk-form-input {
         border-radius: 6px;
-        border: 1px solid #C1CDE5;
-        background: #FFF;
+        border: 1px solid var(--border-form);
+        background: var(--bg-container);
     }
     .bk-select.is-focus,
     .bk-form-input:focus {
-        border-color: #3a84ff;
+        border-color: var(--brand-2);
     }
 }
 
@@ -2629,7 +2687,7 @@ export default {
         margin: 0 0 12px;
         font-size: 12px;
         line-height: 20px;
-        color: #4E5E7A;
+        color: var(--text-body);
         font-family: "PingFang SC";
     }
 
@@ -2638,9 +2696,9 @@ export default {
     }
 
     .impact-table {
-        border: 1px solid #C1CDE5;
+        border: 1px solid var(--border-form);
         border-radius: 6px;
-        background: #FFF;
+        background: var(--bg-container);
         overflow: hidden;
         clear: both;
 
@@ -2659,14 +2717,14 @@ export default {
             height: 140px;
         }
         .bk-table-header-wrapper th {
-            background: #f5f7fa;
+            background: var(--bg-weak);
         }
         .bk-table-body-wrapper {
-            color: #4E5E7A;
+            color: var(--text-body);
             font-family: "PingFang SC";
         }
         .bk-table-header-label {
-            color: #111214;
+            color: var(--text-strong);
             font-weight: 500;
             font-family: "PingFang SC";
         }
@@ -2685,17 +2743,17 @@ export default {
         font-size: 12px;
         line-height: 20px;
         font-weight: 600;
-        color: #313238;
+        color: var(--text-strong);
         word-break: break-all;
     }
 
     .impact-num {
         font-weight: 600;
-        color: #4E5E7A;
+        color: var(--text-body);
     }
 
     .impact-unit {
-        color: #4E5E7A;
+        color: var(--text-body);
     }
 }
 body.is-dnd-dragging,

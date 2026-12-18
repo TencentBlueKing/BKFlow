@@ -295,6 +295,7 @@ export default {
         this.initStrategy();
         this.loadSources();
         this.$nextTick(this.bindFooterScrollWatch);
+        this.$nextTick(this.ensureSliderOnBody);
       } else {
         this.unbindFooterScrollWatch();
       }
@@ -362,6 +363,13 @@ export default {
     handleVisibleChange(val) {
       if (this.saving && !val) return;
       this.$emit('update:visible', val);
+    },
+    // transfer-dom 偶发未挂到 body，只剩 Mask
+    ensureSliderOnBody() {
+      const el = this.$el;
+      if (el && el.classList && el.classList.contains('bk-sideslider') && el.parentNode !== document.body) {
+        document.body.appendChild(el);
+      }
     },
     async loadSources() {
       try {
@@ -517,12 +525,12 @@ export default {
 .form-label {
     font-size: 12px;
     line-height: 20px;
-    color: #4e5e7a;
+    color: var(--text-body);
 
     &.is-required::after {
         content: '*';
         margin-left: 2px;
-        color: #ea3636;
+        color: var(--danger-2);
         vertical-align: -0.4em;
     }
 }
@@ -537,8 +545,8 @@ export default {
         width: 236px;
         height: 60px;
         padding: 8px 12px;
-        background: #fff;
-        border: 1px solid #c1cde5;
+        background: var(--bg-container);
+        border: 1px solid var(--border-form);
         border-radius: 8px;
         cursor: pointer;
 
@@ -548,8 +556,8 @@ export default {
         }
 
         &.is-active {
-            background: #f0f4ff;
-            border: 2px solid #3974ff;
+            background: var(--brand-7);
+            border: 2px solid var(--brand-2);
         }
     }
 
@@ -560,14 +568,14 @@ export default {
         flex-shrink: 0;
         width: 36px;
         height: 36px;
-        background: #f0f4fa;
+        background: var(--bg-stripe);
         border-radius: 6px;
         font-size: 20px;
-        color: #4e5e7a;
+        color: var(--text-body);
 
         &.is-active {
-            background: #3974ff;
-            color: #fff;
+            background: var(--brand-2);
+            color: var(--text-reverse);
         }
     }
 
@@ -579,10 +587,10 @@ export default {
             font-size: 13px;
             font-weight: 500;
             line-height: 22px;
-            color: #4e5e7a;
+            color: var(--text-body);
 
             &.is-active {
-                color: #3974ff;
+                color: var(--brand-2);
             }
         }
 
@@ -590,7 +598,7 @@ export default {
             margin: 0;
             font-size: 12px;
             line-height: 20px;
-            color: #8f9fbd;
+            color: var(--text-caption);
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -608,7 +616,7 @@ export default {
 
         .bk-radio-text {
             font-size: 12px;
-            color: #4e5e7a;
+            color: var(--text-body);
         }
     }
 }
@@ -626,8 +634,20 @@ export default {
     flex-direction: column;
     gap: 19px;
     padding: 36px 24px 16px;
-    background: #f2f6fc;
+    background: var(--bg-page);
     border-radius: 6px;
+
+    ::v-deep .bk-label,
+    ::v-deep .bk-label-text {
+        font-size: 12px;
+        line-height: 20px;
+        color: var(--text-body);
+    }
+
+    ::v-deep .bk-label {
+        height: 20px;
+        min-height: 20px;
+    }
 
     .condition-tag {
         position: absolute;
@@ -640,8 +660,8 @@ export default {
         font-size: 13px;
         font-weight: 500;
         line-height: 22px;
-        color: #fff;
-        background: #4e5e7a;
+        color: var(--text-reverse);
+        background: var(--text-body);
         border-radius: 6px 0 8px 0;
     }
 
@@ -650,7 +670,7 @@ export default {
         top: 8px;
         right: 8px;
         font-size: 16px;
-        color: #ea3636;
+        color: var(--danger-2);
         cursor: pointer;
     }
 
@@ -658,7 +678,11 @@ export default {
     .assign-cascade {
         width: 100%;
         border-radius: 6px;
-        background: #fff;
+        background: var(--bg-container);
+    }
+
+    ::v-deep .bk-select-tag {
+        color: var(--text-body);
     }
 }
 
@@ -670,10 +694,16 @@ export default {
     height: 42px;
     font-size: 13px;
     font-weight: 500;
-    color: #3974ff;
-    background: #e5edff;
+    color: var(--brand-2);
+    background: var(--brand-6);
     border-radius: 6px;
     cursor: pointer;
+    transition: background-color 0.15s ease;
+
+    &:hover {
+        background: var(--brand-5);
+    }
+
     i {
         font-size: 20px;
         margin-top: 1px;
@@ -695,8 +725,8 @@ export default {
     }
 
     &.is-divided {
-        border-top: 1px solid var(--Neutral-7--, #e9edf5);
-        background: var(--Neutral-10, #f7f9fc);
+        border-top: 1px solid var(--border-weak);
+        background: var(--bg-weak);
     }
 }
 
@@ -705,8 +735,9 @@ export default {
 <style lang="scss">
 .source-select-popover {
     .bk-select-tag {
-        background: #f0f4fa;
+        background: var(--bg-stripe);
         border-radius: 4px;
+        color: var(--text-body);
     }
 }
 .new-plugin-category-sideslider {

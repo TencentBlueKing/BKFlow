@@ -1,0 +1,373 @@
+// 插件管理：SearchSelect / Select / Cascade / 表头筛选 下拉面板
+// 浮层挂 body，用 :has 圈在本模块内，避开导航深色空间选择。
+body:has(.plugin-manage),
+body:has(.category-manage) {
+  $dropdown-shadow: 0 2px 8px 0 rgba(25, 25, 41, 0.06);
+  $plugin-font: "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+
+  // 表格：PingFang 优先；表头统一 bg-weak（含冻结列）
+  .bk-table {
+    font-family: $plugin-font;
+
+    th,
+    td,
+    .cell,
+    .bk-table-header-label,
+    .bk-table-empty-text {
+      font-family: $plugin-font;
+    }
+
+    .bk-table-header-wrapper,
+    .bk-table-fixed-header-wrapper {
+      background-color: var(--bg-weak);
+    }
+
+    th,
+    th.is-leaf,
+    th.gutter {
+      background-color: var(--bg-weak) !important;
+    }
+  }
+
+  .tippy-tooltip.bk-select-dropdown-theme:not(.space-select-popper-theme) {
+    padding: 0;
+    overflow: hidden;
+    border-radius: var(--radius-6);
+    box-shadow: $dropdown-shadow;
+
+    .bk-select-dropdown-content {
+      border-radius: var(--radius-6);
+      border-color: var(--border-strong);
+      background: var(--bg-container);
+      color: var(--text-body);
+      overflow: hidden;
+    }
+
+    .bk-select-search-input {
+      color: var(--text-body);
+      border-bottom-color: var(--border-strong);
+
+      &::-webkit-input-placeholder {
+        color: var(--text-disabled);
+      }
+    }
+
+    .bk-select-search-wrapper .left-icon {
+      color: var(--text-caption);
+    }
+
+    .bk-option-group-name {
+      color: var(--text-caption);
+      border-bottom-color: var(--border-strong);
+    }
+
+    .bk-option {
+      color: var(--text-body);
+
+      &:hover,
+      &.is-highlight {
+        color: var(--brand-2);
+        background-color: var(--bg-page);
+      }
+
+      &.is-selected {
+        color: var(--brand-2);
+        background-color: var(--brand-7);
+      }
+
+      &.is-disabled {
+        color: var(--text-disabled);
+        background-color: var(--bg-container);
+      }
+    }
+
+    .bk-options::-webkit-scrollbar-thumb {
+      background-color: var(--border-form);
+    }
+  }
+
+  // theme 名 bk-search-select-theme → class bk-search-select-theme-theme
+  .tippy-tooltip.bk-search-select-theme-theme,
+  .tippy-tooltip.bk-search-select-theme {
+    padding: 0 !important;
+    overflow: hidden;
+    border-radius: var(--radius-6);
+    background: var(--bg-container);
+    border: 1px solid var(--border-strong);
+    box-shadow: $dropdown-shadow;
+  }
+
+  .bk-search-list {
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    background: var(--bg-container);
+    color: var(--text-body);
+  }
+
+  .bk-search-list-condition {
+    border-bottom-color: var(--border-strong);
+    color: var(--text-body);
+
+    &:hover {
+      color: var(--brand-2);
+      background-color: var(--brand-7);
+    }
+  }
+
+  .bk-search-list-menu .is-group {
+    border-bottom-color: var(--border-strong);
+  }
+
+  .bk-search-list-menu-item {
+    color: var(--text-body);
+
+    &:not(.is-disabled):hover,
+    &.is-hover {
+      color: var(--brand-2);
+      background-color: var(--bg-page);
+    }
+
+    &.is-disabled {
+      color: var(--text-disabled);
+    }
+
+    .item-name-filter,
+    .item-icon {
+      color: var(--brand-2);
+    }
+  }
+
+  .tippy-tooltip.bk-cascade-dropdown-theme {
+    padding: 0;
+    overflow: hidden;
+    border-radius: var(--radius-6);
+    box-shadow: $dropdown-shadow;
+
+    .bk-cascade-dropdown-content {
+      border-radius: var(--radius-6);
+      border-color: var(--border-strong);
+      background: var(--bg-container);
+      color: var(--text-body);
+      overflow: hidden;
+    }
+
+    .bk-cascade-search-input {
+      color: var(--text-body);
+
+      &::-webkit-input-placeholder {
+        color: var(--text-disabled);
+      }
+    }
+  }
+
+  .tippy-tooltip.bk-table-filter-panel-theme {
+    padding: 0;
+    overflow: hidden;
+    border-radius: var(--radius-6);
+    box-shadow: $dropdown-shadow;
+  }
+
+  .bk-table-filter-panel {
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-6);
+    background-color: var(--bg-container);
+    color: var(--text-body);
+    overflow: hidden;
+
+    .panel-search {
+      border-bottom-color: var(--border-strong);
+
+      .panel-search-icon {
+        color: var(--text-caption);
+      }
+
+      .panel-search-input {
+        color: var(--text-body);
+
+        &::-webkit-input-placeholder {
+          color: var(--text-disabled);
+        }
+      }
+    }
+
+    .panel-list .panel-item {
+      color: var(--text-body);
+
+      &:hover {
+        color: var(--brand-2);
+        background-color: var(--bg-page);
+      }
+
+      &.is-selected {
+        color: var(--brand-2);
+        background-color: var(--brand-7);
+      }
+
+      &.is-disabled {
+        color: var(--text-disabled);
+      }
+    }
+
+    .panel-options {
+      background: var(--bg-weak);
+      border-top-color: var(--border-strong);
+
+      .panel-options-link .bk-link-text {
+        color: var(--brand-2);
+      }
+    }
+  }
+
+  // checkbox 未选描边：插件管理模块统一 text-caption
+  .bk-form-checkbox .bk-checkbox {
+    border-color: var(--text-caption);
+  }
+
+  .bk-form-checkbox:hover .bk-checkbox {
+    border-color: var(--brand-2);
+  }
+
+  .bk-form-checkbox.is-checked .bk-checkbox,
+  .bk-form-checkbox.is-indeterminate .bk-checkbox {
+    border-color: var(--brand-2);
+    background-color: var(--brand-2);
+  }
+
+  .bk-form-checkbox.is-disabled .bk-checkbox,
+  .bk-form-checkbox.is-disabled:hover .bk-checkbox {
+    border-color: var(--border-strong);
+    background-color: var(--bg-weak);
+  }
+
+  // form 输入框：textarea / input / select / cascade 默认描边
+  .bk-textarea-wrapper,
+  .bk-form-input,
+  .bk-select:not(.space-select),
+  .bk-cascade {
+    border-color: var(--border-form);
+  }
+
+  .bk-textarea-wrapper:focus-within,
+  .bk-form-input:focus,
+  .bk-select:not(.space-select).is-focus,
+  .bk-cascade.is-focus {
+    border-color: var(--brand-2);
+  }
+
+  .bk-form-textarea::-webkit-input-placeholder,
+  .bk-form-input::-webkit-input-placeholder {
+    color: var(--text-disabled);
+  }
+
+  .bk-cascade.is-default-trigger.is-unselected:before,
+  .bk-select:not(.space-select).is-default-trigger.is-unselected:before {
+    color: var(--text-disabled);
+  }
+
+  // 已选项 / 已输入文本
+  .bk-select:not(.space-select):not(.is-disabled) {
+    color: var(--text-body);
+
+    .bk-select-name,
+    .bk-select-tag {
+      color: var(--text-body);
+    }
+  }
+
+  .bk-cascade:not(.is-disabled) .bk-cascade-name,
+  .bk-cascade:not(.is-disabled) .bk-cascade-input {
+    color: var(--text-body);
+  }
+
+  .bk-form-input:not([disabled]),
+  .bk-form-textarea:not([disabled]),
+  .bk-form-password:not([disabled]) {
+    color: var(--text-body);
+  }
+
+  .bk-search-select .search-input-input {
+    color: var(--text-body);
+  }
+
+  // 启用 PopConfirm：ext-cls 在 .tippy-popper，去掉 light-border 蓝框
+  .tippy-popper.review-pass-popconfirm .tippy-tooltip,
+  .tippy-popper.review-popconfirm .tippy-tooltip {
+    padding: 0 !important;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--bg-container) !important;
+    border: 1px solid var(--border-weak) !important;
+    box-shadow: 0 2px 4px 0 rgba(25, 25, 41, 0.12);
+    color: var(--text-body);
+
+    .tippy-arrow,
+    .tippy-arrow::before,
+    .tippy-arrow::after {
+      display: none !important;
+    }
+  }
+
+  .tippy-tooltip.pass-category-popover {
+    padding: 0 !important;
+    overflow: hidden;
+    border-radius: var(--radius-6);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-container);
+    box-shadow: 0 2px 8px 0 rgba(25, 25, 41, 0.06);
+  }
+
+  // 主按钮启用态 Brand-2（非 Magicbox #3a84ff）
+  .bk-button.bk-primary:not(.bk-button-text):not(.bk-button-outline):not(.is-disabled):not([disabled]) {
+    background-color: var(--brand-2);
+    border-color: var(--brand-2);
+
+    &:hover {
+      background-color: var(--brand-3);
+      border-color: var(--brand-3);
+    }
+
+    &:active {
+      background-color: var(--brand-1);
+      border-color: var(--brand-1);
+    }
+  }
+
+  .bk-button.bk-primary.is-outline:not(.is-disabled):not([disabled]),
+  .bk-button.bk-primary.bk-button-outline:not(.is-disabled):not([disabled]) {
+    color: var(--brand-2);
+    border-color: var(--brand-2);
+    background-color: var(--bg-container);
+
+    &:hover {
+      color: var(--text-reverse);
+      border-color: var(--brand-2);
+      background-color: var(--brand-2);
+    }
+
+    &:active {
+      color: var(--text-reverse);
+      border-color: var(--brand-1);
+      background-color: var(--brand-1);
+    }
+  }
+
+  // 基础按钮：取消等
+  .bk-button.bk-default {
+    border-color: var(--border-form);
+    color: var(--text-body);
+    background: var(--bg-container);
+
+    &:hover {
+      border-color: var(--brand-2);
+      color: var(--brand-2);
+    }
+
+    &.is-disabled,
+    &[disabled] {
+      border-color: var(--border-strong);
+      color: var(--text-disabled);
+      background: var(--bg-weak);
+    }
+  }
+}

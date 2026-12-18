@@ -63,7 +63,7 @@ export const SPACE_LIST = [
   ...getStatisticsMenu(),
   {
     name: i18n.t('标签管理'),
-    icon: 'common-icon-credential',
+    icon: 'common-icon-label',
     id: 'labelManage',
     disabled: false,
   },
