@@ -24,7 +24,7 @@ import re
 from django.db.models import Q
 
 from bkflow.plugin_catalog.models import PluginDirectory, SpacePluginCatalogEntry
-from bkflow.plugin_catalog.services.ai_agent_client import AiAgentClient
+from bkflow.plugin_catalog.services.ai_agent_client import AiAgentClient, AiLlmClient
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +32,21 @@ logger = logging.getLogger(__name__)
 class AiClassifyService:
     """
     AI 智能分类服务，统一供以下三处调用：
-    - 06 新插件策略"全部直接通过 / AI 自动决定分类"、"设条件自动通过"条件组里 after_pass=ai
-      （由 apply_automatic_classification_task 异步调用，增量/自由范围见 ai_scope）
+    - 06 新插件策略
     - 08 目录批量管理"AI 智能分类"（人工手动触发，仅返回建议，不落库）
+    - 单个插件分类"AI 分类"（给单个插件推荐目录）
 
-    模型侧走 aidev 智能体（`AiAgentClient`）：把「现有目录 + 待分类插件」交给智能体，
-    要求它按固定 JSON 格式返回分类建议；本服务负责**解析**与**校验**——
-    智能体返回的目录 id / 插件 key 必须都在本空间的合法集合内，否则整条建议丢弃
-    （智能体可能编造 id，不能直接落库）。
+    模型侧分**两套接口**（都是 aidev，凭证共用）：
+
+    - **LLM 网关**（`AiLlmClient`，OpenAI 兼容）：单轮、**没有会话历史**，prompt 必须自包含。
+      用于「单个插件分类」与「新插件策略」的 AI 分类（`_request_classification`）——
+      这两处都是一次性问答，不需要多轮。
+    - **智能体**（`AiAgentClient`，agent 编排协议）：支持会话历史（`thread_id`）。
+      用于「08 目录批量管理」的 AI 整理（`_request_manage_plan`）——它的"回退到上一版"
+      依赖对话历史，LLM 网关给不了。
+
+    本服务负责**解析**与**校验**——模型返回的目录 id / 插件 key 必须都在本空间的合法集合内，
+    否则整条建议丢弃（模型可能编造 id，不能直接落库）。
     """
 
     RESULT_PATCH = "patch"
@@ -69,15 +76,16 @@ class AiClassifyService:
 
     @classmethod
     def _request_classification(cls, space_id, plugin_keys, ai_scope, request_id):
-        """向智能体请求分类建议，并解析、校验成 `{plugin_key: directory_id}`。
+        """向模型（LLM 网关）请求分类建议，并解析、校验成 `{plugin_key: directory_id}`。
 
         返回值三态：
         - `patch`：有可用的分类建议
-        - `empty`：智能体正常响应但没给出任何建议（调用方按"自动空入未分类"处理）
+        - `empty`：模型正常响应但没给出任何建议（调用方按"自动空入未分类"处理）
         - `error`：调用失败 / 响应无法解析 / 建议里的 id 全是幻觉（调用方保持待审核）
         """
         prompt = cls._build_prompt(space_id=space_id, plugin_keys=plugin_keys, ai_scope=ai_scope)
-        text = AiAgentClient.chat(prompt)["text"]
+        # 单插件分类 / 新插件策略的 AI 分类走 LLM 网关（单轮、无会话历史，prompt 自包含）
+        text = AiLlmClient.chat_llm(prompt)["text"]
         data = cls._parse_json(text)
         raw_items = data.get("classifications")
         if not isinstance(raw_items, list) or not raw_items:
@@ -86,7 +94,7 @@ class AiClassifyService:
 
         patch = cls._validate_patch(space_id=space_id, plugin_keys=plugin_keys, raw_items=raw_items)
         if not patch:
-            # 智能体给了建议但全是幻觉（目录 id / 插件 key 不在本空间合法集合内），
+            # 模型给了建议但全是幻觉（目录 id / 插件 key 不在本空间合法集合内），
             # 当成错误处理：保持待审核交人工，不能把插件错误地放行到未分类。
             logger.warning(
                 "AI 智能分类建议全部无效（目录 id 或插件 key 不合法）: space_id=%s, request_id=%s",
@@ -100,7 +108,7 @@ class AiClassifyService:
 
     @classmethod
     def _build_prompt(cls, space_id, plugin_keys, ai_scope):
-        """拼给智能体的指令：现有目录 + 待分类插件 + 严格的输出格式要求。"""
+        """拼给模型的指令：现有目录 + 待分类插件 + 严格的输出格式要求。"""
         # 目录树：给 id + 名称 + 父目录名（让模型能看懂层级），只用本空间的目录
         parent_names = {
             directory.id: directory.name
@@ -546,7 +554,8 @@ class AiClassifyService:
     ):
         """向智能体请求"目录结构 + 插件归属"的整理方案，并解析、校验。
 
-        `thread_id` 传了就延续会话；智能体响应里的 `threadId` 会一起返回给调用方。
+        `thread_id` 传了就延续会话；返回给调用方的会话 id 是**调用方侧自己持有的那个**
+        （智能体响应里的 `threadId` 是服务端 session_code，不能拿来续会话）。
         """
         prompt = cls._build_manage_prompt(
             space_id=space_id,

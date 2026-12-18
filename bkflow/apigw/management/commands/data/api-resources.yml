@@ -7793,7 +7793,7 @@ paths:
           type: string
           default: ''
         required: false
-        description: 模糊匹配插件名称或描述
+        description: 模糊匹配插件名称或插件编码
       - in: query
         name: ordering
         schema:
@@ -7801,7 +7801,7 @@ paths:
           default: recommend
           enum: [recommend, -publish_time, publish_time, plugin_name, -plugin_name, -usage_count, usage_count]
         required: false
-        description: 排序方式
+        description: 排序方式，recommend 表示推荐项在前、组内按条目创建时间倒序
       - in: query
         name: page
         schema:

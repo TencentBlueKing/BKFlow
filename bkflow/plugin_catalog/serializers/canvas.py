@@ -42,7 +42,7 @@ class PluginPickerQuerySerializer(SpaceScopedSerializer):
         default="all",
         help_text=_("插件类型筛选，与管理侧三类型枚举一致"),
     )
-    keyword = serializers.CharField(help_text=_("模糊匹配插件名称/描述"), required=False, allow_blank=True, default="")
+    keyword = serializers.CharField(help_text=_("模糊匹配插件名称/插件编码"), required=False, allow_blank=True, default="")
     ordering = serializers.ChoiceField(
         choices=list(PluginCanvasService.ORDERING_CHOICES),
         required=False,

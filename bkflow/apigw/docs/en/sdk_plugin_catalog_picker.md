@@ -31,8 +31,8 @@ Backs the canvas "Select Plugin" panel: the left directory tree and the right pl
 | space_id | int | Yes | Space ID |
 | directory_id | string | No | Directory filter: all/recommend/uncategorized/specific directory id, default all |
 | plugin_type | string | No | Plugin type: all/builtin/bk_plugin/api, default all |
-| keyword | string | No | Fuzzy match on name or description, default "" |
-| ordering | string | No | Ordering: recommend/-publish_time/publish_time/plugin_name/-plugin_name/-usage_count/usage_count, default recommend |
+| keyword | string | No | Fuzzy match on name or plugin code, default "" |
+| ordering | string | No | Ordering: recommend (default: recommended first, then by entry creation time desc)/-publish_time, publish_time (by entry creation time)/plugin_name, -plugin_name (name)/-usage_count, usage_count (usage count), default recommend |
 | page | int | No | Page number, starting from 1 (minimum 1), default 1 |
 | page_size | int | No | Page size, range 1-200, default 20 |
 
