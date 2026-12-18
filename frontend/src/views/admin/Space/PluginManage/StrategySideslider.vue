@@ -14,9 +14,10 @@
     :is-show="visible"
     :transfer="true"
     :width="800"
+    :quick-close="!saving"
+    :before-close="handleBeforeClose"
     :title="$t('新插件策略')"
-    ext-cls="new-plugin-category-sideslider"
-    @update:isShow="handleVisibleChange">
+    ext-cls="new-plugin-category-sideslider">
     <div
       ref="contentEl"
       slot="content"
@@ -71,7 +72,7 @@
             v-if="draft.visible_after_pass === 'ai'"
             class="form-block all-visible-block">
             <div class="form-label is-required">
-              {{ $t('AI 自由范围') }}
+              {{ $t('AI 分类范围') }}
             </div>
             <bk-radio-group
               v-model="draft.visible_ai_scope"
@@ -80,7 +81,7 @@
                 {{ $t('仅对增量分类（不影响已有目录）') }}
               </bk-radio>
               <bk-radio :value="'free'">
-                {{ $t('完全自由（可对存量修改）') }}
+                {{ $t('对增量和存量分类（可根据新插件调整已有的插件分类）') }}
               </bk-radio>
             </bk-radio-group>
           </div>
@@ -153,12 +154,12 @@
                 </bk-radio-group>
               </div>
 
-              <!-- AI 自动决定目录时：AI 自由范围 -->
+              <!-- AI 自动决定目录时：AI 分类范围 -->
               <div
                 v-if="cond.after_pass === 'ai'"
                 class="form-item">
                 <div class="form-label is-required">
-                  {{ $t('AI 自由范围') }}
+                  {{ $t('AI 分类范围') }}
                 </div>
                 <bk-radio-group
                   v-model="cond.ai_scope"
@@ -167,7 +168,7 @@
                     {{ $t('仅对增量分类（不影响已有目录）') }}
                   </bk-radio>
                   <bk-radio :value="'free'">
-                    {{ $t('完全自由（可对存量修改）') }}
+                    {{ $t('对增量和存量分类（可根据新插件调整已有的插件分类）') }}
                   </bk-radio>
                 </bk-radio-group>
               </div>
@@ -251,6 +252,8 @@ export default {
     return {
       emptyCondition,
       draft: this.normalizeStrategy({}, emptyCondition),
+      // 打开侧滑拉齐后的基线，用于判断是否有未保存修改
+      baseline: null,
       strategyLoading: false,
       sources: [],
       footerDivided: false,
@@ -265,6 +268,11 @@ export default {
     // 是否存在可指派的目录
     hasAssignableCategory() {
       return (this.categories || []).length > 0;
+    },
+    isDirty() {
+      if (!this.baseline) return false;
+      return JSON.stringify(this.toComparable(this.draft))
+        !== JSON.stringify(this.toComparable(this.baseline));
     },
     strategyCards() {
       return [
@@ -311,15 +319,31 @@ export default {
     // 打开侧滑时拉取当前策略
     async initStrategy() {
       this.strategyLoading = true;
+      this.baseline = null;
       try {
         const strategy = await this.getStrategy({ space_id: this.spaceId });
         this.draft = this.normalizeStrategy(strategy || {}, this.emptyCondition);
+        this.baseline = tools.deepClone(this.draft);
       } catch (e) {
         console.warn(e);
-        this.draft = this.normalizeStrategy({}, this.emptyCondition);
+        this.baseline = null;
       } finally {
         this.strategyLoading = false;
       }
+    },
+    // 去掉本地 _uid，用于 dirty 对比
+    toComparable(strategy = {}) {
+      return {
+        mode: strategy.mode || 'review',
+        visible_after_pass: strategy.visible_after_pass || 'uncategorized',
+        visible_ai_scope: strategy.visible_ai_scope || 'increment',
+        conditions: (strategy.conditions || []).map(item => ({
+          sources: [...(item.sources || [])].map(String).sort(),
+          after_pass: item.after_pass || 'uncategorized',
+          ai_scope: item.ai_scope || 'increment',
+          assign_directory_id: [...(item.assign_directory_id || [])].map(String),
+        })),
+      };
     },
     normalizeStrategy(val = {}, emptyCondition) {
       const empty = emptyCondition || this.emptyCondition;
@@ -359,9 +383,35 @@ export default {
       const child = (parent.children || []).find(sub => String(sub.id) === String(directoryId));
       return child ? [parent.id, child.id] : [parent.id];
     },
-    handleVisibleChange(val) {
-      if (this.saving && !val) return;
-      this.$emit('update:visible', val);
+    // 点击遮罩 / 关闭按钮：等同取消，有未保存修改时二次确认
+    handleBeforeClose() {
+      if (this.saving) return false;
+      if (!this.isDirty) {
+        this.closeSlider();
+        return true;
+      }
+      this.confirmLeave(() => this.closeSlider());
+      return false;
+    },
+    confirmLeave(onConfirm) {
+      let resolved = false;
+      const resolve = (leave) => {
+        if (resolved) return;
+        resolved = true;
+        if (leave && typeof onConfirm === 'function') onConfirm();
+      };
+      this.$bkInfo({
+        title: this.$t('确定离开当前页面？'),
+        subTitle: this.$t('离开后未保存的修改将丢失'),
+        maskClose: false,
+        width: 450,
+        confirmFn: () => resolve(true),
+        cancelFn: () => resolve(false),
+        closeFn: () => resolve(false),
+      });
+    },
+    closeSlider() {
+      this.$emit('update:visible', false);
     },
     async loadSources() {
       try {
@@ -490,8 +540,7 @@ export default {
       this.$emit('save', body);
     },
     handleCancel() {
-      if (this.saving) return;
-      this.$emit('update:visible', false);
+      this.handleBeforeClose();
     },
   },
 };

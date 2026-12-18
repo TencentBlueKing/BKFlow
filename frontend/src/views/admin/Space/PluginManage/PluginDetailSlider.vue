@@ -13,7 +13,7 @@
     </template>
     <div
       slot="content"
-      v-bkloading="{ isLoading: loading }"
+      v-bkloading="{ isLoading: contentLoading, immediate: true }"
       class="detail-content">
       <template v-if="detail">
         <div class="detail-hero">
@@ -303,6 +303,10 @@ export default {
       type: Array,
       default: () => [],
     },
+    initialTab: {
+      type: String,
+      default: 'basic',
+    },
   },
   data() {
     return {
@@ -331,8 +335,11 @@ export default {
       return [
         { value: 'all', label: this.$t('全部引用范围') },
         { value: 'published', label: this.$t('线上版') },
-        { value: 'draft', label: this.$t('草稿') },
+        { value: 'draft', label: this.$t('仅草稿') },
       ];
+    },
+    contentLoading() {
+      return this.loading || (this.visible && !this.detail);
     },
     statusInfo() {
       const status = this.detail ? this.detail.plugin.status : '';
@@ -355,13 +362,10 @@ export default {
     visible(val) {
       if (val) {
         this.initPanel();
+        return;
       }
-    },
-    // 切入「当前引用」Tab 时主动加载引用列表，避免首次进入时表格为空
-    activeTab(val) {
-      if (val === 'reference') {
-        this.fetchReferences();
-      }
+      this.detail = null;
+      this.loading = false;
     },
     // 仅在抽屉打开且停留在「当前引用」Tab 时才因筛选变化刷新
     scope() {
@@ -388,46 +392,61 @@ export default {
       this.$emit('update:visible', val);
     },
     handleTabChange(value) {
+      if (this.activeTab === value) return;
       this.activeTab = value;
+      if (value === 'reference') {
+        this.resetAndFetchReferences();
+      }
     },
     handleSearch() {
       this.resetAndFetchReferences();
     },
     async initPanel() {
-      this.activeTab = 'basic';
+      this.loading = true;
+      this.activeTab = this.initialTab === 'reference' ? 'reference' : 'basic';
       this.scope = 'all';
       this.keyword = '';
       this.references = [];
       this.detail = null;
       this.referencePagination.current = 1;
       this.referencePagination.count = 0;
-      await this.fetchDetail();
-    },
-    async fetchDetail() {
-      if (!this.plugin) return;
-      this.loading = true;
       try {
-        this.detail = await this.getPluginDetail({ space_id: this.spaceId, plugin_id: this.plugin.id });
+        const tasks = [this.loadDetail()];
+        if (this.activeTab === 'reference') {
+          tasks.push(this.loadReferences());
+        }
+        await Promise.all(tasks);
       } catch (e) {
         console.error(e);
       } finally {
         this.loading = false;
       }
     },
+    async loadDetail() {
+      if (!this.plugin) return;
+      this.detail = await this.getPluginDetail({
+        space_id: this.spaceId,
+        plugin_id: this.plugin.id,
+      });
+    },
+    async loadReferences() {
+      if (!this.plugin) return;
+      const { count, results } = await this.getPluginReferences({
+        plugin_id: this.plugin.id,
+        space_id: this.spaceId,
+        scope: this.scope,
+        keyword: this.keyword.trim(),
+        page: this.referencePagination.current,
+        page_size: this.referencePagination.limit,
+      });
+      this.references = results;
+      this.referencePagination.count = count;
+    },
     async fetchReferences() {
       if (!this.plugin) return;
       this.loading = true;
       try {
-        const { count, results } = await this.getPluginReferences({
-          plugin_id: this.plugin.id,
-          space_id: this.spaceId,
-          scope: this.scope,
-          keyword: this.keyword.trim(),
-          page: this.referencePagination.current,
-          page_size: this.referencePagination.limit,
-        });
-        this.references = results;
-        this.referencePagination.count = count;
+        await this.loadReferences();
       } catch (e) {
         console.error(e);
       } finally {
@@ -520,6 +539,12 @@ export default {
 
 <style lang="scss" scoped>
 .plugin-detail-slider {
+    ::v-deep .bk-sideslider-content {
+        height: calc(100vh - 60px);
+        max-height: calc(100vh - 60px);
+        padding: 0;
+    }
+
     .detail-header {
         display: flex;
         align-items: center;
@@ -533,7 +558,9 @@ export default {
     }
 
     .detail-content {
+        position: relative;
         height: 100%;
+        min-height: 100%;
         overflow-y: auto;
     }
     .detail-hero {
