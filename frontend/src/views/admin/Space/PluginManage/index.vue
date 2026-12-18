@@ -16,12 +16,14 @@
       :space-id="spaceId"
       :categories="categories"
       @save="handleStrategySave" />
-    <div class="page-body">
+    <div
+      v-bkloading="{ isLoading: pageLoading, immediate: true }"
+      class="page-body">
       <CategorySidebar
         :categories="categories"
         :counts="counts"
         :selected="selectedCategory"
-        :loading="categoriesLoading"
+        :loading="categoriesLoading && !pageLoading"
         @select="handleCategorySelect"
         @batchManage="handleBatchManage" />
       <PluginList
@@ -73,6 +75,7 @@ export default {
       strategyMode: 'review',
       selectedCategory: 'all',
       categoriesLoading: false,
+      pageLoading: true,
       // 全量插件（替换插件候选）按需懒加载状态
       pluginsLoading: false,
       allPluginsSpaceId: '',
@@ -105,13 +108,13 @@ export default {
       this.allPluginsSpaceId = '';
       this.plugins = [];
       this.$nextTick(() => {
-        this.loadSummary();
-        this.reloadPluginList();
+        this.refreshPageData();
       });
     },
   },
-  created() {
-    this.loadSummary();
+  mounted() {
+    // 等子组件就绪后统一拉 summary + 列表，整页 pageLoading 覆盖
+    this.refreshPageData();
   },
   methods: {
     ...mapActions('pluginManage', [
@@ -125,10 +128,13 @@ export default {
       'saveDirectoryManage',
     ]),
     // summary：目录树 / 三态计数 / 策略摘要 / 推荐计数（全量插件改为停用弹窗按需懒加载）
-    async loadSummary() {
+    // silent=true：由 pageLoading 统一遮罩时，不再单独点亮侧栏 loading
+    async loadSummary({ silent = false } = {}) {
       this.summaryRequestSeq += 1;
       const seq = this.summaryRequestSeq;
-      this.categoriesLoading = true;
+      if (!silent) {
+        this.categoriesLoading = true;
+      }
       try {
         const summary = await this.getPluginSummary({ space_id: this.spaceId });
         if (seq !== this.summaryRequestSeq) return;
@@ -164,9 +170,20 @@ export default {
       } catch (e) {
         console.error(e);
       } finally {
-        if (seq === this.summaryRequestSeq) {
+        if (seq === this.summaryRequestSeq && !silent) {
           this.categoriesLoading = false;
         }
+      }
+    },
+    async refreshPageData() {
+      this.pageLoading = true;
+      try {
+        await Promise.all([
+          this.loadSummary({ silent: true }),
+          this.reloadPluginListAsync(),
+        ]);
+      } finally {
+        this.pageLoading = false;
       }
     },
     // 全量插件按需加载（停用弹窗「替换插件」候选依赖）：打开弹窗时才拉取，同空间内复用缓存
@@ -224,15 +241,21 @@ export default {
         this.$refs.pluginListRef.reload();
       }
     },
-    handleRecommendChanged() {
-      this.loadSummary();
+    async reloadPluginListAsync() {
+      if (this.$refs.pluginListRef && this.$refs.pluginListRef.reload) {
+        await this.$refs.pluginListRef.reload({ silent: true });
+      }
     },
-    handleEditSaved() {
+    async handleRecommendChanged() {
+      await this.refreshPageData();
+    },
+    async handleEditSaved() {
       // 编辑保存可能变更目录归属，失效全量插件缓存（停用弹窗「替换插件」候选）
       this.allPluginsSpaceId = '';
-      this.loadSummary();
+      await this.refreshPageData();
     },
     async handleCategoryQuickChange({ row, categoryId }) {
+      this.pageLoading = true;
       try {
         await this.updatePlugin({
           plugin_id: row.id,
@@ -241,17 +264,22 @@ export default {
           recommended: !!row.recommended,
         });
         this.allPluginsSpaceId = '';
-        await this.loadSummary();
-        this.reloadPluginList();
+        await Promise.all([
+          this.loadSummary({ silent: true }),
+          this.reloadPluginListAsync(),
+        ]);
         this.$bkMessage({
           message: this.$t('目录修改成功'),
           theme: 'success',
         });
       } catch (e) {
         console.error(e);
+      } finally {
+        this.pageLoading = false;
       }
     },
     async handleBatchCategoryChange({ rows, categoryId }) {
+      this.pageLoading = true;
       try {
         await this.batchUpdatePluginCategory({
           space_id: this.spaceId,
@@ -259,17 +287,22 @@ export default {
           directory_id: categoryId,
         });
         this.allPluginsSpaceId = '';
-        await this.loadSummary();
-        this.reloadPluginList();
+        await Promise.all([
+          this.loadSummary({ silent: true }),
+          this.reloadPluginListAsync(),
+        ]);
         this.$bkMessage({
           message: this.$t('已移动 {count} 个插件', { count: rows.length }),
           theme: 'success',
         });
       } catch (e) {
         console.error(e);
+      } finally {
+        this.pageLoading = false;
       }
     },
     async handleStatusChange({ row, status, targetDirectoryId, disableReason, replacePluginId, message }) {
+      this.pageLoading = true;
       try {
         const data = {
           plugin_id: row.id,
@@ -289,17 +322,22 @@ export default {
         }
         await this.updatePluginStatus(data);
         this.allPluginsSpaceId = '';
-        await this.loadSummary();
-        this.reloadPluginList();
+        await Promise.all([
+          this.loadSummary({ silent: true }),
+          this.reloadPluginListAsync(),
+        ]);
         this.$bkMessage({
           message: message || getStatusChangeMessage(status, key => this.$t(key)),
           theme: 'success',
         });
       } catch (e) {
         console.error(e);
+      } finally {
+        this.pageLoading = false;
       }
     },
     async handleBatchStatusChange({ rows, status, message }) {
+      this.pageLoading = true;
       try {
         await this.batchUpdatePluginStatus({
           space_id: this.spaceId,
@@ -307,14 +345,18 @@ export default {
           status: mapBackendStatus(status),
         });
         this.allPluginsSpaceId = '';
-        await this.loadSummary();
-        this.reloadPluginList();
+        await Promise.all([
+          this.loadSummary({ silent: true }),
+          this.reloadPluginListAsync(),
+        ]);
         this.$bkMessage({
           message: message || getStatusChangeMessage(status, key => this.$t(key)),
           theme: 'success',
         });
       } catch (e) {
         console.error(e);
+      } finally {
+        this.pageLoading = false;
       }
     },
     handleStrategySave(saved) {
@@ -343,6 +385,7 @@ export default {
     flex-direction: column;
     background: var(--bg-page);
     .page-body {
+        position: relative;
         flex: 1;
         display: flex;
         gap: 16px;

@@ -4,7 +4,8 @@
     :width="640"
     :title="$t('新建任务')"
     class="create-task-slider"
-    :before-close="handleCancel">
+    :quick-close="!createLoading"
+    :before-close="handleBeforeClose">
     <template slot="content">
       <bk-form
         ref="createTaskForm"
@@ -180,6 +181,8 @@ export default {
         return {
             taskFormData: {},
             pipelineTree: {},
+            // 打开侧滑初始化后的基线，用于判断是否有未保存修改
+            baseline: null,
             rules: {
                 name: [
                     {
@@ -208,6 +211,11 @@ export default {
             const unreferenced = variableKeys.filter(key => this.unReferencedConstants[key].show_type === 'show');
             return !!unreferenced.length;
         },
+        isDirty() {
+            if (!this.baseline) return false;
+            return JSON.stringify(this.toComparable())
+                !== JSON.stringify(this.baseline);
+        },
     },
     watch: {
         isShow: {
@@ -218,6 +226,7 @@ export default {
                     this.taskFormData = {};
                     this.pipelineTree = {};
                     this.unReferencedConstants = {};
+                    this.baseline = null;
                 }
             },
             immediate: true,
@@ -228,6 +237,7 @@ export default {
         ...mapActions('task/', ['createTask']),
         ...mapMutations('template/', ['setPipelineTree']),
         async loadInitialData() {
+            this.baseline = null;
             try {
                 this.taskFormData = {
                     mode: 'form',
@@ -250,7 +260,54 @@ export default {
                 this.unReferencedConstants = notReferredConstants;
             } catch (error) {
                 console.warn(error);
+            } finally {
+                this.baseline = this.toComparable();
             }
+        },
+        // 表单可比快照
+        toComparable() {
+            return {
+                name: this.taskFormData.name || '',
+                mode: this.taskFormData.mode || 'form',
+                constants: this.taskFormData.constants || '',
+                labels: (this.taskFormData.labels || []).map(item => item.id).sort(),
+                paramValues: this.extractParamValues(this.pipelineTree.constants),
+            };
+        },
+        extractParamValues(constants = {}) {
+            return Object.keys(constants).reduce((acc, key) => {
+                acc[key] = constants[key] && constants[key].value;
+                return acc;
+            }, {});
+        },
+        handleBeforeClose() {
+            if (this.createLoading) return false;
+            if (!this.isDirty) {
+                this.closeSlider();
+                return true;
+            }
+            this.confirmLeave(() => this.closeSlider());
+            return false;
+        },
+        confirmLeave(onConfirm) {
+            let resolved = false;
+            const resolve = (leave) => {
+                if (resolved) return;
+                resolved = true;
+                if (leave && typeof onConfirm === 'function') onConfirm();
+            };
+            this.$bkInfo({
+                title: this.$t('确定离开当前页面？'),
+                subTitle: this.$t('离开后未保存的修改将丢失'),
+                maskClose: false,
+                width: 450,
+                confirmFn: () => resolve(true),
+                cancelFn: () => resolve(false),
+                closeFn: () => resolve(false),
+            });
+        },
+        closeSlider() {
+            this.$emit('close');
         },
         async createTaskConfirm() {
             try {
@@ -310,7 +367,7 @@ export default {
             );
         },
         handleCancel() {
-            this.$emit('close');
+            this.handleBeforeClose();
         },
         handleSelected(val) {
             this.taskFormData.labels = val;
