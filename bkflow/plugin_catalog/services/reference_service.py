@@ -100,6 +100,8 @@ class PluginReferenceService:
         entry = PluginService._get_entry_or_404(space_id, entry_id)
         refs, items = cls._build_reference_items(space_id, entry)
         plugin = PluginService.serialize_entries(space_id, [entry])[0]
+        for item in items:
+            item.pop("_draft_only", None)
         return {
             "plugin": plugin,
             "refs": refs,
@@ -114,7 +116,11 @@ class PluginReferenceService:
         if scope == "published":
             items = [item for item in items if item["published_node_count"]]
         elif scope == "draft":
-            items = [item for item in items if item["draft_node_count"]]
+            # 「仅草稿」= 只在草稿里引用（线上版没有引用该插件）的流程，
+            items = [item for item in items if item["_draft_only"]]
+
+        for item in items:
+            item.pop("_draft_only", None)
 
         if keyword:
             kw = keyword.lower()
@@ -222,6 +228,7 @@ class PluginReferenceService:
                     "published_version": published_version,
                     "draft_node_count": draft_node_count,
                     "draft_node_names": draft_node_names,
+                    "_draft_only": has_draft and not has_published,
                     "_sort_key": template.update_at if template else timezone.now(),
                 }
             )

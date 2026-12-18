@@ -80,6 +80,8 @@ class PluginListQuerySerializer(SpaceScopedSerializer):
     )
     ordering = serializers.ChoiceField(
         choices=[
+            # 默认排序：推荐项整体在前，组内按最近更新时间倒序
+            "recommend",
             f"-{DEFAULT_ORDERING_FIELD}",
             DEFAULT_ORDERING_FIELD,
             "-ref_count",
@@ -88,7 +90,12 @@ class PluginListQuerySerializer(SpaceScopedSerializer):
             "-plugin_name",
         ],
         required=False,
-        default=f"-{DEFAULT_ORDERING_FIELD}",
+        default="recommend",
+        help_text=_(
+            "排序方式：recommend(默认，推荐项在前、组内按最近更新倒序) / "
+            "-update_at、update_at(最近更新) / -ref_count、ref_count(引用数) / "
+            "plugin_name、-plugin_name(名称)"
+        ),
     )
     page = serializers.IntegerField(required=False, default=1, min_value=1)
     page_size = serializers.IntegerField(required=False, default=20, min_value=1, max_value=200)

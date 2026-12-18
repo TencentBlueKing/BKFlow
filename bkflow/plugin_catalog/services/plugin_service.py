@@ -390,10 +390,11 @@ class PluginService:
         start = (page - 1) * page_size
 
         reverse = ordering.startswith("-") if ordering else False
-        order_field = (ordering or f"-{DEFAULT_ORDERING_FIELD}").lstrip("-")
+        # 默认排序 = 推荐置前（与序列化器的 default 保持一致）
+        order_field = (ordering or "recommend").lstrip("-")
 
-        if order_field == DEFAULT_ORDERING_FIELD:
-            # 默认排序字段可以交给数据库排 → 分页下推，只取当页数据，
+        if order_field in (DEFAULT_ORDERING_FIELD, "recommend"):
+            # 默认排序（推荐置前）与更新时间排序都可以交给数据库排 → 分页下推，只取当页数据，
             # 避免把整个空间的插件全量拉出来再在内存里排序切片。
             total = queryset.count()
             page_rows = queryset.order_by(*cls._db_ordering(ordering))[start : start + page_size]
@@ -426,9 +427,15 @@ class PluginService:
 
     @staticmethod
     def _db_ordering(ordering):
-        """数据库排序表达式列表：排序字段 + id 兜底，保证同值时分页稳定。"""
-        field = (ordering or f"-{DEFAULT_ORDERING_FIELD}").lstrip("-")
-        prefix = "-" if (ordering or f"-{DEFAULT_ORDERING_FIELD}").startswith("-") else ""
+        """数据库排序表达式列表：排序字段 + id 兜底，保证同值时分页稳定。
+
+        `recommend`（默认排序）是**组合排序**：推荐项整体在前，组内按最近更新时间倒序。
+        只要插件被设为「空间推荐」，默认进列表页时它就排在最前面；
+        """
+        field = (ordering or "recommend").lstrip("-")
+        prefix = "-" if (ordering or "recommend").startswith("-") else ""
+        if field == "recommend":
+            return ["-recommended", f"-{DEFAULT_ORDERING_FIELD}", "-id"]
         return [f"{prefix}{field}", f"{prefix}id"]
 
     @classmethod

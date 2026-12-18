@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
+from django.db.models import Q
 from pipeline.component_framework.models import ComponentModel
 
 from bkflow.exceptions import ValidationError
@@ -64,20 +65,47 @@ class PluginCanvasService:
         page=1,
         page_size=None,
     ):
-        entries = cls._list_visible_entries(space_id, directory_id=directory_id, plugin_type=plugin_type)
+        queryset = cls._list_visible_entries(space_id, directory_id=directory_id, plugin_type=plugin_type)
+        queryset = cls._filter_by_keyword(queryset, keyword)
+
+        page = page if page and page > 0 else 1
+        page_size = min(page_size, cls.MAX_PAGE_SIZE) if page_size else cls.DEFAULT_PAGE_SIZE
+        start = (page - 1) * page_size
 
         directory_paths = cls._load_directory_paths(space_id)
         ref_stats = PluginService.bulk_get_ref_counts(space_id)
 
+        order_field = ordering.lstrip("-")
+        if order_field in ("recommend", "publish_time"):
+            # DB 能排的排序（推荐优先 / 创建时间）→ 分页下推，只取当页数据
+            total = queryset.count()
+            page_rows = queryset.order_by(*cls._db_ordering(ordering))[start : start + page_size]
+            results = cls._build_results(page_rows, directory_paths, ref_stats)
+        else:
+            # 拼音排序 / 引用数排序 DB 做不了（拼音要 pinyin 库、引用数是跨表统计）
+            # → 全量取回后在内存排
+            results = cls._build_results(queryset, directory_paths, ref_stats)
+            cls._sort_results(results, ordering)
+            total = len(results)
+            results = results[start : start + page_size]
+
+        return {
+            "count": total,
+            "page": page,
+            "page_size": page_size,
+            "results": results,
+            # 左侧目录树 + 计数：口径与右侧列表一致（只算 enable），
+            "directories": PluginService.get_directory_tree(
+                space_id, status=PluginCatalogStatus.ENABLE
+            ),
+        }
+
+    @staticmethod
+    def _build_results(entries, directory_paths, ref_stats):
+        """把目录条目拼成接口返回的插件卡片数据。"""
         results = []
         for entry in entries:
-            # 插件名 / 描述取自目录条目表（来源同步写入的副本），不再实时查外部只读表
             name = entry.plugin_name or entry.plugin_code
-            desc = entry.plugin_desc or ""
-            if keyword:
-                kw = keyword.lower()
-                if kw not in (name or "").lower() and kw not in (desc or "").lower():
-                    continue
             stat = ref_stats.get((entry.plugin_type, entry.source_key, entry.plugin_code), {})
             results.append(
                 {
@@ -85,35 +113,30 @@ class PluginCanvasService:
                     "source_key": SourceGroupService.display_source_key(entry.plugin_type, entry.source_key),
                     "plugin_code": entry.plugin_code,
                     "plugin_name": name,
-                    "plugin_desc": desc,
+                    "plugin_desc": entry.plugin_desc or "",
                     "recommended": entry.recommended,
                     "directory_path": directory_paths.get(entry.directory_id, []),
                     "usage_count": stat.get("ref_count", 0),
-                    # 目录条目没有独立的"发布时间"字段，这里用最近一次来源同步时间近似，
-                    # 仅用于排序，不对外返回。
-                    "publish_time": entry.last_synced_at,
-                    # 推荐项内部按 id 升序（即"设为推荐的先后顺序"，与空间推荐列表一致），
-                    # 仅用于排序，不对外返回。
-                    "_entry_id": entry.id,
                 }
             )
+        return results
 
-        cls._sort_results(results, ordering)
+    @staticmethod
+    def _db_ordering(ordering):
+        """数据库排序表达式列表（画布侧）。
 
-        total = len(results)
-        page = page if page and page > 0 else 1
-        page_size = min(page_size, cls.MAX_PAGE_SIZE) if page_size else cls.DEFAULT_PAGE_SIZE
-        start = (page - 1) * page_size
-        return {
-            "count": total,
-            "page": page,
-            "page_size": page_size,
-            "results": results[start : start + page_size],
-            # 左侧目录树 + 计数：口径与右侧列表一致（只算 enable），
-            "directories": PluginService.get_directory_tree(
-                space_id, status=PluginCatalogStatus.ENABLE
-            ),
-        }
+        - `recommend`（默认）：推荐项整体在前，组内按条目创建时间倒序。
+        - `publish_time` / `-publish_time`：条目创建时间正 / 倒序
+          （目录条目没有独立的"发布时间"字段，用创建时间近似）。
+
+        末尾统一带 `id` 兜底，保证同值时分页稳定。
+        """
+        order_field = (ordering or "recommend").lstrip("-")
+        reverse = (ordering or "recommend").startswith("-")
+        if order_field == "publish_time":
+            return [f"{'-' if reverse else ''}create_at", "id"]
+        # recommend：推荐置前（方向固定），组内按创建时间倒序
+        return ["-recommended", "-create_at", "id"]
 
     @classmethod
     def _list_visible_entries(cls, space_id, directory_id="all", plugin_type="all"):
@@ -123,7 +146,23 @@ class PluginCanvasService:
         queryset = PluginService._apply_directory_filter(queryset, space_id, directory_id)
         if plugin_type and plugin_type != "all":
             queryset = queryset.filter(plugin_type=plugin_type)
-        return list(queryset)
+        return queryset
+
+    @staticmethod
+    def _filter_by_keyword(queryset, keyword):
+        """按关键词过滤目录条目：**插件名 / 插件编码**（不匹配描述）。
+
+        用数据库 `icontains` 做（忽略大小写的包含匹配），与管理侧同属"能下推就下推"：
+        避免把整个空间的插件全量拉进内存再逐条判断。
+
+        DB 排不了的部分（拼音排序、引用数排序）仍留在内存，后续再单独处理。
+        """
+        if not keyword:
+            return queryset
+        kw = keyword.strip() if isinstance(keyword, str) else str(keyword).strip()
+        if not kw:
+            return queryset
+        return queryset.filter(Q(plugin_name__icontains=kw) | Q(plugin_code__icontains=kw))
 
     @staticmethod
     def _load_directory_paths(space_id):
@@ -133,29 +172,19 @@ class PluginCanvasService:
 
     @staticmethod
     def _sort_results(results, ordering):
-        ordering = ordering or "recommend"
-        reverse = ordering.startswith("-")
-        order_field = ordering.lstrip("-")
-        if order_field == "plugin_name":
-            # 中文按拼音排，不是 Unicode 码位序
-            results.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
-        elif order_field == "usage_count":
+        """内存排序：只处理 DB 排不了的两种。
+
+        - `plugin_name` / `-plugin_name`：中文按拼音排，不是 Unicode 码位序
+        - `usage_count` / `-usage_count`：引用数是跨表统计，DB 排不了
+
+        `recommend`、`publish_time` 由 `_db_ordering` 在数据库里排，不走这里。
+        """
+        reverse = (ordering or "").startswith("-")
+        order_field = (ordering or "").lstrip("-")
+        if order_field == "usage_count":
             results.sort(key=lambda item: item["usage_count"], reverse=reverse)
-        elif order_field == "publish_time":
-            # 目录条目没有独立的"发布时间"字段，用最近一次来源同步时间近似
-            results.sort(key=lambda item: item.get("publish_time") or "", reverse=reverse)
         else:
-            # 默认（recommend）：推荐项整体在前；推荐项内部按 id 升序（设为推荐的先后顺序），
-            # 非推荐项内部按最近同步时间倒序。
-            # 两次 sort 是稳定排序——后一次是主键（是否推荐 + id），前一次的时间序在非推荐分组内保留。
-            results.sort(key=lambda item: item.get("publish_time") or "", reverse=True)
-            results.sort(
-                key=lambda item: (0 if item["recommended"] else 1, item["_entry_id"] if item["recommended"] else 0)
-            )
-        # publish_time / _entry_id 只用于排序，不出现在接口响应里
-        for item in results:
-            item.pop("publish_time", None)
-            item.pop("_entry_id", None)
+            results.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
 
 
     # 插件目录的 plugin_type -> PluginSchemaService 内部的 plugin_type
