@@ -43,7 +43,9 @@ class UniformApiPluginHandler:
         template_id = self.data.get("template_id")
 
         # 获取共享的 credential 信息
-        credential = _get_api_credential(space_id=space_id, template_id=template_id)
+        credential = _get_api_credential(
+            space_id=space_id, template_id=template_id, tenant_id=self.data.get("tenant_id")
+        )
         client = UniformAPIClient()
         header = client.gen_default_apigw_header(
             app_code=credential["bk_app_code"], app_secret=credential["bk_app_secret"]
@@ -123,7 +125,9 @@ class BluekingPluginHandler:
         plugin_codes = [plugin["plugin_code"] for plugin in self.data.get(PluginType.BLUEKING.value, [])]
         target_fields = self.data.get("target_fields", [])
 
-        plugins = BKPlugin.objects.for_space(self.data["space_id"]).filter(code__in=plugin_codes)
+        plugins = BKPlugin.objects.for_space(
+            self.data["space_id"], tenant_id=self.data.get("tenant_id")
+        ).filter(code__in=plugin_codes)
         if not plugins.exists():
             raise NotFound(_("Plugin {} not found.").format(plugin_codes))
         authorized_plugins = BKPluginAuthorization.objects.filter(

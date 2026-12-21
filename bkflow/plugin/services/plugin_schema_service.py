@@ -70,11 +70,18 @@ INTERNAL_TO_EXTERNAL_MAP = {v: k for k, v in EXTERNAL_PLUGIN_TYPE_MAP.items()}
 class PluginSchemaService:
     """统一查询三种插件类型的信息和参数 schema"""
 
-    def __init__(self, space_id, username=None, scope_type=None, scope_id=None):
+    def __init__(self, space_id, username=None, scope_type=None, scope_id=None, tenant_id=None):
         self.space_id = space_id
         self.username = username
         self.scope_type = scope_type
         self.scope_id = scope_id
+        self.tenant_id_override = tenant_id
+
+    def _plugin_tenant_id(self):
+        return get_plugin_tenant_id(self.space_id, tenant_id=self.tenant_id_override)
+
+    def _plugin_queryset(self):
+        return BKPlugin.objects.for_space(self.space_id, tenant_id=self.tenant_id_override)
 
     def list_plugins(self, keyword=None, plugin_type=None, with_detail=False, limit=100, offset=0, plugin_source=None):
         """
@@ -236,7 +243,7 @@ class PluginSchemaService:
         return result
 
     def _list_remote_plugins(self, keyword=None):
-        plugins = BKPlugin.objects.for_space(self.space_id)
+        plugins = self._plugin_queryset()
         authorized = BKPluginAuthorization.objects.filter(status=AuthStatus.authorized.value)
         auth_map = {a.code: a.white_list for a in authorized}
 
@@ -265,10 +272,10 @@ class PluginSchemaService:
 
     def _get_remote_plugin_schema(self, code):
         """从 PluginServiceApiClient.get_meta() 提取 schema，带缓存"""
-        tenant_id = get_plugin_tenant_id(self.space_id)
-        if tenant_id and not BKPlugin.objects.for_space(self.space_id).filter(code=code).exists():
+        tenant_id = self._plugin_tenant_id()
+        if tenant_id and not self._plugin_queryset().filter(code=code).exists():
             raise ValueError("插件不存在或不属于当前租户")
-        cache_key = "plugin_schema:remote_plugin:{}".format(code)
+        cache_key = "plugin_schema:remote_plugin:{}:{}".format(tenant_id or "-", code)
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
@@ -313,7 +320,8 @@ class PluginSchemaService:
         return v4_plugins + legacy_plugins
 
     def _list_remote_uniform_api_plugins(self, keyword=None):
-        cache_key = "plugin_list:uniform_api:{}".format(self.space_id)
+        tenant_id = self._plugin_tenant_id()
+        cache_key = "plugin_list:uniform_api:{}:{}".format(self.space_id, tenant_id or "-")
         cached = cache.get(cache_key)
         if cached is not None:
             api_list = cached
@@ -418,8 +426,9 @@ class PluginSchemaService:
     def _get_uniform_api_schema(self, code, version=None, api_item=None, source_key=None):
         """从 meta_url 提取 schema，带缓存"""
         resolved_source_key = source_key or (api_item or {}).get("source_key") or ""
-        cache_key = "plugin_schema:uniform_api:{}:{}:{}:{}".format(
-            self.space_id, resolved_source_key or "-", code, version or "latest"
+        tenant_id = self._plugin_tenant_id()
+        cache_key = "plugin_schema:uniform_api:{}:{}:{}:{}:{}".format(
+            self.space_id, tenant_id or "-", resolved_source_key or "-", code, version or "latest"
         )
         cached = cache.get(cache_key)
         if cached is not None:
@@ -493,6 +502,10 @@ class PluginSchemaService:
 
     def _get_apigw_credential(self):
         """获取空间的 API Gateway 凭证"""
+        from bkflow.space.credential.resolver import is_space_credential_allowed
+
+        if not is_space_credential_allowed(self.space_id, self._plugin_tenant_id()):
+            return None
         scope = "{}_{}".format(self.scope_type, self.scope_id) if self.scope_type and self.scope_id else None
         credential_name = SpaceConfig.get_config(
             space_id=self.space_id, config_name=ApiGatewayCredentialConfig.name, scope=scope
@@ -517,7 +530,7 @@ class PluginSchemaService:
                 "_component_version": version or obj.version,
             }
         elif plugin_type == "remote_plugin":
-            obj = BKPlugin.objects.for_space(self.space_id).filter(code=code).first()
+            obj = self._plugin_queryset().filter(code=code).first()
             if not obj:
                 raise ValueError("未找到蓝鲸标准插件 '{}'".format(code))
             return {
@@ -554,7 +567,7 @@ class PluginSchemaService:
 
     def _get_single_auto_resolve(self, code, version=None, plugin_source=None, source_key=None):
         is_component = ComponentModel.objects.filter(code=code, status=True).exists()
-        is_bk_plugin = BKPlugin.objects.for_space(self.space_id).filter(code=code).exists()
+        is_bk_plugin = self._plugin_queryset().filter(code=code).exists()
 
         is_uniform_api = False
         api_item = None

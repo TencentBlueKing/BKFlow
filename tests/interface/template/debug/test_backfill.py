@@ -134,7 +134,7 @@ class TestDebugSnapshotBackfill:
         assert nodes[0]["operator"] == "runner101"
         assert nodes[0]["execution_mode"] == "real"
         assert state_rows(ctx) == before
-        factory.assert_called_with(space_id=1)
+        factory.assert_called_with(space_id=1, tenant_id=None)
         calls = factory.call_count
         assert backfill_context(ctx.pk, apply=True)["reason"] == "snapshot_exists_or_reset"
         assert factory.call_count == calls

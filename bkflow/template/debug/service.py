@@ -412,9 +412,37 @@ class DebugService:
         ctx.save(update_fields=["tree_fingerprint"])
 
     # ---- 全局调试编排 ----
-    def _task_client(self):
-        """构造调用 Engine 任务接口的客户端（按空间隔离）。"""
-        return TaskComponentClient(space_id=self.space_id)
+    def _debug_tenant_id(self):
+        if not settings.ENABLE_MULTI_TENANT_MODE:
+            return None
+        if self.request is not None:
+            try:
+                from bkflow.utils.tenant import resolve_internal_tenant_id
+
+                tenant_id = resolve_internal_tenant_id(self.request)
+                if tenant_id:
+                    return tenant_id
+            except Exception:
+                pass
+        template = Template.objects.filter(id=self.template_id).only("tenant_id", "space_id").first()
+        if template is None:
+            return None
+        if template.tenant_id:
+            return template.tenant_id
+        from bkflow.space.models import Space
+
+        space = Space.objects.filter(id=template.space_id, is_deleted=False).first()
+        if space is not None and getattr(space, "tenant_mode", None) != "global" and space.tenant_id:
+            return space.tenant_id
+        return None
+
+    def _task_client(self, action_source=None):
+        """构造调用 Engine 任务接口的客户端（按空间与模板租户隔离）。"""
+        return TaskComponentClient(
+            space_id=self.space_id,
+            tenant_id=self._debug_tenant_id(),
+            action_source=action_source,
+        )
 
     def _acquire_lock(self, ctx: DebugContext, operator: str):
         """CAS 抢锁：仅当 status=idle 时置为 running，0 行更新即冲突。"""
@@ -489,7 +517,9 @@ class DebugService:
         )
         if stale_task_id:
             try:
-                self._task_client().operate_task(stale_task_id, "revoke", {"operator": "system"})
+                self._task_client(action_source="debug_stale_lock").operate_task(
+                    stale_task_id, "revoke", {"operator": "system"}
+                )
             except Exception:
                 logger.warning(
                     "[debug] revoke orphan debug task on reclaim failed, template_id=%s, task_id=%s",

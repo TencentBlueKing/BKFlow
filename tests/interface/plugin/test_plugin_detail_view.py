@@ -125,7 +125,7 @@ def test_space_superuser_permission_reads_space_id_from_post_body():
     request = drf_request(APIRequestFactory().post("/api/plugin/detail/", uniform_request(), format="json"))
     request.user = SimpleNamespace(username="space_admin")
 
-    with patch("bkflow.plugin.permissions.SpaceConfig.get_config", return_value=["space_admin"]) as get_config:
+    with patch("bkflow.space.models.SpaceConfig.get_config", return_value=["space_admin"]) as get_config:
         allowed = PluginSpaceSuperuserPermission().has_permission(request, MagicMock())
 
     assert allowed is True
@@ -154,7 +154,7 @@ def test_space_superuser_permission_rejects_conflicting_query_and_post_space_id(
     )
     request.user = SimpleNamespace(username="space_admin")
 
-    with patch("bkflow.plugin.permissions.SpaceConfig.get_config", return_value=["space_admin"]) as get_config:
+    with patch("bkflow.space.models.SpaceConfig.get_config", return_value=["space_admin"]) as get_config:
         with pytest.raises(PermissionDenied, match="space_id.*不一致"):
             PluginSpaceSuperuserPermission().has_permission(request, MagicMock())
 
@@ -198,7 +198,7 @@ def test_plugin_permissions_keep_get_query_behavior():
     request = drf_request(APIRequestFactory().get("/api/plugin/?space_id=245"))
     request.user = SimpleNamespace(username="space_admin")
 
-    with patch("bkflow.plugin.permissions.SpaceConfig.get_config", return_value=["space_admin"]):
+    with patch("bkflow.space.models.SpaceConfig.get_config", return_value=["space_admin"]):
         allowed = PluginSpaceSuperuserPermission().has_permission(request, MagicMock())
 
     assert allowed is True
@@ -208,7 +208,7 @@ def test_detail_route_rejects_request_without_permission(api_client, db):
     """非管理员、非空间管理员且无 token 时返回 403。"""
     api_client.force_authenticate(SimpleNamespace(username="normal_user", is_superuser=False, is_authenticated=True))
 
-    with patch("bkflow.plugin.permissions.SpaceConfig.get_config", return_value=[]):
+    with patch("bkflow.space.models.SpaceConfig.get_config", return_value=[]):
         response = api_client.post("/api/plugin/detail/", uniform_request(), format="json")
 
     assert response.status_code == 403
@@ -319,7 +319,7 @@ def test_plugin_http_token_accepts_equivalent_integer_space(
         grants.append(Grant("TASK", "200", "OPERATE"))
     token = issue_token(245, user.username, grants, 3600, False)
     service_cls.return_value.get_detail.return_value = build_detail(plugin_type="uniform_api")
-    with patch("bkflow.plugin.permissions.SpaceConfig.get_config", return_value=[]):
+    with patch("bkflow.space.models.SpaceConfig.get_config", return_value=[]):
         response = api_client.post(
             "/api/plugin/detail/",
             uniform_request(space_id=request_space),

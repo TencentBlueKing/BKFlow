@@ -18,20 +18,24 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import django_filters
+from django.conf import settings
 from django.db.models import Count, Exists, OuterRef
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.label.models import TemplateLabelRelation
 from bkflow.label.permissions import LabelPermission
+from bkflow.space.models import Space
 from bkflow.space.permissions import SpaceSuperuserPermission
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.template.models import Template
 from bkflow.utils.mixins import BKFLOWNoMaxLimitPagination
 from bkflow.utils.permissions import AdminPermission
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.views import AdminModelViewSet
 
 from .models import Label, build_label_scope_filter
@@ -114,6 +118,26 @@ class LabelViewSet(TenantScopeMixin, AdminModelViewSet):
             return LabelFilter
         return None
 
+    def check_permissions(self, request):
+        if settings.ENABLE_MULTI_TENANT_MODE and self.action in self.EDIT_ABOVE_ACTIONS:
+            from bkflow.space.tenant import is_effective_space_admin
+
+            space_id = request.data.get("space_id") if hasattr(request.data, "get") else None
+            label = None
+            lookup = self.kwargs.get(getattr(self, "lookup_url_kwarg", None) or self.lookup_field)
+            if self.action != "create" and lookup:
+                label = Label.objects.filter(pk=lookup).values("space_id", "is_default").first()
+                if label:
+                    space_id = label["space_id"]
+            if (label and label["is_default"]) or str(space_id) == "-1":
+                raise PermissionDenied("默认标签只读，不允许修改或删除")
+            if space_id not in (None, ""):
+                space = Space.objects.filter(id=space_id, is_deleted=False).values("tenant_mode").first()
+                if space and space["tenant_mode"] == "global":
+                    if not is_effective_space_admin(request, space_id):
+                        raise PermissionDenied("空间公共标签仅允许空间管理员维护")
+        super().check_permissions(request)
+
     def get_queryset(self):
         queryset = super().get_queryset()
         child_subquery = Label.objects.filter(parent_id=OuterRef("pk"))
@@ -180,7 +204,7 @@ class LabelViewSet(TenantScopeMixin, AdminModelViewSet):
             need_delete_label_ids.extend(sub_label_ids)
 
         # 删除任务标签关系通过任务组件接口完成，此处不做处理
-        client = TaskComponentClient(space_id=instance.space_id)
+        client = TaskComponentClient(space_id=instance.space_id, tenant_id=resolve_internal_tenant_id(request))
         result = client.delete_task_label_relation({"label_ids": need_delete_label_ids})
         if not result["result"]:
             return Response(result, status=status.HTTP_400_BAD_REQUEST)
@@ -214,14 +238,26 @@ class LabelViewSet(TenantScopeMixin, AdminModelViewSet):
             set(label_ids + [str(num) for value_list in label_child_map.values() for num in value_list])
         )
         # 调用任务组件接口获取任务引用数量
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
         result = client.get_task_label_ref_count(space_id, ",".join(all_query_label_ids))
         if not result["result"]:
             return Response(result)
         label_task_ref_count_map = result["data"]
 
-        # 仅统计属于当前空间的模板，避免统计到其他空间的同名/共享模板
-        space_template_ids = Template.objects.filter(space_id=space_id).values_list("id", flat=True)
+        # 仅统计属于当前空间且当前租户可见归属的模板，避免统计到其他租户/空间的引用
+        template_qs = Template.objects.filter(space_id=space_id)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            from django.db.models import Q
+
+            from bkflow.utils.tenant import get_request_tenant_id
+
+            tenant_id = get_request_tenant_id(request)
+            space_row = Space.objects.filter(id=space_id, is_deleted=False).only("tenant_mode").first()
+            if space_row and space_row.tenant_mode == "global":
+                template_qs = template_qs.filter(tenant_id=tenant_id)
+            else:
+                template_qs = template_qs.filter(Q(tenant_id=tenant_id) | Q(tenant_id__isnull=True))
+        space_template_ids = template_qs.values_list("id", flat=True)
 
         # 获取模板引用数量
         aggregation_qs = (
