@@ -27,8 +27,7 @@
         :clearable="true"
         right-icon="bk-icon icon-search"
         @enter="handleSearch"
-        @right-icon-click="handleSearch"
-        @clear="handleSearch" />
+        @right-icon-click="handleSearch" />
     </div>
     <div class="sidebar-body">
       <div
@@ -138,6 +137,9 @@ export default {
     },
   },
   watch: {
+    keyword(val) {
+      if (!val) this.searchKeyword = '';
+    },
     categories: {
       immediate: true,
       handler(list) {
