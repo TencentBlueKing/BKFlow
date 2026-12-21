@@ -10,6 +10,10 @@
       <bk-alert
         type="info"
         :title="$t('使用 BKFlow 内置智能体，仅发送所选依据。请勿输入密钥或敏感数据。')" />
+      <bk-alert
+        v-if="savedGateway && !available"
+        type="warning"
+        :title="$t('当前空间未启用或平台尚未配置 BKFlow 智能体，请联系管理员。')" />
       <fieldset :disabled="readonly">
         <label>{{ $t('节点名称') }}</label>
         <bk-input
@@ -74,7 +78,10 @@
             :placeholder="$t('选填变量名')" />
         </div>
       </fieldset>
-      <template v-if="templateId && !readonly">
+      <p v-if="!readonly && !savedGateway">
+        {{ $t('请先保存流程再调试') }}
+      </p>
+      <template v-if="templateId && !readonly && savedGateway">
         <label>{{ $t('单步调试') }}</label>
         <p>{{ $t('使用已保存的流程，不执行下游。真实决策会调用模型。') }}</p>
         <div
@@ -84,6 +91,7 @@
           <code>{{ key }}</code>
           <bk-input
             v-model="samples[key]"
+            :disabled="!available"
             :placeholder="$t('输入本次调试值')" />
         </div>
         <bk-select
@@ -101,7 +109,7 @@
           {{ $t('模拟选路') }}
         </bk-button>
         <bk-button
-          :disabled="loading"
+          :disabled="loading || !available"
           @click="run('real')">
           {{ $t('真实决策') }}
         </bk-button>
@@ -110,6 +118,16 @@
           role="status">
           {{ message }}
         </p>
+        <div v-if="preview.length">
+          <label>{{ $t('选路预览（未执行下游）') }}</label>
+          <div
+            v-for="item in preview"
+            :key="item.flow_id"
+            class="output">
+            <span>{{ item.name }} → {{ target(draft.conditions[item.flow_id].decision_key) }}</span>
+            <span>{{ item.matched ? $t('命中') : $t('未命中') }}</span>
+          </div>
+        </div>
       </template>
       <footer>
         <bk-button
@@ -139,6 +157,8 @@
       templateId: { type: [String, Number], default: undefined },
       spaceId: { type: [String, Number], required: true },
       readonly: Boolean,
+      available: Boolean,
+      savedGateway: { type: Object, default: undefined },
     },
     data() {
       const draft = JSON.parse(JSON.stringify(this.gateway));
@@ -147,7 +167,7 @@
         const field = variable.source_info?.[draft.id]?.[0];
         if (fields.includes(field)) aliases[field] = key.slice(2, -1);
       });
-      return { draft, spec: draft.ai_decision, fields, aliases, samples: {}, loading: false, branchKey: '', message: '' };
+      return { preview: [], draft, spec: draft.ai_decision, fields, aliases, samples: {}, loading: false, branchKey: '', message: '' };
     },
     computed: {
       inputs() {
@@ -222,7 +242,8 @@
         this.$emit('save', this.draft, constants);
       },
       async run(mode) {
-        if (JSON.stringify(this.spec) !== JSON.stringify(this.gateway.ai_decision)) {
+        if (!this.savedGateway || JSON.stringify(this.spec) !== JSON.stringify(this.savedGateway.ai_decision)
+          || JSON.stringify(this.draft.outgoing) !== JSON.stringify(this.savedGateway.outgoing)) {
           this.warn(this.$t('请先保存流程再调试'));
           return;
         }
@@ -230,6 +251,7 @@
           this.warn(this.$t('请填写调试值'));
           return;
         }
+        this.preview = [];
         this.loading = true;
         this.message = '';
         try {
@@ -237,9 +259,10 @@
             space_id: this.spaceId, template_id: this.templateId, node_id: this.draft.id, mode,
             input_overrides: mode === 'real' ? this.samples : {},
             mock_outputs: mode === 'mock' ? { selected_branch: this.branchKey } : {},
-          }, { timeout: 75000 });
+          }, { timeout: 75000, businessErrorFormatter: () => null });
           const result = data.data;
-          const selected = (result || {}).condition_results?.find(c => c.matched);
+          this.preview = ((result || {}).condition_results || []).filter(item => this.draft.conditions[item.flow_id]);
+          const selected = this.preview.find(c => c.matched);
           this.message = selected ? [selected.name, result.decision?.reason].filter(Boolean).join(' · ')
             : (result || {}).error_detail?.message || data.message || this.$t('调试失败');
         } finally {

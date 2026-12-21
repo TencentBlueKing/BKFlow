@@ -8,15 +8,18 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+from bamboo_engine import api as engine_api
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from pipeline.eri.imp.serializer import SerializerMixin
 from pipeline.eri.models import ExecutionData, State
+from pipeline.eri.runtime import BambooDjangoRuntime
 
-from bkflow.ai_decision.graph import CODE, bindings, check
+from bkflow.ai_decision.graph import CODE, OUTPUTS, ROUTES, bindings, check, expression
 from bkflow.ai_decision.inference import available, infer, result_for
 from bkflow.task.models import DecisionAttempt, TaskInstance, TaskMockData
 
@@ -35,7 +38,7 @@ def check_ready(task, routes):
 def enqueue(task_id, node_id, values):
     """Replay of a single engine version always observes the original attempt."""
     task = TaskInstance.objects.get(pk=task_id, is_revoked=False, is_finished=False)
-    check(node_id in task.extra_info.get(CODE, {}), "未绑定决策节点")
+    check(node_id in task.extra_info.get(ROUTES, {}), "未绑定决策节点")
     state = State.objects.get(node_id=node_id, root_id=task.instance_id)
     with transaction.atomic():
         attempt, created = DecisionAttempt.objects.get_or_create(
@@ -82,7 +85,7 @@ def execute_attempt(pk):
     try:
         if not current.exists() or not active.exists():
             raise ValueError("执行已结束")
-        route = entry.task.extra_info[CODE][entry.node_id]
+        route = entry.task.extra_info[ROUTES][entry.node_id]
         spec = entry.task.execution_data["gateways"][route][CODE]
         result = infer(entry.task.space_id, spec, json.loads(entry.payload))
     except Exception:
@@ -121,83 +124,217 @@ def _decision_outputs(nodes):
     return {row.node_id: serializer._deserialize(row.outputs, row.outputs_serializer) for row in rows}
 
 
+def _evidence(task, steps, tree):
+    """Load the current attempts, actual outputs and hidden variables in batches."""
+    done = {node for node, step in steps.items() if step.get("state") == "FINISHED"}
+    attempts = DecisionAttempt.objects.filter(
+        task_id=task.id, node_id__in=steps, version__in=[step.get("version") for step in steps.values()]
+    ).values("node_id", "version", "status", "result", "error")
+    records = {a["node_id"]: a for a in attempts if steps[a["node_id"]].get("version") == a["version"]}
+    if task.create_method in ("DEBUG", "MOCK"):
+        mock = TaskMockData.objects.filter(taskflow_id=task.id).first()
+        if mock:
+            for node in set(mock.data.get("nodes", [])) & steps.keys():
+                records[node] = {"status": "mock", "result": mock.data.get("outputs", {}).get(node, {})}
+    if not done:
+        return records, {}, {}
+    keys = {gate["decision_var"] for node, _, gate in bindings(tree) if node in done}
+    context = BambooDjangoRuntime().get_context_values(task.instance_id, keys)
+    return records, _decision_outputs(done), {c.key: c.value for c in context}
+
+
+def _matched_flow(tree, node, route, values, hidden, children, routed):
+    gate = tree["gateways"][route]
+    var = gate["decision_var"]
+    key = values["selected_branch"]
+    if not key or key != values["route_key"] or hidden.get(var) != key or not values["decision_id"]:
+        return None
+    if values["decision_status"] != ("abstained" if key == "review" else "selected"):
+        return None
+    if gate.get("default_condition") or gate["type"] != "ExclusiveGateway":
+        return None
+    if tree["flows"][gate["incoming"]]["source"] != node or tree["constants"][var]["source_info"] != {
+        node: ["route_key"]
+    }:
+        return None
+    lang = (gate.get("extra_info") or {}).get("parse_lang") or "boolrule"
+    branches = {b["key"] for b in gate[CODE]["branches"]}
+    conditions = gate["conditions"]
+    if set(conditions) != set(gate["outgoing"]) or len(conditions) != len(branches):
+        return None
+    targets = set()
+    hit = None
+    for fid, condition in conditions.items():
+        branch = condition["decision_key"]
+        flow = tree["flows"][fid]
+        target = flow["target"]
+        if branch not in branches or target in targets or flow["source"] != route or flow.get("is_default"):
+            return None
+        branches.remove(branch)
+        targets.add(target)
+        if condition["evaluate"] != expression(lang, var, branch):
+            return None
+        if key == branch:
+            hit = fid
+        # A shared join can have been reached by another path.
+        if children.get(target, {}).get("state") not in (None, "CREATED") and (not routed or branch != key):
+            if sum(edge["target"] == target for edge in tree["flows"].values()) == 1:
+                return None
+    return hit
+
+
+def _project_one(task, node, route, children, gateway, tree, evidence, active):
+    records, outputs, hidden = evidence
+    step = children[node]
+    record = records.get(node, {})
+    values = outputs.get(node)
+    plugin_state = step["state"]
+    route_state = gateway.get("state", "CREATED")
+    info = step[CODE] = {
+        "analysis": plugin_state,
+        "route": route_state,
+        "phase": "pending",
+        "selected_flow_ids": [],
+        "analysis_elapsed": step.get("elapsed_time"),
+        "route_elapsed": gateway.get("elapsed_time"),
+    }
+    if any(s.get("skip") or s.get("error_ignored") for s in (step, gateway)):
+        info.update(phase="inconsistent")
+        step["state"] = "FAILED"
+        return
+    if plugin_state == "FAILED":
+        if route_state != "CREATED" or record.get("status") == "finished":
+            info.update(phase="inconsistent", error="已有执行结果，请核对决策状态")
+            return
+        info.update(phase="analysis_failed", error=record.get("error") or "AI 分析失败", version=step.get("version"))
+        if active and info["version"] and record.get("status") == "failed" and available(task.space_id):
+            info["action"] = "redecide"
+        return
+    if plugin_state != "FINISHED":
+        if plugin_state == "RUNNING":
+            info.update(phase="analyzing")
+        return
+
+    step["state"] = "RUNNING"
+    step["finish_time"] = gateway.get("finish_time", "")
+    step["elapsed_time"] = (info["analysis_elapsed"] or 0) + (info["route_elapsed"] or 0)
+    if step.get("start_time") and step["finish_time"]:
+        step["elapsed_time"] = (
+            datetime.fromisoformat(step["finish_time"]) - datetime.fromisoformat(step["start_time"])
+        ).total_seconds()
+    if (
+        not values
+        or not record
+        or (route_state != "FINISHED" and tree["gateways"][route]["decision_var"] not in hidden)
+    ):
+        info.update(phase="syncing")
+        return
+    original = record["result"]
+    routed = route_state == "FINISHED"
+    try:
+        matches = record["status"] in ("finished", "mock") and all(
+            original[k] == values[k] for k in (*OUTPUTS, "route_key")
+        )
+        hit = matches and _matched_flow(tree, node, route, values, hidden, children, routed)
+    except (KeyError, TypeError, ValueError):
+        hit = None
+    if not hit:
+        info.update(phase="inconsistent", error="决策结果与分支不一致")
+        step["state"] = "FAILED"
+        return
+    key = original["selected_branch"]
+    info.update(proposed_branch=key, **{k: original[k] for k in OUTPUTS if k != "selected_branch"})
+    if routed:
+        step["state"] = "FINISHED"
+        info.update(phase="routed", selected_flow_ids=[hit], selected_branch=key, route_source="derived")
+    elif route_state == "FAILED":
+        step["state"] = "FAILED"
+        info.update(phase="route_failed", version=gateway.get("version"), error="选路失败，已保留本次分析结果")
+        if active and info["version"]:
+            info["action"] = "retry_route"
+    else:
+        info.update(phase="routing")
+
+
 def project_states(task, status):
-    """The API uses the visible activity ID. Only completed, consistent routes light up."""
-    mapping = task.extra_info.get(CODE)
+    mapping = (task.extra_info or {}).get(ROUTES)
     if not mapping:
         return
-    children = status["children"]
-    done = [node for node in mapping if children.get(node, {}).get("state") == "FINISHED"]
-    tree = task.execution_data if done else None
-    results = _decision_outputs(done) if done else {}
+    children = status.get("children", {})
+    steps = {node: children[node] for node in mapping if node in children}
+    tree = task.execution_data if steps else {}
+    evidence = _evidence(task, steps, tree) if steps else ({}, {}, {})
+    revoked = task.is_revoked or status.get("state") == "REVOKED"
+    paused = status.get("state") in ("SUSPENDED", "NODE_SUSPENDED", "BLOCKED")
+    active = not (revoked or paused or task.is_finished or task.is_expired)
     for node, route in mapping.items():
-        step = children.get(node)
-        gateway = children.pop(route, None) or {}
-        if not step:
+        gateway = children.pop(route, {})
+        errors = status.get("ex_data", {})
+        errors.pop(route, None)
+        if node not in steps:
+            if gateway:
+                children[node] = {
+                    "id": node,
+                    "state": "RUNNING",
+                    "children": {},
+                    CODE: {"phase": "syncing", "selected_flow_ids": []},
+                }
             continue
-        if route in status.get("ex_data", {}):
-            status["ex_data"][node] = status["ex_data"].pop(route)
-        plugin_state = step["state"]
-        route_state = gateway.get("state", "CREATED")
-        info = {"analysis": plugin_state, "route": route_state, "phase": "analyzing", "selected_flow_ids": []}
-        step[CODE] = info
-        if plugin_state == "FAILED":
-            info.update(phase="analysis_failed", action="redecide", version=step.get("version"))
-        if plugin_state != "FINISHED":
-            continue
-        values = results.get(node) or {}
-        key = values.get("route_key")
-        hits = [f for f, c in tree["gateways"][route]["conditions"].items() if c["decision_key"] == key]
-        info.update(
-            evidence=values.get("evidence", []),
-            proposed_branch=key,
-            reason=values.get("reason", ""),
-            decision_id=values.get("decision_id"),
-        )
-        info["analysis_elapsed"] = step.get("elapsed_time")
-        info["route_elapsed"] = gateway.get("elapsed_time")
-        step["elapsed_time"] = (info["analysis_elapsed"] or 0) + (info["route_elapsed"] or 0)
-        if any(s.get("skip") or s.get("error_ignored") for s in (step, gateway)) or len(hits) != 1:
-            info.update(phase="inconsistent")
-            step["state"] = "FAILED"
-        elif route_state == "FINISHED":
-            step["finish_time"] = gateway.get("finish_time")
-            info.update(phase="routed", selected_flow_ids=hits, selected_branch=key)
-        elif route_state == "FAILED":
-            step["state"] = "FAILED"
-            info.update(phase="route_failed", action="retry_route", version=gateway.get("version"))
-        else:
-            step["state"] = "RUNNING"
-            info.update(phase="routing")
-        if route_state == "FAILED":
-            step["finish_time"] = gateway.get("finish_time")
-        elif route_state != "FINISHED":
-            step["finish_time"] = ""
+        step = steps[node]
+        _project_one(task, node, route, children, gateway, tree, evidence, active)
+        info = step[CODE]
+        step.pop("schedule_type", None)
+        if info["phase"] != "routed":
+            states = {info["analysis"], info["route"]}
+            if revoked or "REVOKED" in states:
+                info.update(phase="revoked")
+                step["state"] = "REVOKED"
+            elif paused or "SUSPENDED" in states:
+                info.update(phase="paused")
+                step["state"] = "SUSPENDED"
+            if info["phase"] in ("paused", "revoked"):
+                info.pop("action", None)
+        if info["phase"] == "inconsistent" and status.get("state") in ("FINISHED", "RUNNING"):
+            status["state"] = "FAILED"
+        if "ex_data" in status and step["state"] == "FAILED":
+            errors[node] = info.get("error", "AI 决策失败")
 
 
 def retry_target(task, node, params):
-    """Reject stale confirmations and all input overrides before calling retry_node."""
-    mapping = task.extra_info.get(CODE, {})
-    if node in mapping.values():
-        raise ValueError("请通过 AI 决策节点操作")
-    if node not in mapping:
-        return node
-    route = mapping[node]
-    states = {s.node_id: s for s in State.objects.filter(root_id=task.instance_id, node_id__in=[node, route])}
-    activity = states.get(node)
-    gateway = states.get(route)
-    if task.is_revoked or task.is_finished or params.get("inputs") or params.get("loop") or not activity:
-        raise ValueError("不允许修改决策参数或重试已结束任务")
-    target = None
-    if (
-        params.get("decision_action") == "retry_route"
-        and activity.name == "FINISHED"
-        and not activity.skip
-        and not activity.error_ignored
-    ):
-        target = gateway
-    if params.get("decision_action") == "redecide" and not gateway:
-        target = activity
-    if not target or target.name != "FAILED" or target.version != params.get("decision_version"):
+    """Only an action offered for the latest, verified logical state may be executed."""
+    from bkflow.task.operations import TaskOperation
+
+    mapping = task.extra_info.get(ROUTES, {})
+    if node not in mapping or set(params) - {"space_id", "decision_action", "decision_version"}:
+        raise ValueError("请通过 AI 决策节点重试，禁止修改参数")
+    if not State.objects.filter(node_id=task.instance_id, name="RUNNING").exists():
+        raise ValueError("任务不可重试")
+    result = TaskOperation(task).get_task_states()
+    info = (result.data or {}).get("children", {}).get(node, {}).get(CODE, {}) if result.result else {}
+    action = info.get("action")
+    if not action or action != params.get("decision_action") or info["version"] != params.get("decision_version"):
         raise ValueError("决策状态已变化，请刷新")
-    return target.node_id
+    if action == "retry_route":
+        return mapping[node]
+    if not available(task.space_id):
+        raise ValueError("未启用内置智能体")
+    return node
+
+
+def retry_decision(task, node, params, runtime):
+    # Serialize confirmations for a failed version without holding a DB transaction over engine dispatch.
+    target = retry_target(task, node, params)
+    key = f"ai_decision_retry:{task.id}:{target}:{params['decision_version']}"
+    if not cache.add(key, True, timeout=120):
+        raise ValueError("本轮重试已提交，请刷新")
+    if not State.objects.filter(
+        node_id=target, root_id=task.instance_id, name="FAILED", version=params["decision_version"]
+    ).exists():
+        raise ValueError("决策状态已变化，请刷新")
+    if target != node:
+        return engine_api.retry_node(runtime=runtime, node_id=target)
+    row = ExecutionData.objects.filter(node_id=node).only("inputs", "inputs_serializer").first()
+    inputs = SerializerMixin()._deserialize(row.inputs, row.inputs_serializer) if row else {}
+    if not isinstance(inputs, dict) or not isinstance(inputs.get("context"), dict):
+        raise ValueError("本次分析输入已失效")
+    return engine_api.retry_node(runtime=runtime, node_id=node, data={"context": inputs["context"]})

@@ -604,6 +604,8 @@ const template = {
         const newLine = Object.assign({}, line, { id });
         const sourceNode = newLine.source.id;
         const targetNode = newLine.target.id;
+        if ((state.gateways[sourceNode] || {}).ai_decision && state.flows[id]
+          && state.flows[id].source === sourceNode && state.flows[id].target === targetNode) return;
 
         Vue.set(state.flows, id, {
           id,

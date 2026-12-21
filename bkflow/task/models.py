@@ -38,7 +38,7 @@ from pipeline.models import CompressJSONField
 from pipeline.parser.utils import replace_all_id
 from pipeline.utils.uniqid import node_uniqid, uniqid
 
-from bkflow.ai_decision.graph import CODE, bindings, compile_tree
+from bkflow.ai_decision.graph import ROUTES, bindings, compile_tree
 from bkflow.constants import (
     MAX_LEN_OF_TASK_NAME,
     TaskOperationSource,
@@ -120,10 +120,10 @@ class TaskInstanceManager(models.Manager):
             converter.convert()
             node_mappings = replace_all_id(pipeline_tree)
             extra_info = dict(kwargs.get("extra_info") or {})
-            extra_info.pop(CODE, None)
+            extra_info.pop(ROUTES, None)
             routes = {node: route for node, route, _ in bindings(pipeline_tree)}
             if routes:
-                extra_info[CODE] = routes
+                extra_info[ROUTES] = routes
             kwargs["extra_info"] = extra_info
             execution_snapshot = TaskExecutionSnapshot.objects.create_snapshot(pipeline_tree)
             instance = self.create(
@@ -272,8 +272,8 @@ class TaskInstance(models.Model):
         # replace root id
         exec_data["id"] = instance_id
         extra_info = dict(self.extra_info or {})
-        if CODE in extra_info:
-            extra_info[CODE] = {node: route for node, route, _ in bindings(exec_data)}
+        if ROUTES in extra_info:
+            extra_info[ROUTES] = {node: route for node, route, _ in bindings(exec_data)}
             new_snapshot = TaskExecutionSnapshot.objects.create_snapshot(exec_data)
         else:
             new_snapshot = TaskSnapshot.objects.create_snapshot(exec_data)

@@ -46,6 +46,7 @@ from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.parser.context import get_pipeline_context
 from pydantic import BaseModel, validator
 
+from bkflow.ai_decision.graph import ROUTES
 from bkflow.constants import (
     PipelineContextObjType,
     RecordType,
@@ -410,7 +411,7 @@ class TaskOperation:
     @uniform_task_operation_result
     def start(self, operator: str, *args, **kwargs) -> OperationResult:
         self._ensure_open_plugins_ready_for_start()
-        routes = (self.task_instance.extra_info or {}).get("ai_decision")
+        routes = (self.task_instance.extra_info or {}).get(ROUTES)
         if routes:
             from bkflow.task.decision import check_ready
 
@@ -674,7 +675,7 @@ class TaskOperation:
                 else:
                     task_states["ex_data"][node_id] = data_result.data.get("ex_data")
 
-        if (self.task_instance.extra_info or {}).get("ai_decision"):
+        if (self.task_instance.extra_info or {}).get(ROUTES):
             from bkflow.task.decision import project_states
 
             project_states(self.task_instance, task_states)
@@ -701,7 +702,7 @@ class TaskOperation:
             )
 
         # 对渲染后的上下文进行脱敏处理（如 credentials）
-        if (self.task_instance.extra_info or {}).get("ai_decision"):
+        if (self.task_instance.extra_info or {}).get(ROUTES):
             from bkflow.ai_decision.graph import bindings
 
             for _, _, gateway in bindings(self.task_instance.execution_data):
@@ -776,7 +777,7 @@ class TaskNodeOperation:
         self.runtime = BambooDjangoRuntime()
 
     def _is_decision(self):
-        routes = (self.task_instance.extra_info or {}).get("ai_decision", {})
+        routes = (self.task_instance.extra_info or {}).get(ROUTES, {})
         return self.node_id in routes or self.node_id in routes.values()
 
     @trace_task_operation("retry", operation_type="task_node")
@@ -784,15 +785,21 @@ class TaskNodeOperation:
     @uniform_task_operation_result
     def retry(self, operator: str, *args, **kwargs) -> OperationResult:
         if self._is_decision():
-            from bkflow.task.decision import retry_target
+            from bkflow.task.decision import retry_decision
 
             try:
-                target = retry_target(self.task_instance, self.node_id, kwargs)
+                return retry_decision(self.task_instance, self.node_id, kwargs, self.runtime)
             except ValueError as error:
                 return OperationResult(result=False, message=str(error))
-            return bamboo_engine_api.retry_node(runtime=self.runtime, node_id=target)
         api_result = bamboo_engine_api.get_data(runtime=self.runtime, node_id=self.node_id)
         if not api_result.result:
+            # Exclusive gateways have no activity data. Preserve normal activity errors and input handling.
+            if isinstance(api_result.exc, bamboo_engine_exceptions.NotFoundError) and not (
+                kwargs.get("inputs") or kwargs.get("loop")
+            ):
+                gate = (self.task_instance.execution_data or {}).get("gateways", {}).get(self.node_id, {})
+                if gate.get("type") == "ExclusiveGateway":
+                    return bamboo_engine_api.retry_node(runtime=self.runtime, node_id=self.node_id)
             return api_result
         loop_retry = kwargs.get("loop", False)
         return bamboo_engine_api.retry_node(

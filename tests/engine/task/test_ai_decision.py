@@ -15,8 +15,8 @@ import pytest
 from pipeline.exceptions import PipelineException
 from pipeline.parser.utils import replace_all_id
 
-from bkflow.ai_decision.graph import CODE, bindings, compile_tree, fold
-from bkflow.ai_decision.inference import parse, request_text
+from bkflow.ai_decision.graph import CODE, ROUTES, bindings, compile_tree, fold
+from bkflow.ai_decision.inference import parse, request_text, result_for
 from bkflow.pipeline_validate.validators.general import SchemaValidator
 from bkflow.pipeline_web.parser.format import format_web_data_to_pipeline
 from bkflow.task.decision import prepare_mock, project_states, retry_target
@@ -96,10 +96,10 @@ def test_response_and_mock():
 @pytest.mark.parametrize("state,phase", [("RUNNING", "routing"), ("FAILED", "route_failed"), ("FINISHED", "routed")])
 def test_projection(state, phase):
     tree = compile_tree(canvas())
-    node, route, _ = next(bindings(tree))
-    task = SimpleNamespace(extra_info={CODE: {node: route}}, execution_data=tree)
+    node, route, gate = next(bindings(tree))
+    task = projection_task(tree)
     status = {"children": {node: {"state": "FINISHED"}, route: {"state": state, "version": "r1"}}}
-    with patch("bkflow.task.decision._decision_outputs", return_value={node: {"route_key": "deploy"}}):
+    with patch("bkflow.task.decision._evidence", return_value=evidence(node, gate)):
         project_states(task, status)
     assert route not in status["children"]
     info = status["children"][node][CODE]
@@ -107,26 +107,87 @@ def test_projection(state, phase):
     assert info["selected_flow_ids"] == (["todeploy"] if phase == "routed" else [])
     if state == "FAILED":
         assert info["version"] == "r1" and info["action"] == "retry_route"
+        assert info["proposed_branch"] == "deploy" and "selected_branch" not in info
 
 
-def test_retry():
-    task = SimpleNamespace(
-        extra_info={CODE: {"node": "route"}}, instance_id="root", is_revoked=False, is_finished=False
+def projection_task(tree):
+    node, route, _ = next(bindings(tree))
+    return SimpleNamespace(
+        extra_info={ROUTES: {node: route}},
+        execution_data=tree,
+        is_revoked=False,
+        is_finished=False,
+        is_expired=False,
+        instance_id="root",
+        space_id=1,
     )
-    activity = SimpleNamespace(node_id="node", name="FAILED", version="a1", skip=False, error_ignored=False)
-    gateway = SimpleNamespace(node_id="route", name="FAILED", version="g1")
-    with patch("bkflow.task.decision.State.objects.filter", return_value=[activity]) as states:
-        params = {"decision_version": "a1", "decision_action": "redecide"}
-        assert retry_target(task, "node", params) == "node"
-        activity.name = "FINISHED"
-        states.return_value = [activity, gateway]
+
+
+def evidence(node, gate):
+    values = result_for(gate[CODE], "deploy")
+    return {node: {"status": "finished", "result": values}}, {node: dict(values)}, {gate["decision_var"]: "deploy"}
+
+
+@pytest.mark.parametrize(
+    "case", ["changed", "hidden", "skip", "conflict", "expression", "missing", "paused", "revoked"]
+)
+def test_no_false_hit(case):
+    tree = compile_tree(canvas())
+    node, route, gate = next(bindings(tree))
+    task = projection_task(tree)
+    status = {"children": {node: {"state": "FINISHED"}, route: {"state": "FINISHED", "version": "r1"}}}
+    records, outputs, hidden = evidence(node, gate)
+    if case == "changed":
+        outputs[node]["decision_id"] = "changed"
+    elif case == "hidden":
+        hidden[gate["decision_var"]] = "review"
+    elif case == "skip":
+        status["children"][route]["skip"] = True
+    elif case == "conflict":
+        status["children"][tree["flows"]["toreview"]["target"]] = {"state": "RUNNING"}
+    elif case == "expression":
+        gate["conditions"]["toreview"]["evaluate"] = "True"
+    elif case == "missing":
+        outputs.clear()
+    else:
+        status["children"][route]["state"] = "FAILED"
+        status["state"] = "SUSPENDED" if case == "paused" else "REVOKED"
+    with patch("bkflow.task.decision._evidence", return_value=(records, outputs, hidden)):
+        project_states(task, status)
+    info = status["children"][node][CODE]
+    assert info["phase"] == {"missing": "syncing", "paused": "paused", "revoked": "revoked"}.get(case, "inconsistent")
+    assert not info["selected_flow_ids"] and "action" not in info
+
+
+def test_retry(mocker):
+    tree = compile_tree(canvas())
+    node, route, _ = next(bindings(tree))
+    task = projection_task(tree)
+    mocker.patch("bkflow.task.decision.State.objects.filter").return_value.exists.return_value = True
+    mocker.patch("bkflow.task.decision.available", return_value=True)
+    info = {"action": "redecide", "version": "a1"}
+    mocker.patch(
+        "bkflow.task.operations.TaskOperation.get_task_states",
+        return_value=SimpleNamespace(result=True, data={"children": {node: {CODE: info}}}),
+    )
+    params = {"decision_version": "a1", "decision_action": "redecide"}
+    assert retry_target(task, node, params) == node
+    info.update(action="retry_route", version="g1")
+    with pytest.raises(ValueError):
+        retry_target(task, node, params)
+    params = {"decision_version": "g1", "decision_action": "retry_route"}
+    assert retry_target(task, node, params) == route
+    with pytest.raises(ValueError):
+        retry_target(task, route, params)
+    for overrides in [{"decision_version": "g0"}, {"inputs": {"route_key": "review"}}, {"loop": True}]:
         with pytest.raises(ValueError):
-            retry_target(task, "node", params)
-        params = {"decision_version": "g1", "decision_action": "retry_route"}
-        assert retry_target(task, "node", params) == "route"
-        for overrides in [{"decision_version": "g0"}, {"inputs": {"route_key": "review"}}]:
-            with pytest.raises(ValueError):
-                retry_target(task, "node", dict(params, **overrides))
+            retry_target(task, node, dict(params, **overrides))
+
+
+def test_legacy_decision_metadata_ignored():
+    status = {"children": {"d": {"state": "FAILED"}}}
+    project_states(SimpleNamespace(extra_info={CODE: "business metadata"}), status)
+    assert status == {"children": {"d": {"state": "FAILED"}}}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -140,10 +201,10 @@ def test_instance_and_delivery(_stats):
 
     task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=canvas())
     node, route, _ = next(bindings(task.execution_data))
-    assert task.extra_info[CODE] == {node: route}
+    assert task.extra_info[ROUTES] == {node: route}
     clone = task.clone("tester")
     new_node, new_route, _ = next(bindings(clone.execution_data))
-    assert clone.extra_info[CODE] == {new_node: new_route}
+    assert clone.extra_info[ROUTES] == {new_node: new_route}
     assert new_node != node and new_route != route
     State.objects.create(
         node_id=node, root_id=task.instance_id, parent_id=task.instance_id, version="a1", name="RUNNING"
@@ -184,7 +245,7 @@ def test_mock_available_without_llm(_stats, settings):
         space_id=1, pipeline_tree=canvas(), create_method="DEBUG", mock_data=mock
     )
     node, route, _ = next(bindings(task.execution_data))
-    check_ready(task, task.extra_info[CODE])
+    check_ready(task, task.extra_info[ROUTES])
     assert TaskMockData.objects.get(taskflow_id=task.id).data["outputs"][node]["route_key"] == "review"
     with pytest.raises(PipelineException):
         check_ready(task, {node: route, "real": "another_route"})
@@ -215,3 +276,78 @@ def test_component_polls_until_terminal(status):
         assert "route_key" not in data.outputs
     else:
         assert data.outputs["route_key"] == "deploy"
+
+
+@pytest.mark.django_db
+@patch("bkflow.utils.models.BaseSecretField._crypt", BaseCrypt(instance_key="test-only-123456"))
+@patch("bkflow.statistics.tasks.task_created_statistics_task.delay")
+def test_retry_reads_frozen_outputs_and_preserves_attempt(_stats, mocker):
+    from bamboo_engine.eri import ContextValue, ContextValueType
+    from django.utils import timezone
+    from pipeline.eri.models import State
+    from pipeline.eri.runtime import BambooDjangoRuntime
+
+    from bkflow.task.decision import retry_decision
+    from bkflow.task.models import DecisionAttempt, TaskInstance
+
+    task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=canvas())
+    task.is_started = True
+    root = task.instance_id
+    node, route, gate = next(bindings(task.execution_data))
+    values = result_for(gate[CODE], "review")
+    runtime = BambooDjangoRuntime()
+    runtime.set_execution_data_outputs(node, values)
+    key = gate["decision_var"]
+    runtime.upsert_plain_context_values(root, {key: ContextValue(key=key, type=ContextValueType.PLAIN, value="review")})
+    for nid, state, version in [(root, "RUNNING", "t1"), (node, "FINISHED", "p1"), (route, "FAILED", "g1")]:
+        State.objects.create(node_id=nid, root_id=root, parent_id=root, name=state, version=version)
+    DecisionAttempt.objects.create(
+        task=task, node_id=node, version="p1", status="finished", result=values, deadline=timezone.now()
+    )
+    call = mocker.patch("bamboo_engine.api.retry_node")
+    params = {"decision_action": "retry_route", "decision_version": "g1"}
+    retry_decision(task, node, params, runtime)
+    call.assert_called_once_with(runtime=runtime, node_id=route)
+    with pytest.raises(ValueError):
+        retry_decision(task, node, params, runtime)
+    assert DecisionAttempt.objects.get(task=task).result == values
+    runtime.upsert_plain_context_values(root, {key: ContextValue(key=key, type=ContextValueType.PLAIN, value="deploy")})
+    with pytest.raises(ValueError):
+        retry_target(task, node, params)
+    call.assert_called_once()
+
+
+@pytest.mark.django_db
+@patch("bkflow.utils.models.BaseSecretField._crypt", BaseCrypt(instance_key="test-only-123456"))
+@patch("bkflow.statistics.tasks.task_created_statistics_task.delay")
+def test_redecide_uses_last_execution_input(_stats, mocker):
+    from django.utils import timezone
+    from pipeline.eri.models import State
+    from pipeline.eri.runtime import BambooDjangoRuntime
+
+    from bkflow.task.decision import retry_decision
+    from bkflow.task.models import DecisionAttempt, TaskInstance
+
+    task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=canvas())
+    task.is_started = True
+    root = task.instance_id
+    node, route, _ = next(bindings(task.execution_data))
+    runtime = BambooDjangoRuntime()
+    runtime.set_execution_data_inputs(node, {"context": {"alarm": "frozen"}, "other": "ignored"})
+    State.objects.create(node_id=root, root_id=root, parent_id=root, name="RUNNING", version="t1")
+    State.objects.create(node_id=node, root_id=root, parent_id=root, name="FAILED", version="p1")
+    attempt = DecisionAttempt.objects.create(
+        task=task, node_id=node, version="p1", status="failed", deadline=timezone.now()
+    )
+    call = mocker.patch("bamboo_engine.api.retry_node")
+    enabled = mocker.patch("bkflow.task.decision.available", return_value=False)
+    params = {"decision_action": "redecide", "decision_version": "p1"}
+    with pytest.raises(ValueError):
+        retry_decision(task, node, params, runtime)
+    enabled.return_value = True
+    retry_decision(task, node, params, runtime)
+    call.assert_called_once_with(runtime=runtime, node_id=node, data={"context": {"alarm": "frozen"}})
+    attempt.status = "finished"
+    attempt.save()
+    with pytest.raises(ValueError):
+        retry_target(task, node, params)

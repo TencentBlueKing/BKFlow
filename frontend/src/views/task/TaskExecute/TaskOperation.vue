@@ -250,6 +250,15 @@
         class="decision-detail">
         <h4>{{ decisionGate.name }}</h4>
         <p>{{ decisionPhase }}</p>
+        <p v-if="decisionInfo.analysis">
+          {{ $t('智能体分析') }} · {{ decisionStage(decisionInfo.analysis, decisionInfo.analysis_elapsed) }}
+        </p>
+        <p v-if="decisionInfo.route">
+          {{ $t('分支选路') }} · {{ decisionStage(decisionInfo.route, decisionInfo.route_elapsed) }}
+        </p>
+        <p v-if="decisionInfo.error">
+          {{ decisionInfo.error }}
+        </p>
         <p v-if="decisionInfo.proposed_branch">
           {{ $t('建议分支') }} · {{ decisionName(decisionInfo.proposed_branch) }}
         </p>
@@ -257,6 +266,15 @@
           {{ $t('实际分支') }} · {{ decisionName(decisionInfo.selected_branch) }}
         </p>
         <p>{{ decisionInfo.reason }}</p>
+        <template v-if="decisionGate.ai_decision">
+          <h5>{{ $t('决策分支') }}</h5>
+          <p
+            v-for="branch in decisionGate.ai_decision.branches"
+            :key="branch.key">
+            {{ branch.name }} → {{ decisionTarget(branch.key) }}
+            <strong v-if="decisionInfo.selected_branch === branch.key">{{ $t('命中') }}</strong>
+          </p>
+        </template>
         <p v-if="decisionInfo.evidence && decisionInfo.evidence.length">
           {{ $t('决策依据') }} · {{ decisionInfo.evidence.join(', ') }}
         </p>
@@ -536,6 +554,9 @@
       },
       decisionPhase() {
         return ({
+          paused: this.$t('已暂停'),
+          revoked: this.$t('已撤销'),
+          syncing: this.$t('正在同步决策结果'),
           analyzing: this.$t('分析中'),
           routing: this.$t('选路中'),
           routed: this.$t('选路成功'),
@@ -577,6 +598,7 @@
           return { ...item, mode, checked: true, code, ready: true };
         });
         return graphToJson({
+          gateways: this.pipelineData.gateways,
           locations,
           lines: line,
           activities,
@@ -2199,6 +2221,23 @@
         this.onNodeClick(nodeId, nodeType);
       },
       // type表示第一个节点的类型
+      decisionStage(state, elapsed) {
+        const label = ({
+          CREATED: this.$t('未执行'),
+          FAILED: this.$t('执行失败'),
+          RUNNING: this.$t('执行中'),
+          FINISHED: this.$t('执行成功'),
+          SUSPENDED: this.$t('已暂停'),
+          REVOKED: this.$t('已撤销'),
+        })[state] || state;
+        return elapsed === undefined || elapsed === null ? label : `${label} · ${elapsed} s`;
+      },
+      decisionTarget(key) {
+        const { conditions } = this.decisionGate;
+        const flow = Object.keys(conditions).find(id => conditions[id].decision_key === key);
+        const target = this.pipelineData.flows[flow]?.target;
+        return this.pipelineData.activities[target]?.name || this.pipelineData.gateways[target]?.name || target;
+      },
       decisionName(key) {
         return this.decisionGate.ai_decision?.branches.find(b => b.key === key)?.name || key;
       },

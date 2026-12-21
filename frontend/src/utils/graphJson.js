@@ -176,6 +176,12 @@ export const graphToJson = (canvasData) => {
 
   const nodeCell = locations.reduce((acc, cur) => {
     const { id, x, y, type, width: locWidth, height: locHeight, ...curData } = cur;
+    // 布局序列化只保留基础属性，节点类型以流程中的网关配置为准。
+    const gate = canvasData.gateways?.[id];
+    if (type === 'branchgateway' && (gate || {}).ai_decision) {
+      curData.isDecision = true;
+      curData.name = gate.name;
+    }
     const isTaskNode = ['tasknode', 'subflow'].includes(type);
     const isLoopGroup = type === 'SubCanvas';
     const shape = isLoopGroup ? 'custom-loop-group-node' : 'custom-node';

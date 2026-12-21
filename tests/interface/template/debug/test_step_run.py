@@ -600,7 +600,8 @@ def test_decision_step(mode, expected, mocker, settings):
         mock_outputs={"selected_branch": "review"},
     )
     assert result["status"] == "finished"
-    assert result["selected_flow_ids"] == [expected]
+    assert result["selected_flow_ids"] == []
+    assert result["preview_flow_ids"] == [expected]
     assert "route_key" not in result["decision"]
     client.create_task.assert_not_called()
     if mode == "mock":
@@ -610,3 +611,22 @@ def test_decision_step(mode, expected, mocker, settings):
     else:
         chat.assert_called_once()
         assert "excluded" not in chat.call_args[0][0]
+
+
+@pytest.mark.django_db
+def test_unconfigured_decision_preserves_debug_context(mocker, settings):
+    from tests.decision_canvas import canvas
+
+    settings.AI_DECISION_SPACES = []
+    svc = DebugService(template_id=1, space_id=10, pipeline_tree=canvas())
+    client = mocker.patch.object(svc, "_task_client")
+    ctx = svc.sync_node_states()
+    ctx.global_vars = {"saved": True}
+    ctx.save()
+    with pytest.raises(DebugStateError, match="智能体"):
+        svc.step_run(node_id="d", operator="admin", mode="real", input_overrides={"alarm": "x"})
+    with pytest.raises(DebugStateError, match="智能体"):
+        svc.global_run(inputs={}, operator="admin")
+    ctx.refresh_from_db()
+    assert ctx.status == "idle" and ctx.global_vars == {"saved": True}
+    client.assert_not_called()

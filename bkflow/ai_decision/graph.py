@@ -14,6 +14,7 @@ from pipeline.exceptions import PipelineException
 from pipeline.utils.uniqid import line_uniqid, node_uniqid
 
 CODE = "ai_decision"
+ROUTES = "_bkflow_ai_routes_v1"
 OUTPUTS = ("selected_branch", "decision_status", "reason", "evidence", "decision_id")
 PRIVATE = re.compile(r"password|secret|token|credential|private_key|密钥|密码|凭证", re.I)
 

@@ -660,8 +660,8 @@
   }
 }
   .common-icon-node-decision-shortcut::before {
-    content: 'AI';
-    color: #7053de;
+    content: '✦';
+    color: #3a84ff;
     font: bold 14px/1 sans-serif;
   }
 </style>

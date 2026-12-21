@@ -26,6 +26,8 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from bkflow.ai_decision.graph import decisions
+from bkflow.ai_decision.inference import available
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.pipeline_web.parser.format import classify_constants
 from bkflow.space.tenant import ensure_space_tenant
@@ -271,7 +273,14 @@ class DebugService:
                     "log_ref": ns.log_ref or None,
                     "selected_flow_ids": gateway_result.get("selected_flow_ids", []),
                     "condition_results": gateway_result.get("condition_results", []),
-                    **({"decision": gateway_result["decision"]} if "decision" in gateway_result else {}),
+                    **(
+                        {
+                            "decision": gateway_result["decision"],
+                            "preview_flow_ids": gateway_result.get("preview_flow_ids", []),
+                        }
+                        if "decision" in gateway_result
+                        else {}
+                    ),
                 }
             )
         return {
@@ -576,6 +585,10 @@ class DebugService:
                 outputs[ns.node_id] = ns.mock_outputs or {}
         return {"nodes": nodes, "outputs": outputs, "fail_nodes": fail_nodes, "errors": errors}
 
+    def _require_agent(self):
+        if not available(self.space_id):
+            raise DebugStateError("当前空间未启用或平台尚未配置 BKFlow 智能体，请联系管理员。")
+
     def global_run(self, inputs: dict, operator: str) -> dict:
         """全局调试：抢锁 -> 重置 -> 物化 -> 创建并启动 DEBUG 任务。"""
         # M-3：抢锁前先做幂等的并发预检，避免被拒绝（冲突）的调用提前 sync 改动节点态
@@ -583,6 +596,9 @@ class DebugService:
         if ctx.status != "idle" and not self._reclaim_stale_lock(ctx):
             raise DebugConflictError("模板正在被 {} 调试".format(ctx.locked_by or "其他用户"))
         self.sync_node_states()
+        decision_nodes = decisions(self.pipeline_tree)
+        if decision_nodes and set(decision_nodes) - set(self.materialize_mock_data(ctx)["nodes"]):
+            self._require_agent()
         self._acquire_lock(ctx, operator)
 
         # task_id 在 create 成功后才赋值；失败兜底据此判断是否需要清理孤儿任务
@@ -601,7 +617,7 @@ class DebugService:
                 self._freeze_debug_tree(ctx, operator)
 
             template = Template.objects.filter(id=self.template_id).first()
-            tenant_id = ensure_space_tenant(self.request, template.space_id)
+            tenant_id = ensure_space_tenant(self.request, template.space_id if template else self.space_id)
             create_data = {
                 "template_id": self.template_id,
                 "space_id": self.space_id,
@@ -818,7 +834,40 @@ class DebugService:
                     # 旧实例启动的任务没有名称快照，不能拿当前草稿补造历史。
                     if active:
                         ns.debug_node_name = run_nodes[tpl_node_id].get("name", "")
-            if ns.status in ("finished", "failed"):
+            if run_svc._decision(tpl_node_id):
+                # Project the frozen logical node only. The physical plugin detail can contain raw inputs.
+                info = dict(child.get("ai_decision") or {})
+                info.pop("selected_flow_ids", None)
+                ns.inputs = {}
+                ns.log_ref = {
+                    "instance_id": task_id,
+                    "node_id": runtime_id,
+                    "version": info.get("version") or child.get("version"),
+                }
+                ns.error_detail = {}
+                ns.outputs = {"decision": info, "selected_flow_ids": []}
+                aliases = acts_outputs.get(tpl_node_id, {})
+                for alias in aliases.values():
+                    ctx.global_vars.pop(alias, None)
+                if ns.status == "finished":
+                    gate = run_svc.pipeline_tree["gateways"][tpl_node_id]
+                    hits = [
+                        fid for fid, c in gate["conditions"].items() if c["decision_key"] == info.get("selected_branch")
+                    ]
+                    if info.get("phase") == "routed" and len(hits) == 1:
+                        ns.outputs["selected_flow_ids"] = hits
+                        for key, alias in aliases.items():
+                            if key in info:
+                                ctx.global_vars[alias] = info[key]
+                    else:
+                        ns.status = observed_statuses[-1] = "failed"
+                        info["phase"] = "inconsistent"
+                        info.pop("selected_branch", None)
+                if ns.status == "failed":
+                    message = info.get("error") or "AI 决策失败，请检查分析和选路状态"
+                    ns.error_detail = {"type": "decision", "message": message}
+                    runtime_errors[runtime_id] = message
+            elif ns.status in ("finished", "failed"):
                 detail = client.get_task_node_detail(
                     task_id,
                     runtime_id,
@@ -832,18 +881,7 @@ class DebugService:
                 ns.log_ref = {"instance_id": task_id, "node_id": runtime_id, "version": version}
                 outputs = {o["key"]: o["value"] for o in ddata.get("outputs", []) if isinstance(o, dict) and "key" in o}
                 if ns.status == "finished":
-                    if run_svc._decision(tpl_node_id):
-                        decision = child.get("ai_decision", {})
-                        conditions = run_svc.pipeline_tree["gateways"][tpl_node_id]["conditions"]
-                        ns.outputs = {
-                            "selected_flow_ids": [
-                                fid
-                                for fid, c in conditions.items()
-                                if c["decision_key"] == decision.get("selected_branch")
-                            ],
-                            "decision": decision,
-                        }
-                    elif run_svc._is_debuggable_gateway(tpl_node_id):
+                    if run_svc._is_debuggable_gateway(tpl_node_id):
                         try:
                             ns.outputs = evaluate_gateway(run_svc.pipeline_tree, tpl_node_id, ctx.global_vars or {})
                         except GatewayEvaluationError as error:
@@ -1195,6 +1233,8 @@ class DebugService:
                 )
             raise DebugStateError({"detail": "节点不存在", "node_id": node_id})
         effective_mode = mode or ns.execution_mode
+        if effective_mode == "real" and self._decision(node_id):
+            self._require_agent()
 
         if self._is_gateway(node_id) and not self._is_debuggable_gateway(node_id):
             raise DebugStateError("网关节点不支持单步调试")
@@ -1266,6 +1306,8 @@ class DebugService:
         except Exception as error:
             raise GatewayEvaluationError("AI 决策失败，请检查分支连线、调试变量和模型配置") from error
         result["decision"] = output
+        result["preview_flow_ids"] = result["selected_flow_ids"]
+        result["selected_flow_ids"] = []
         for condition in result["condition_results"]:
             condition.pop("expression", None)
             condition.pop("resolved_expression", None)
@@ -1286,6 +1328,9 @@ class DebugService:
             ns.save()
             try:
                 if self._decision(ns.node_id):
+                    for alias in self._acts_outputs().get(ns.node_id, {}).values():
+                        ctx.global_vars.pop(alias, None)
+                    ctx.save(update_fields=["global_vars"])
                     result = self._evaluate_decision(ns.node_id, values, mode, mock)
                     if mode == "mock":
                         ns.mock_result = "success"
@@ -1304,7 +1349,11 @@ class DebugService:
                     "status": "finished",
                     "selected_flow_ids": result["selected_flow_ids"],
                     "condition_results": result["condition_results"],
-                    **({"decision": result["decision"]} if "decision" in result else {}),
+                    **(
+                        {"decision": result["decision"], "preview_flow_ids": result["preview_flow_ids"]}
+                        if "decision" in result
+                        else {}
+                    ),
                     "error_detail": None,
                 }
             except GatewayEvaluationError as error:
@@ -1387,7 +1436,7 @@ class DebugService:
             self._freeze_debug_tree(ctx, operator, ns.node_id, execution_mode="real")
             mini_tree = build_single_node_pipeline_tree(self.pipeline_tree, ns.node_id, var_values)
             template = Template.objects.filter(id=self.template_id).first()
-            tenant_id = ensure_space_tenant(self.request, template.space_id)
+            tenant_id = ensure_space_tenant(self.request, template.space_id if template else self.space_id)
             create_result = client.create_task(
                 {
                     "template_id": self.template_id,

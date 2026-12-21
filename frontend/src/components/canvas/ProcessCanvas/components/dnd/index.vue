@@ -481,8 +481,8 @@
     }
   }
   .node-item[data-type=ai-decision]::before {
-    content: 'AI';
-    color: #7053de;
+    content: '✦';
+    color: #3a84ff;
     font: bold 15px/1 sans-serif;
   }
 </style>

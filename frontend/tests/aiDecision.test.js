@@ -2,6 +2,8 @@ const assert = require('assert');
 const createLoader = require('./helpers/loadSourceModule');
 
 const load = createLoader({
+  '@/store': {},
+  './formatLayout': {},
   '@/utils/nodeFilter.js': {},
   '@/utils/uuid.js': {},
   '@/utils/tools.js': { deepClone: value => JSON.parse(JSON.stringify(value)) },
@@ -22,6 +24,8 @@ const connect = (id, source, condition) => mutations.setLine(state, {
 add('decision', true);
 const gate = state.gateways.decision;
 connect('first', 'decision');
+connect('first', 'decision');
+assert.deepStrictEqual(gate.outgoing, ['first']);
 connect('second', 'decision');
 connect('third', 'decision');
 assert.deepStrictEqual(Object.values(gate.conditions).map(c => c.decision_key), ['branch_1', 'branch_2', 'review']);
@@ -45,3 +49,13 @@ add('ordinary', false);
 connect('normal', 'ordinary');
 assert.strictEqual(state.gateways.ordinary.ai_decision, undefined);
 assert.strictEqual(state.gateways.ordinary.conditions.normal.evaluate, '1 == 1');
+
+const { graphToJson } = load('utils/graphJson.js');
+const cells = graphToJson({
+  locations: ['decision', 'ordinary'].map(id => ({ id, type: 'branchgateway' })),
+  activities: {},
+  gateways: state.gateways,
+  lines: [],
+});
+assert.strictEqual(cells[0].data.isDecision, true);
+assert.strictEqual(cells[1].data.isDecision, undefined);

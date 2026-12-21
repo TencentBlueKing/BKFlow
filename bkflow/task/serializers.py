@@ -25,6 +25,7 @@ from pipeline.engine.utils import calculate_elapsed_time
 from pipeline.exceptions import PipelineException
 from rest_framework import serializers
 
+from bkflow.ai_decision.graph import ROUTES
 from bkflow.constants import TaskOperationSource, TaskOperationType, ValidateType
 from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.task.models import (
@@ -148,7 +149,7 @@ class TaskInstanceSerializer(serializers.ModelSerializer):
     def get_extra_info(self, obj):
         """对 extra_info 中的敏感信息（如 credentials）进行脱敏处理"""
         extra_info = dict(obj.extra_info or {})
-        extra_info.pop("ai_decision", None)
+        extra_info.pop(ROUTES, None)
         return mask_sensitive_data_for_display(extra_info)
 
     class Meta:

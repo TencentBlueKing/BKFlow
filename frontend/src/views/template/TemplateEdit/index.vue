@@ -224,6 +224,8 @@
         v-if="decisionId && gateways[decisionId]"
         :key="decisionId"
         :gateway="gateways[decisionId]"
+        :available="decisionAvailable"
+        :saved-gateway="(lastedPipelineTree.gateways || {})[decisionId]"
         :readonly="isViewMode || isNeedToProhibitEdit"
         :constants="constants"
         :locations="locations"
@@ -306,6 +308,7 @@
     data() {
       return {
         decisionId: '',
+        decisionAvailable: false,
         isSchemaListChange: false,
         executeSchemeSaving: false,
         taskSchemeList: [],
@@ -649,6 +652,7 @@
         if (isNeedRefresh) {
           this.onRefreshVersionList(draftInfo);
         }
+        this.decisionAvailable = !!draftTplData.data.ai_decision_available;
         this.lastedPipelineTree = tools.deepClone(pipelineTree);
         this.compVersion = null;
         this.setPipelineTree(draftTplData.data.pipeline_tree);
@@ -851,6 +855,7 @@
           const templateData = await this.loadTemplateData(data);
           await this.checkoutSpace(templateData.space_id);
           this.checkPluginScope(templateData.space_id);
+          this.decisionAvailable = !!templateData.ai_decision_available;
           this.lastedPipelineTree = tools.deepClone(templateData.pipeline_tree);
           // 保存最新版本的流程树数据
           this.tplActions = templateData.auth;
