@@ -4,7 +4,61 @@ const path = require('path');
 const vm = require('vm');
 const createLoader = require('./helpers/loadSourceModule');
 
+async function testSharedTemplateSelection() {
+  const mocks = {
+    vuex: {mapActions: () => ({}), mapMutations: () => ({})},
+    'moment-timezone': {},
+  };
+  for (const name of [
+    '@/api/cancelRequest.js', '@/components/common/base/NoData.vue', '@/mixins/tableHeader.js',
+    '../mixins/tableCommon.js', '../common/TableOperate.vue', './CreateTaskSideslider.vue',
+    './CreateTemplateDialog.vue', '../common/LabelCascade.vue', './label-cell.vue',
+    '@/components/common/Individualization/UserDisplayName.vue', '@/utils/bus.js',
+  ]) mocks[name] = {};
+
+  global.window = {ENABLE_MULTI_TENANT_MODE: true, TENANT_ID: 'test'};
+  const component = createLoader(mocks)('views/admin/Space/Template/index.vue').default;
+  const own = {id: 1, tenant_id: 'test'};
+  const shared = {id: 2, tenant_id: 'system'};
+  const nextPage = {id: 3, tenant_id: 'test'};
+  const requests = [];
+  const ctx = {
+    ...component.methods,
+    spaceId: 100,
+    templateList: [own, shared],
+    selectedTpls: [],
+    getQueryData: () => ({}),
+    loadTemplateList: async () => ({result: true, data: {results: [own, shared, nextPage]}}),
+    deleteTemplate: async data => { requests.push(data); return {result: false, data: {}}; },
+    updateTemplateLabel: () => assert.fail('共享标签应为只读'),
+  };
+  for (const mode of ['current', 'full']) {
+    await ctx.onSelectTplAll(mode);
+    const ids = mode === 'current' ? [1] : [1, 3];
+    assert.deepStrictEqual(ctx.selectedTpls.map(row => row.id), ids);
+    assert.ok(component.computed.crtPageSelectedAll.call(ctx));
+    ctx.selectedTpls.push(shared);
+    await ctx.batchDeleteConfirm();
+    assert.deepStrictEqual(requests.pop(), {space_id: 100, is_full: false, template_ids: ids});
+    ctx.onToggleTplAll(false);
+    assert.deepStrictEqual(ctx.selectedTpls, []);
+  }
+  ctx.onToggleTplItem(true, shared);
+  assert.deepStrictEqual(ctx.selectedTpls, []);
+  await ctx.onConfirmEditLabel(shared, [{id: 10}]);
+  await ctx.onDeleteConfirm(shared);
+  assert.deepStrictEqual(requests, []);
+  for (const entry of ['index.html', 'index-dev.html']) {
+    const html = fs.readFileSync(path.resolve(__dirname, '..', entry), 'utf8');
+    const declaration = html.match(/var ENABLE_GLOBAL_TENANT_SPACE_CREATE = (.+)/);
+    assert.ok(declaration);
+    assert.strictEqual(declaration[1].trim(), entry === 'index-dev.html'
+      ? 'false' : '{{ ENABLE_GLOBAL_TENANT_SPACE_CREATE|yesno:"true,false" }}');
+  }
+}
+
 async function run() {
+  await testSharedTemplateSelection();
   const { buildUserNavigationActions } = createLoader()('utils/userNavigation.js');
   const logout = () => {};
   for (const value of [undefined, null, '', 'None', 'undefined', 'javascript:alert(1)', '/relative']) {
@@ -27,11 +81,15 @@ async function run() {
   for (const enabled of [false, true]) {
     global.window = {ENABLE_MULTI_TENANT_MODE: enabled, TENANT_ID: enabled ? 'tenant-a' : ''};
     await store.actions.updateSpaceConfig({}, {name: 'create'});
-    await store.actions.updateSpaceConfig({}, {id: 1, name: 'edit'});
-    for (const call of calls.splice(0)) {
-      assert.strictEqual(Object.hasOwn(call.data, 'tenant_id'), enabled);
-      if (enabled) assert.strictEqual(call.data.tenant_id, 'tenant-a');
-    }
+    const createCall = calls.pop();
+    assert.strictEqual(Object.hasOwn(createCall.data, 'tenant_id'), enabled);
+    if (enabled) assert.strictEqual(createCall.data.tenant_id, 'tenant-a');
+    await store.actions.updateSpaceConfig({}, {id: 1, name: 'edit', tenant_mode: 'single', tenant_id: 'tenant-a'});
+    const editCall = calls.pop();
+    assert.strictEqual(Object.hasOwn(editCall.data, 'tenant_id'), false);
+    assert.strictEqual(Object.hasOwn(editCall.data, 'tenant_mode'), false);
+    await store.actions.updateSpaceConfig({}, {id: 2, name: 'edit', app_code: 'flow', tenant_mode: 'global'});
+    assert.deepStrictEqual(calls.pop().data, {id: 2, name: 'edit'});
   }
   const source = fs.readFileSync(path.resolve(__dirname, '../../bkflow/pipeline_plugins/static/components/notify/v1_0.js'), 'utf8');
   for (const data of [
