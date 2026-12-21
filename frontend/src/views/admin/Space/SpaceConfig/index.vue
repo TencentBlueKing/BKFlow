@@ -1,14 +1,14 @@
 <template>
-  <div class="space-config-center">
+  <div
+    v-bkloading="{ isLoading: pageLoading, immediate: true }"
+    class="space-config-center">
     <div class="config-sidebar">
       <bk-input
         v-model="keyword"
         class="config-search"
         :placeholder="$t('搜索配置')"
         right-icon="bk-icon icon-search" />
-      <div
-        v-bkloading="{ isLoading: listLoading }"
-        class="config-groups">
+      <div class="config-groups">
         <bk-collapse
           v-model="activeName"
           class="config-collapse">
@@ -104,7 +104,7 @@
     },
     data() {
       return {
-        listLoading: false,
+        pageLoading: false,
         saving: false,
         configList: [],
         selectedName: '',
@@ -184,8 +184,8 @@
         if (!this.spaceId) return;
         // 重置上一空间的迁移状态，避免切换间隙沿用旧值误导子组件
         this.pluginCatalogMigration = null;
+        this.pageLoading = true;
         try {
-          this.listLoading = true;
           const [dataResp, metaResp] = await Promise.all([
             this.getSpaceConfigData({ space_id: this.spaceId }),
             this.getSpaceConfigMeta({ space_id: this.spaceId }),
@@ -214,7 +214,7 @@
         } catch (error) {
           console.warn(error);
         } finally {
-          this.listLoading = false;
+          this.pageLoading = false;
         }
       },
       selectItem(item) {
@@ -283,9 +283,11 @@
 </script>
 <style lang="scss" scoped>
   .space-config-center {
+    position: relative;
     display: flex;
     background: #fff;
     max-height: calc(100vh - 145px);
+    min-height: calc(100vh - 145px);
   }
   .config-sidebar {
     width: 240px;
