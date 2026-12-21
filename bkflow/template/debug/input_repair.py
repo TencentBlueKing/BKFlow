@@ -8,6 +8,7 @@ from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.template.debug.backfill import (
     BackfillSkipped,
     HistoryUnavailable,
+    _context_tenant_id,
     _read_history,
     read_debug_task,
 )
@@ -21,7 +22,9 @@ class SnapshotInputReader:
         self.context = context
         self.tasks = {}
         try:
-            self.client = TaskComponentClient(space_id=context["space_id"])
+            self.client = TaskComponentClient(
+                space_id=context["space_id"], tenant_id=_context_tenant_id(context)
+            )
         except Exception as exc:
             raise HistoryUnavailable("engine_client_unavailable") from exc
 

@@ -26,6 +26,7 @@ from bkflow.permission.models import ResourceType, TokenPermissionType
 from bkflow.permission.services import get_valid_token
 from bkflow.template.permissions import resolve_scoped_request_data
 from bkflow.template.serializers.template import TemplateRelatedResourceSerializer
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 logger = logging.getLogger("root")
 
@@ -42,7 +43,7 @@ class DecisionTableUserPermission(permissions.BasePermission):
         except (TypeError, ValueError):
             return False
 
-    def _allows_grant(self, view, grant, space_id, template_id, is_superuser):
+    def _allows_grant(self, view, grant, space_id, template_id, is_superuser, request=None):
         is_read_only = view.action in self.READ_ONLY_ACTIONS
         if grant.resource_type == ResourceType.TEMPLATE.value and self._matches_template_id(
             grant.resource_id, template_id
@@ -54,7 +55,11 @@ class DecisionTableUserPermission(permissions.BasePermission):
                 return True
         if grant.resource_type == ResourceType.TASK.value and is_read_only:
             try:
-                client = TaskComponentClient(space_id=space_id, from_superuser=is_superuser)
+                client = TaskComponentClient(
+                    space_id=space_id,
+                    from_superuser=is_superuser,
+                    tenant_id=resolve_internal_tenant_id(request),
+                )
                 result = client.get_task_detail(task_id=grant.resource_id)
             except Exception:
                 logger.warning("[DecisionTableUserPermission] get_task_detail failed, task_id=%s", grant.resource_id)
@@ -74,7 +79,7 @@ class DecisionTableUserPermission(permissions.BasePermission):
             return False
 
         for grant in token.get_grants():
-            if self._allows_grant(view, grant, space_id, template_id, request.user.is_superuser):
+            if self._allows_grant(view, grant, space_id, template_id, request.user.is_superuser, request=request):
                 return True
         return False
 
@@ -90,6 +95,6 @@ class DecisionTableUserPermission(permissions.BasePermission):
         if token is None:
             return False
         for grant in token.get_grants():
-            if self._allows_grant(view, grant, space_id, template_id, request.user.is_superuser):
+            if self._allows_grant(view, grant, space_id, template_id, request.user.is_superuser, request=request):
                 return True
         return False

@@ -23,6 +23,7 @@ from rest_framework import serializers
 
 from bkflow.admin.models import ModuleInfo
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 from .models import Label, TemplateLabelRelation
 
@@ -70,8 +71,9 @@ class LabelSerializer(serializers.ModelSerializer):
         ]
 
     def update(self, instance, validated_data):
-        # 更新时禁止更新parent_id
+        # 更新时禁止更新parent_id与所属空间
         validated_data.pop("parent_id", None)
+        validated_data.pop("space_id", None)
         return super().update(instance, validated_data)
 
 
@@ -162,11 +164,16 @@ class LabelCreateSerializer(_LabelWriteBaseSerializer):
         if not value:
             return value
 
-        parent = Label.objects.filter(id=value).only("id", "parent_id").first()
+        parent = Label.objects.filter(id=value).only("id", "parent_id", "space_id", "is_default").first()
         if parent is None:
             raise serializers.ValidationError(_("父标签不存在"))
         if parent.parent_id is not None:
             raise serializers.ValidationError(_("子标签不能作为父标签"))
+        if parent.is_default or parent.space_id == -1:
+            raise serializers.ValidationError(_("默认标签只读，不能挂载子标签"))
+        space_id_value = self.initial_data.get("space_id")
+        if space_id_value not in (None, "", -1) and int(space_id_value) != parent.space_id:
+            raise serializers.ValidationError(_("父标签不属于当前空间"))
 
         has_template_ref = TemplateLabelRelation.objects.filter(label_id=value).exists()
 
@@ -176,7 +183,9 @@ class LabelCreateSerializer(_LabelWriteBaseSerializer):
             has_task_ref = False
         else:
             try:
-                client = TaskComponentClient(space_id=int(space_id))
+                request = self.context.get("request")
+                tenant_id = resolve_internal_tenant_id(request) if request is not None else None
+                client = TaskComponentClient(space_id=int(space_id), tenant_id=tenant_id)
             except ModuleInfo.DoesNotExist:
                 has_task_ref = False
             else:
