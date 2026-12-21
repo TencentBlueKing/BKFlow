@@ -17,14 +17,29 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 from bkflow.space.credential.scope_validator import validate_credential_scope
-from bkflow.space.exceptions import CredentialNotFoundError
-from bkflow.space.models import Credential
+from bkflow.space.exceptions import CredentialNotFoundError, CredentialScopeValidationError
+from bkflow.space.models import Credential, Space
 
 
-def resolve_credentials(credentials_dict, space_id, scope_type=None, scope_value=None):
+def is_space_credential_allowed(space_id, tenant_id) -> bool:
+    """空间凭证及空间默认凭证首期仅允许空间归属租户使用（global 即 system）。"""
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return True
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        return False
+    space = Space.objects.filter(id=space_id, is_deleted=False).only("tenant_mode", "tenant_id").first()
+    if space is None:
+        return False
+    if space.tenant_mode == "global":
+        return tenant_id == "system"
+    return tenant_id == space.tenant_id
+
+
+def resolve_credentials(credentials_dict, space_id, scope_type=None, scope_value=None, tenant_id=None):
     """
     解析凭证字典，将凭证引用转换为实际的凭证值
 
@@ -32,6 +47,7 @@ def resolve_credentials(credentials_dict, space_id, scope_type=None, scope_value
     :param space_id: 空间ID
     :param scope_type: 模板的作用域类型（可选）
     :param scope_value: 模板的作用域值（可选）
+    :param tenant_id: 多租户下的任务/请求租户（可选）
 
     :return: 解析后的凭证字典，保留原有结构但填充实际值
 
@@ -40,6 +56,9 @@ def resolve_credentials(credentials_dict, space_id, scope_type=None, scope_value
     """
     if not credentials_dict:
         return {}
+
+    if settings.ENABLE_MULTI_TENANT_MODE and not is_space_credential_allowed(space_id, tenant_id):
+        raise CredentialScopeValidationError(_("空间凭证仅限所属租户使用"))
 
     resolved_credentials = {}
 

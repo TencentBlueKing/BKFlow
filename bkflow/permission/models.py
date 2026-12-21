@@ -87,14 +87,16 @@ TEMPLATE_PERMISSION_TYPE = [
 
 
 class TokenManager(models.Manager):
-    def get_resource_tokens(self, token_id: str, resource_params: dict, user=None, space_id=None) -> QuerySet:
+    def get_resource_tokens(
+        self, token_id: str, resource_params: dict, user=None, space_id=None, request=None, tenant_id=None
+    ) -> QuerySet:
         """校验整张票据后按旧资源筛选规则返回不重复的 QuerySet。"""
         from bkflow.permission.services import get_valid_token
 
         # 旧内部调用可省略身份，HTTP 消费者必须提供认证用户与可信空间。
         if user is None:
             user = self.filter(pk=token_id).values_list("user", flat=True).first()
-        token = get_valid_token(token_id, user, space_id)
+        token = get_valid_token(token_id, user, space_id, request=request, tenant_id=tenant_id)
         if token is None:
             return self.none()
         selectors = set()
@@ -125,6 +127,7 @@ class Token(models.Model):
     )
     token = models.CharField(_("Token值"), max_length=32, primary_key=True)
     space_id = models.IntegerField(_("空间ID"))
+    tenant_id = models.CharField(_("租户ID"), max_length=32, null=True, blank=False)
     user = models.CharField(_("用户名"), max_length=32)
     expired_time = models.DateTimeField(_("过期时间"), db_index=True)
     grant_set_hash = models.CharField(_("授权集合摘要"), max_length=64)
@@ -135,7 +138,10 @@ class Token(models.Model):
         verbose_name = _("token 表")
         verbose_name_plural = _("token 表")
         indexes = [
-            models.Index(fields=["space_id", "user", "grant_set_hash", "expired_time"], name="perm_tok_s_u_g_exp_idx")
+            models.Index(
+                fields=["space_id", "tenant_id", "user", "grant_set_hash", "expired_time"],
+                name="perm_tok_s_t_u_g_exp_idx",
+            )
         ]
 
     @property
@@ -209,18 +215,27 @@ class Token(models.Model):
         token,
         target_resource_type=None,
         request=None,
+        tenant_id=None,
     ) -> bool:
         """校验主票据后，由一条完整授权独立满足资源类型、范围与操作。"""
         from bkflow.permission.resource_matching import matches_resource
-        from bkflow.permission.services import get_valid_token
+        from bkflow.permission.services import get_effective_token_tenant, get_valid_token
 
-        db_token = get_valid_token(token, user, space_id, request)
+        db_token = get_valid_token(token, user, space_id, request, tenant_id=tenant_id)
         if db_token is None:
             return False
+        effective_tenant = get_effective_token_tenant(db_token, request, tenant_id)
         return any(
             grant.resource_type == resource_type
             and grant.permission_type == permission_type
-            and matches_resource(grant, db_token.space_id, resource_id, target_resource_type, db_token.is_composite)
+            and matches_resource(
+                grant,
+                db_token.space_id,
+                resource_id,
+                target_resource_type,
+                db_token.is_composite,
+                tenant_id=effective_tenant,
+            )
             for grant in db_token.get_grants()
         )
 
@@ -244,3 +259,16 @@ class TokenGrant(models.Model):
                 name="perm_grant_res_perm_tok_idx",
             )
         ]
+
+
+class InvalidatedTokenRecord(models.Model):
+    """迁移失效凭据的只读审计快照，不保存原始票据。"""
+
+    token_hash = models.CharField(_("票据摘要"), max_length=64, primary_key=True)
+    space_id = models.IntegerField(_("空间ID"))
+    user = models.CharField(_("用户名"), max_length=32)
+    original_tenant = models.CharField(_("原租户"), max_length=32, null=True)
+    expired_time = models.DateTimeField(_("原过期时间"))
+    reason = models.CharField(_("失效原因"), max_length=64)
+    grants = models.JSONField(_("原授权明细"))
+    invalidated_at = models.DateTimeField(_("失效时间"), auto_now_add=True)

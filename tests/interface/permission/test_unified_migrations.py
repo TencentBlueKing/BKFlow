@@ -44,6 +44,14 @@ def migrate_to(target):
     return executor.loader.project_state([target]).apps
 
 
+def latest_leaf():
+    """返回 permission 应用当前迁移叶子节点，保证清理夹具恢复实际最新结构。"""
+    executor = MigrationExecutor(connection)
+    leaves = executor.loader.graph.leaf_nodes("permission")
+    assert len(leaves) == 1, leaves
+    return leaves[0]
+
+
 @pytest.fixture(autouse=True)
 def restore_latest_schema():
     """每个用例后清除历史数据并恢复最新结构，避免影响后续测试。"""
@@ -54,7 +62,7 @@ def restore_latest_schema():
             cursor.execute("DELETE FROM permission_tokengrant")
         if "permission_token" in tables:
             cursor.execute("DELETE FROM permission_token")
-    migrate_to(LATEST)
+    migrate_to(latest_leaf())
 
 
 def create_hybrid_token(Token, token_id, fields, expired_time, grant_set_digest=None, *, space_id=17, user="alice"):
@@ -91,7 +99,7 @@ def test_forward_preserves_raw_legacy_triples_and_runtime_rejects_them():
         assert (detail.resource_type, detail.resource_id, detail.permission_type) == fields
         assert token.grant_set_hash
 
-    migrate_to(LATEST)
+    migrate_to(latest_leaf())
     from bkflow.permission.services import get_valid_token
 
     for token_id in records:
@@ -168,7 +176,7 @@ def test_legacy_http_request_reuses_genuinely_migrated_token(client):
         space_id=space.id,
         user="username",
     )
-    current_apps = migrate_to(LATEST)
+    current_apps = migrate_to(latest_leaf())
     CurrentToken = current_apps.get_model("permission", "Token")
     CurrentGrant = current_apps.get_model("permission", "TokenGrant")
     migrated = CurrentToken.objects.get(pk="migrated-http-token")
@@ -348,7 +356,7 @@ def test_forward_corruption_aborts_and_rolls_back_every_write(corruption):
 
 def test_latest_to_0005_and_forward_again_preserves_single_and_composite():
     """最新结构回退到 0005 再升级时应还原单项旧列并保持全部身份与时间。"""
-    migrate_to(LATEST)
+    migrate_to(latest_leaf())
     from bkflow.permission.grants import Grant
     from bkflow.permission.services import issue_token
 
@@ -380,7 +388,7 @@ def test_latest_to_0005_and_forward_again_preserves_single_and_composite():
     assert (old_composite.resource_type, old_composite.resource_id, old_composite.permission_type) == ("", "", "")
     assert OldGrant.objects.filter(token_id=composite.pk).count() == 2
 
-    latest_apps = migrate_to(LATEST)
+    latest_apps = migrate_to(latest_leaf())
     LatestToken = latest_apps.get_model("permission", "Token")
     LatestGrant = latest_apps.get_model("permission", "TokenGrant")
     for token_id, expected_identity in identity.items():
@@ -425,3 +433,38 @@ def test_reverse_explicitly_clears_legacy_fields_for_composite():
 
     restored = BackfilledToken.objects.get(pk=token.pk)
     assert (restored.resource_type, restored.resource_id, restored.permission_type) == ("", "", "")
+
+
+def test_migrate_0007_to_latest_adds_nullable_token_tenant_id_and_index():
+    """0007 升级到新叶子节点新增可空 tenant_id 并重建含租户的复用索引，既有票据保持空归属。"""
+    old_apps = migrate_to(LATEST)
+    OldToken = old_apps.get_model("permission", "Token")
+    expires = timezone.now() + timedelta(hours=1)
+    OldToken.objects.create(
+        token="legacy-null-tenant",
+        space_id=17,
+        user="alice",
+        expired_time=expires,
+        grant_set_hash="0" * 64,
+    )
+
+    migrate_to(latest_leaf())
+
+    with connection.cursor() as cursor:
+        columns = {
+            column.name: column for column in connection.introspection.get_table_description(cursor, "permission_token")
+        }
+        constraints = connection.introspection.get_constraints(cursor, "permission_token")
+    assert "tenant_id" in columns
+    assert columns["tenant_id"].null_ok is True
+    old_index_columns = ["space_id", "user", "grant_set_hash", "expired_time"]
+    new_index_columns = ["space_id", "tenant_id", "user", "grant_set_hash", "expired_time"]
+    index_column_lists = [constraint["columns"] for constraint in constraints.values() if constraint.get("index")]
+    assert new_index_columns in index_column_lists
+    assert old_index_columns not in index_column_lists
+
+    from bkflow.permission.models import Token
+
+    token = Token.objects.get(pk="legacy-null-tenant")
+    assert token.tenant_id is None
+    assert token.expired_time == expires
