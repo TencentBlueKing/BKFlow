@@ -34,10 +34,34 @@
           <bk-input
             v-else
             v-model="spaceFormData[field.key]"
-            :disabled="field.key === 'id'"
+            :disabled="field.key === 'id' || (field.key === 'app_code' && !!spaceFormData.id && spaceFormData.tenant_mode === 'global')"
             :maxlength="getMaxLength(field.key)"
             :show-word-limit="true"
             :placeholder="field.placeholder || ''" />
+        </bk-form-item>
+      </template>
+      <template v-if="showTenantFields">
+        <bk-form-item
+          :label="$t('租户模式')"
+          :required="true">
+          <bk-select
+            v-model="spaceFormData.tenant_mode"
+            :disabled="!!spaceFormData.id || !canChooseGlobal">
+            <bk-option
+              id="single"
+              :name="$t('单租户空间')" />
+            <bk-option
+              v-if="canChooseGlobal || spaceFormData.tenant_mode === 'global'"
+              id="global"
+              :name="$t('全租户空间')" />
+          </bk-select>
+        </bk-form-item>
+        <bk-form-item
+          :label="$t('租户 ID')"
+          :required="true">
+          <bk-input
+            v-model="spaceFormData.tenant_id"
+            :disabled="true" />
         </bk-form-item>
       </template>
       <bk-form-item>
@@ -124,6 +148,19 @@
         editLoading: false,
       };
     },
+    computed: {
+      isMultiTenant() {
+        return typeof window !== 'undefined' && window.ENABLE_MULTI_TENANT_MODE === true;
+      },
+      canChooseGlobal() {
+        return this.isMultiTenant
+          && window.TENANT_ID === 'system'
+          && window.ENABLE_GLOBAL_TENANT_SPACE_CREATE === true;
+      },
+      showTenantFields() {
+        return this.isMultiTenant && (this.canChooseGlobal || !!this.spaceFormData.id);
+      },
+    },
     watch: {
       isShow: {
         handler(val) {
@@ -132,6 +169,14 @@
               acc[cur.key] = this.spaceInfo[cur.key] || '';
               return acc;
             }, {});
+            if (this.isMultiTenant) {
+              this.spaceFormData.tenant_mode = this.spaceFormData.id
+                ? (this.spaceInfo.tenant_mode || 'single')
+                : 'single';
+              this.spaceFormData.tenant_id = this.spaceFormData.id
+                ? (this.spaceInfo.tenant_id || '')
+                : (window.TENANT_ID || '');
+            }
           }
         },
         immediate: true,

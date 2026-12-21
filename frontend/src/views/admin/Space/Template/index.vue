@@ -42,6 +42,7 @@
                 (tpl) => tpl.id === props.row.id
               )
             "
+            :disabled="isSharedTemplate(props.row)"
             @change="onToggleTplItem($event, props.row)" />
         </template>
       </bk-table-column>
@@ -64,11 +65,21 @@
               @click="onNameClick(props.row)">
               {{ props.row.name }}
             </bk-button>
+            <bk-tag
+              v-if="isSharedTemplate(props.row)"
+              theme="info"
+              size="small">
+              {{ $t('共享只读') }}
+            </bk-tag>
           </div>
           <div
             v-else-if="item.id === 'label'"
             class="label-cell">
+            <LabelCell
+              v-if="isSharedTemplate(props.row)"
+              :tags="props.row.labels || []" />
             <label-cascade
+              v-else
               :value="props.row.labels"
               scope="template"
               :need-update="needUpdate"
@@ -186,6 +197,7 @@
             {{ $t("复制") }}
           </bk-button>
           <bk-button
+            v-if="!isSharedTemplate(props.row)"
             theme="primary"
             class="ml10"
             text
@@ -366,6 +378,11 @@ const TABLE_FIELDS = [
         min_width: 250,
     },
     {
+        id: 'tenant_id',
+        label: i18n.t('租户 ID'),
+        width: 160,
+    },
+    {
         id: 'label',
         label: i18n.t('标签'),
         width: 272,
@@ -459,6 +476,7 @@ export default {
             showCreateTaskSlider: false,
             showCreateTplDialog: false,
             selectedTpls: [], // 选中的流程模板
+            allPagesSelected: false,
             batchDeleting: false,
             deleting: false,
             tableFields: TABLE_FIELDS,
@@ -471,6 +489,7 @@ export default {
                 'subflow_count',
                 'update_by',
                 'update_at',
+                ...(typeof window !== 'undefined' && window.ENABLE_MULTI_TENANT_MODE === true ? ['tenant_id'] : []),
             ],
             setting: {
                 fieldList: TABLE_FIELDS,
@@ -490,10 +509,9 @@ export default {
     },
     computed: {
         crtPageSelectedAll() {
-            return (
-                this.templateList.length > 0
-                && this.templateList.every(item => this.selectedTpls.find(tpl => tpl.id === item.id))
-            );
+            const rows = this.templateList.filter(item => !this.isSharedTemplate(item));
+            const selected = new Set(this.selectedTpls.map(item => item.id));
+            return rows.length > 0 && rows.every(item => selected.has(item.id));
         },
     },
     methods: {
@@ -505,6 +523,12 @@ export default {
         ]),
         ...mapActions('task/', ['createTask']),
         ...mapMutations('template/', ['setSpaceId', 'setTemplateLabel']),
+        isSharedTemplate(row) {
+            return typeof window !== 'undefined'
+                && window.ENABLE_MULTI_TENANT_MODE === true
+                && !!row.tenant_id
+                && row.tenant_id !== window.TENANT_ID;
+        },
         renderReferendLabelHeader(h, value) {
             return h('div', [
                 h('span', i18n.t('流程')),
@@ -597,8 +621,7 @@ export default {
                 {
                     class: {
                         'select-all-cell': true,
-                        'full-selected':
-                            this.pagination.count === this.selectedTpls.length,
+                        'full-selected': this.allPagesSelected && this.selectedTpls.length > 0,
                     },
                 },
                 [
@@ -668,46 +691,32 @@ export default {
         },
         // 本页全选、取消本页/跨页全选
         onToggleTplAll(val) {
-            if (val) {
-                this.onSelectTplAll('current');
-            } else {
-                if (this.selectedTpls.length === this.pagination.count) {
-                    this.selectedTpls = [];
-                } else {
-                    this.templateList.forEach((tpl) => {
-                        const index = this.selectedTpls.findIndex(item => item.id === tpl.id);
-                        this.selectedTpls.splice(index, 1);
-                    });
-                }
-            }
+            if (val) return this.onSelectTplAll('current');
+            const ids = new Set(this.templateList.map(row => row.id));
+            this.selectedTpls = this.allPagesSelected ? [] : this.selectedTpls.filter(row => !ids.has(row.id));
+            this.allPagesSelected = false;
         },
-        // 本页全选、跨页全选
         async onSelectTplAll(type) {
+            let rows;
             if (type === 'full') {
-                const data = this.getQueryData();
-                data.limit = -1;
-                data.offset = 0;
-                const resp = await this.loadTemplateList(data);
-                if (resp.result) {
-                    this.selectedTpls = resp.data.results.slice(0);
-                }
+                const resp = await this.loadTemplateList({ ...this.getQueryData(), limit: -1, offset: 0 });
+                if (!resp.result) return;
+                rows = resp.data.results;
             } else {
-                this.templateList.forEach((item) => {
-                    if (!this.selectedTpls.find(tpl => tpl.id === item.id)) {
-                        this.selectedTpls.push(item);
-                    }
-                });
+                rows = [...this.selectedTpls, ...this.templateList];
             }
+            const writable = rows.filter(row => !this.isSharedTemplate(row));
+            this.selectedTpls = [...new Map(writable.map(row => [row.id, row])).values()];
+            this.allPagesSelected = type === 'full' && this.selectedTpls.length > 0;
         },
         onToggleTplItem(val, tpl) {
-            if (val) {
-                this.selectedTpls.push(tpl);
-            } else {
-                const index = this.selectedTpls.findIndex(item => item.id === tpl.id);
-                this.selectedTpls.splice(index, 1);
-            }
+            if (this.isSharedTemplate(tpl)) return;
+            this.allPagesSelected = false;
+            this.selectedTpls = this.selectedTpls.filter(item => item.id !== tpl.id);
+            if (val) this.selectedTpls.push(tpl);
         },
         onBatchDelete() {
+            this.selectedTpls = this.selectedTpls.filter(row => !this.isSharedTemplate(row));
             if (this.selectedTpls.length === 0 || this.batchDeleting) {
                 return;
             }
@@ -725,14 +734,18 @@ export default {
         },
         async batchDeleteConfirm() {
             this.referencedProcessList = [];
+            const writable = this.selectedTpls.filter(row => !this.isSharedTemplate(row));
+            if (!writable.length) return;
             const data = {
                 space_id: this.spaceId,
-                is_full: this.pagination.count === this.selectedTpls.length,
-                template_ids: this.selectedTpls.map(tpl => tpl.id),
+                // 即使搜索结果全选，也只提交实际选中的可写 ID。
+                is_full: false,
+                template_ids: writable.map(tpl => tpl.id),
             };
             const res = await this.deleteTemplate(data);
             if (res.result) {
                 this.selectedTpls = [];
+                this.allPagesSelected = false;
                 this.pagination.current = 1;
                 this.updateUrl({ current: 1 });
                 this.getTemplateList();
@@ -775,6 +788,7 @@ export default {
             }
         },
         onDeleteTemplate(template) {
+            if (this.isSharedTemplate(template)) return;
             const h = this.$createElement;
             this.$bkInfo({
                 subHeader: h('div', { class: 'custom-header' }, [
@@ -802,6 +816,7 @@ export default {
             });
         },
         async onDeleteConfirm(template) {
+            if (this.isSharedTemplate(template)) return;
             this.referencedProcessList = [];
             if (this.deleting) return;
             this.deleting = true;
@@ -845,11 +860,13 @@ export default {
             }
         },
         onDeleteLabel(row, label) {
+            if (this.isSharedTemplate(row)) return;
             const filterLabel = row.labels.filter(item => item.id !== label.id);
             this.$set(row, 'labels', filterLabel);
             this.needUpdate = true;
         },
         async onConfirmEditLabel(template, labels) {
+            if (this.isSharedTemplate(template)) return;
             const data = {
                 template_id: template.id,
                 label_ids: labels.map(item => item.id),
