@@ -67,7 +67,9 @@ class TemplateStatisticsCollector(BaseStatisticsCollector):
         if not self.template:
             return False
         try:
-            TemplateStatistics.objects.using(self.db_alias).filter(template_id=self.template_id).update(
+            TemplateStatistics.objects.using(self.db_alias).filter(
+                template_id=self.template_id, space_id=self.template.space_id, tenant_id=self.template.tenant_id
+            ).update(
                 template_name=self.template.name,
                 is_enabled=self.template.is_enabled,
                 template_update_time=self.template.update_at,
@@ -83,8 +85,9 @@ class TemplateStatisticsCollector(BaseStatisticsCollector):
 
         TemplateStatistics.objects.using(self.db_alias).update_or_create(
             template_id=self.template_id,
+            space_id=self.template.space_id,
+            tenant_id=self.template.tenant_id,
             defaults={
-                "space_id": self.template.space_id,
                 "scope_type": self.template.scope_type or "",
                 "scope_value": self.template.scope_value or "",
                 "atom_total": atom_total,
@@ -102,7 +105,9 @@ class TemplateStatisticsCollector(BaseStatisticsCollector):
         component_list = self._collect_nodes(pipeline_tree, [], False)
 
         with transaction.atomic(using=self.db_alias):
-            TemplateNodeStatistics.objects.using(self.db_alias).filter(template_id=self.template_id).delete()
+            TemplateNodeStatistics.objects.using(self.db_alias).filter(
+                template_id=self.template_id, space_id=self.template.space_id, tenant_id=self.template.tenant_id
+            ).delete()
             if component_list:
                 TemplateNodeStatistics.objects.using(self.db_alias).bulk_create(component_list, batch_size=100)
 
@@ -131,6 +136,7 @@ class TemplateStatisticsCollector(BaseStatisticsCollector):
                         plugin_type=info.plugin_type,
                         template_id=self.template_id,
                         space_id=self.template.space_id,
+                        tenant_id=self.template.tenant_id,
                         scope_type=self.template.scope_type or "",
                         scope_value=self.template.scope_value or "",
                         node_id=act_id,

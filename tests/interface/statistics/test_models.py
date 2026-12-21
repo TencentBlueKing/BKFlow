@@ -77,6 +77,7 @@ class TestDailyStatisticsSummary(TestCase):
         DailyStatisticsSummary.objects.create(
             date=date(2026, 1, 1),
             space_id=100,
+            tenant_id="test",
             scope_type="project",
             scope_value="proj_1",
         )
@@ -84,6 +85,7 @@ class TestDailyStatisticsSummary(TestCase):
             DailyStatisticsSummary.objects.create(
                 date=date(2026, 1, 1),
                 space_id=100,
+                tenant_id="test",
                 scope_type="project",
                 scope_value="proj_1",
             )

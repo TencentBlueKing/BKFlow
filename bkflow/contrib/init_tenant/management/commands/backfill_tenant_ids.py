@@ -7,6 +7,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import Q
 
+from bkflow.contrib.init_tenant.attribution import load_mapping
+
 
 class Command(BaseCommand):
     help = "预览或回填历史空间、任务和周期配置的租户。默认只预览，不改写 Pipeline 上下文。"
@@ -20,22 +22,9 @@ class Command(BaseCommand):
         module = options["module"]
         if settings.BKFLOW_MODULE.type != module:
             raise CommandError("--module 与当前进程模块不一致，请使用对应模块的数据库配置")
-        try:
-            with open(options["mapping"], encoding="utf-8") as source:
-                raw_mapping = json.load(source)
-            if not isinstance(raw_mapping, dict) or not raw_mapping:
-                raise ValueError("映射必须是非空对象")
-            mapping = {}
-            for space_id, tenant_id in raw_mapping.items():
-                if not str(space_id).isdigit() or int(space_id) <= 0:
-                    raise ValueError("空间 ID 必须为正整数")
-                if not isinstance(tenant_id, str) or not tenant_id.strip() or len(tenant_id) > 32:
-                    raise ValueError("租户 ID 必须为 1 至 32 位非空字符串")
-                if tenant_id != tenant_id.strip() or int(space_id) in mapping:
-                    raise ValueError("映射包含空白租户 ID 或重复空间 ID")
-                mapping[int(space_id)] = tenant_id
-        except (OSError, ValueError, TypeError) as exc:
-            raise CommandError(f"无法读取租户映射: {exc}") from exc
+        mapping, _ = load_mapping(
+            options["mapping"], require_verified=module == "engine" and options["apply"]
+        )
 
         # 先检查全部映射，避免发现归属冲突前已修改一部分空间。
         for space_id, tenant_id in mapping.items():
@@ -51,6 +40,8 @@ class Command(BaseCommand):
             if module == "interface":
                 from bkflow.space.models import Space
 
+                if Space.objects.filter(pk=space_id, tenant_mode="global").exists():
+                    raise CommandError(f"全租户空间 {space_id} 不能使用旧回填命令统一改写归属")
                 qs = Space.objects.filter(pk=space_id)
                 rows = (
                     list(qs.select_for_update().values_list("tenant_id", flat=True))
