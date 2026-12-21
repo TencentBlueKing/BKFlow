@@ -190,6 +190,7 @@ def _get_open_plugin_space_configs(task_instance: TaskInstance):
     params = {
         "space_id": task_instance.space_id,
         "config_names": "uniform_api,credential,api_gateway_credential_name",
+        "tenant_id": task_instance.tenant_id,
     }
     if task_instance.scope_type and task_instance.scope_value:
         params["scope"] = f"{task_instance.scope_type}_{task_instance.scope_value}"
@@ -241,10 +242,31 @@ def _get_open_plugin_cancel_credential(task_instance: TaskInstance, space_config
     return None, None
 
 
+def _resolve_open_plugin_cancel_username(task_instance: TaskInstance, operator: str):
+    """自动操作不能把审计标记 system 当真实用户名传给开放插件。"""
+    if operator != "system":
+        return operator
+    execution_identity = task_instance.executor or ""
+    if not execution_identity or execution_identity == "system":
+        return None
+    return execution_identity
+
+
 def _cancel_open_plugin_run(task_instance: TaskInstance, callback_ref, operator: str, space_configs: dict):
     if not callback_ref.cancel_url:
         logger.warning(
             "[open_plugin cancel] missing cancel_url for task(%s) node(%s) run(%s)",
+            task_instance.id,
+            callback_ref.node_id,
+            callback_ref.open_plugin_run_id,
+        )
+        return
+
+    cancel_username = _resolve_open_plugin_cancel_username(task_instance, operator)
+    if not cancel_username:
+        logger.error(
+            "[open_plugin cancel] compensation required, no authorized execution identity for task(%s) "
+            "node(%s) run(%s)",
             task_instance.id,
             callback_ref.node_id,
             callback_ref.open_plugin_run_id,
@@ -266,7 +288,12 @@ def _cancel_open_plugin_run(task_instance: TaskInstance, callback_ref, operator:
         return
 
     client = UniformAPIClient()
-    headers = client.gen_default_apigw_header(app_code=app_code, app_secret=app_secret, username=operator)
+    extra_headers = {}
+    if settings.ENABLE_MULTI_TENANT_MODE and task_instance.tenant_id:
+        extra_headers["X-Bk-Tenant-Id"] = task_instance.tenant_id
+    headers = client.gen_default_apigw_header(
+        app_code=app_code, app_secret=app_secret, username=cancel_username, headers=extra_headers
+    )
 
     try:
         request_result = client.request(
@@ -373,6 +400,13 @@ class TaskOperation:
                 is_deleted=False,
             )
         }
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            # 级联撤销也必须限定父任务空间和租户，拒绝错误关联的子任务。
+            active_tasks = {
+                task_id: task
+                for task_id, task in active_tasks.items()
+                if task.space_id == self.task_instance.space_id and task.tenant_id == self.task_instance.tenant_id
+            }
         for task_id, _ in sorted(descendants, key=lambda item: item[1], reverse=True):
             child_task = active_tasks.get(task_id)
             if child_task is None:
@@ -431,7 +465,9 @@ class TaskOperation:
                 system_obj = SystemObject(root_pipeline_data)
                 root_pipeline_context.update({"${_system}": system_obj})
                 # 获取空间变量
-                space_var = InterfaceModuleClient().get_variable(self.task_instance.space_id)
+                space_var = InterfaceModuleClient().get_variable(
+                    self.task_instance.space_id, tenant_id=self.task_instance.tenant_id
+                )
                 if not space_var.get("result"):
                     logger.error("get space variable failed: %s", space_var.get("message"))
                     space_var_data = {}
@@ -1119,7 +1155,9 @@ class TaskNodeOperation:
                 system_obj = SystemObject(root_pipeline_data)
                 root_pipeline_context = {"${_system}": {"type": "plain", "value": system_obj}}
                 # 补充空间变量
-                space_var = InterfaceModuleClient().get_variable(self.task_instance.space_id)
+                space_var = InterfaceModuleClient().get_variable(
+                    self.task_instance.space_id, tenant_id=self.task_instance.tenant_id
+                )
                 root_pipeline_context.update(
                     {key: {"type": "plain", "value": value} for key, value in space_var["data"].items()}
                 )

@@ -193,6 +193,9 @@ class TaskInstance(models.Model):
         verbose_name = "任务实例"
         verbose_name_plural = "任务实例"
         index_together = [("space_id", "scope_type", "scope_value")]
+        indexes = [
+            models.Index(fields=["space_id", "tenant_id", "is_deleted", "create_time"], name="task_sp_tid_del_ct_idx"),
+        ]
         ordering = ["-create_time"]
 
     def delete(self, real_delete=False):

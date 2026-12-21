@@ -55,13 +55,11 @@ def check_resource_token(func: callable) -> callable:
     @wraps(func)
     def wrapper(request, *args, **kwargs):
         from bkflow.permission.models import Token
-        from bkflow.space.configs import SuperusersConfig
-        from bkflow.space.models import SpaceConfig
+        from bkflow.space.tenant import is_effective_space_admin
 
         space_id = kwargs.get("space_id")
         ensure_space_tenant(request, space_id)
-        space_superusers = SpaceConfig.get_config(space_id, SuperusersConfig.name)
-        is_space_superuser = request.user.username in space_superusers
+        is_space_superuser = is_effective_space_admin(request, space_id)
 
         if request.user.is_superuser or is_space_superuser:
             return func(request, *args, **kwargs)
@@ -70,7 +68,7 @@ def check_resource_token(func: callable) -> callable:
             raise ValidationError("不存在访问 token")
 
         token = Token.objects.get_resource_tokens(
-            request.token, request.query_params, user=request.user.username, space_id=space_id
+            request.token, request.query_params, user=request.user.username, space_id=space_id, request=request
         )
         if not token.exists():
             if settings.ENABLE_DEBUG_LOG:
