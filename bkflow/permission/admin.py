@@ -43,7 +43,7 @@ class TokenGrantInline(admin.TabularInline):
 @admin.register(Token)
 class TokenAdmin(admin.ModelAdmin):
     inlines = (TokenGrantInline,)
-    readonly_fields = ("token", "grant_set_hash")
+    readonly_fields = ("token", "grant_set_hash", "tenant_id")
     list_display = ("token", "user", "grant_set_hash", "expired_time")
     search_fields = ("token", "user", "grants__resource_type", "grants__resource_id")
     list_filter = ("token", "user", "grants__resource_type", "expired_time")

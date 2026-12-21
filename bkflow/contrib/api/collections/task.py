@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 from django.conf import settings
+from django.db import DatabaseError
 
 from bkflow.admin.models import ModuleInfo
 from bkflow.contrib.api.client import BaseComponentClient
@@ -26,11 +27,13 @@ from bkflow.contrib.api.client import BaseComponentClient
 class TaskComponentClient(BaseComponentClient):
     MODULE_TYPE = "TASK"
 
-    def __init__(self, space_id=0, from_superuser=False, time_zone=None):
+    def __init__(self, space_id=0, from_superuser=False, time_zone=None, tenant_id=None, action_source=None):
         # space_id 等于0时表示默认配置
         super().__init__()
         self.from_superuser = from_superuser and not settings.ENABLE_MULTI_TENANT_MODE
         self.space_id = space_id
+        self.tenant_id = tenant_id
+        self.action_source = action_source
         self.module_info = self.get_module_info()
         self.time_zone = time_zone
 
@@ -39,6 +42,29 @@ class TaskComponentClient(BaseComponentClient):
             return ModuleInfo.objects.get(type=self.MODULE_TYPE, space_id=self.space_id)
         except ModuleInfo.DoesNotExist:
             return ModuleInfo.objects.get(type=self.MODULE_TYPE, space_id=0)
+
+    def _resolve_internal_tenant_id(self):
+        """优先使用调用方传入的可信租户；仅单租户空间可回退到已核实的空间租户。
+
+        global 空间的资源归属取决于请求租户，禁止用空间所有者 system 代替。
+        """
+        if self.tenant_id:
+            return str(self.tenant_id)
+        if not self.space_id or not str(self.space_id).isdigit():
+            return None
+        try:
+            from bkflow.space.models import Space
+
+            space = (
+                Space.objects.filter(id=int(self.space_id), is_deleted=False)
+                .values_list("tenant_id", "tenant_mode")
+                .first()
+            )
+        except (DatabaseError, RuntimeError):
+            return None
+        if not space or space[1] == "global":
+            return None
+        return space[0]
 
     def _pre_process_headers(self, headers):
         if not headers:
@@ -51,9 +77,15 @@ class TaskComponentClient(BaseComponentClient):
 
         if self.space_id is not None:
             headers[settings.APP_INTERNAL_SPACE_ID_HEADER_KEY] = str(self.space_id)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            tenant_id = self._resolve_internal_tenant_id()
+            if tenant_id:
+                headers[settings.APP_INTERNAL_TENANT_ID_HEADER_KEY] = tenant_id
         headers[settings.APP_INTERNAL_FROM_SUPERUSER_HEADER_KEY] = "1" if self.from_superuser else "0"
         if self.time_zone is not None:
             headers[settings.APP_INTERNAL_TIME_ZONE_HEADER_KEY] = self.time_zone
+        if self.action_source is not None:
+            headers[settings.APP_INTERNAL_ACTION_SOURCE_HEADER_KEY] = str(self.action_source)
 
         return headers
 
@@ -89,6 +121,17 @@ class TaskComponentClient(BaseComponentClient):
 
     def get_task_detail(self, task_id, data=None):
         return self._request(method="get", url=self._get_task_url("task/{}/".format(task_id)), data=data)
+
+    def resolve_task_attribution(self, task_id, space_id=None, tenant_id=None):
+        """仅查询任务最小归属信息，供缺少租户上下文的内部入口使用。"""
+        data = {"task_id": task_id}
+        if space_id is not None:
+            data["space_id"] = space_id
+        if tenant_id is not None:
+            data["tenant_id"] = tenant_id
+        return self._request(
+            method="get", url=self._get_task_url("task/task_attribution/resolve/"), data=data
+        )
 
     def delete_task(self, task_id):
         return self._request(method="delete", url=self._get_task_url("task/{}/".format(task_id)), data=None)

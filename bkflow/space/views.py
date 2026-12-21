@@ -32,7 +32,6 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
-from webhook.base_models import Scope
 from webhook.signals import event_broadcast_signal
 
 from bkflow.apigw.serializers.credential import (
@@ -80,7 +79,11 @@ from bkflow.space.serializers import (
     SpacePluginConfigQuerySerializer,
     SpaceSerializer,
 )
-from bkflow.space.tenant import TenantScopeMixin
+from bkflow.space.services import create_space as create_space_service
+from bkflow.space.tenant import (
+    TenantScopeMixin,
+    ensure_space_management_permission,
+)
 from bkflow.utils.api_client import ApiGwClient, HttpRequestResult
 from bkflow.utils.mixins import BKFLOWDefaultPagination, BKFlowOrderingFilter
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
@@ -109,6 +112,17 @@ class CredentialConfigViewSet(TenantScopeMixin, AdminModelViewSet):
         # has_permission 阶段被放行，跨空间覆写/删除凭证。
         self.check_object_permissions(self.request, obj)
         return obj
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            space_id = request.query_params.get("space_id") or request.data.get("space_id")
+            if not space_id:
+                lookup = self.kwargs.get(self.lookup_url_kwarg or self.lookup_field)
+                if lookup:
+                    space_id = Credential.objects.filter(pk=lookup).values_list("space_id", flat=True).first()
+            if space_id:
+                ensure_space_management_permission(request, space_id)
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -261,18 +275,34 @@ class SpaceViewSet(TenantScopeMixin, AdminModelViewSet):
     def create(self, request, *args, **kwargs):
         serializer = CreateSpaceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        validated_data = serializer.validated_data
+        is_global = validated_data["tenant_mode"] == "global"
         if settings.ENABLE_MULTI_TENANT_MODE:
             from bkflow.utils.tenant import get_request_tenant_id
 
-            if serializer.validated_data["tenant_id"] != get_request_tenant_id(request):
+            request_tenant = get_request_tenant_id(request)
+            if validated_data["tenant_id"] != request_tenant:
                 raise PermissionDenied("空间租户必须与当前用户租户一致")
+            if is_global and (
+                request_tenant != "system"
+                or getattr(request.user, "is_authenticated", False) is not True
+                or getattr(request.user, "is_active", True) is False
+            ):
+                raise PermissionDenied("全租户空间仅允许有效的 system 用户创建")
+            if is_global:
+                from bkflow.space.tenant import is_effective_system_user
 
-        if not request.user.is_superuser:
-            app_code = serializer.validated_data["app_code"]
+                if not is_effective_system_user(request.user.username):
+                    raise PermissionDenied("全租户空间仅允许有效的 system 用户创建")
+        if is_global and not settings.ENABLE_GLOBAL_TENANT_SPACE_CREATE:
+            raise PermissionDenied("全租户空间创建未开启")
+
+        if is_global or not request.user.is_superuser:
+            app_code = validated_data["app_code"]
             url = f'{settings.PAASV3_APIGW_API_HOST.rstrip("/")}/prod/system/uni_applications/query/by_id/'
             client = ApiGwClient()
             try:
-                tenant_id = serializer.validated_data["tenant_id"]
+                tenant_id = validated_data["tenant_id"]
                 query_data: HttpRequestResult = client.request(
                     url,
                     method="GET",
@@ -284,26 +314,63 @@ class SpaceViewSet(TenantScopeMixin, AdminModelViewSet):
                 raise APIException(e)
             if query_data.result is False:
                 raise APIException(query_data.message)
-            if not query_data.json_resp[0] or request.user.username not in query_data.json_resp[0]["developers"]:
+            resp_list = query_data.json_resp or []
+            if is_global and (query_data.result is not True or not isinstance(resp_list, list)):
+                raise PermissionDenied("无法确认所选应用身份")
+            app_info = resp_list[0] if resp_list else None
+            if is_global:
+                matches = [
+                    item
+                    for item in resp_list
+                    if isinstance(item, dict)
+                    and (item.get("app_code") or item.get("code") or item.get("id")) == app_code
+                ]
+                if len(matches) != 1:
+                    raise PermissionDenied("无法确认所选应用身份")
+                app_info = matches[0]
+                if not request.user.is_superuser and not isinstance(app_info.get("developers"), list):
+                    raise PermissionDenied("无法确认应用开发者身份")
+                if app_info.get("app_tenant_mode") != "global" or app_info.get("app_tenant_id") != "":
+                    raise PermissionDenied("所选应用不是全租户应用")
+            if not request.user.is_superuser and (
+                not app_info or request.user.username not in app_info.get("developers", [])
+            ):
                 logger.error(f"app info error: {query_data.json_resp}")
                 raise APIException(f"{request.user.username} is not the developer of the app {app_code}")
 
-        request.data.update({"create_type": SpaceCreateType.WEB.value, "creator": request.user.username})
-        response = super().create(request, *args, **kwargs)
-        if response.status_code == status.HTTP_201_CREATED:
-            SpaceConfig.objects.batch_update(
-                space_id=response.data.get("id"),
-                configs={"superusers": [request.user.username], "flow_versioning": "true"},
-            )
-        return response
+        space = create_space_service(
+            validated_data,
+            create_type=SpaceCreateType.WEB.value,
+            operator=request.user.username,
+            global_identity_verified=is_global,
+        )
+        return Response(self.get_serializer(space).data, status=status.HTTP_201_CREATED)
+
+    def get_object(self):
+        obj = super().get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE and getattr(obj, "tenant_mode", None) == "global":
+            from bkflow.space.tenant import is_effective_space_admin
+
+            if not is_effective_space_admin(self.request, obj.id):
+                raise PermissionDenied("全租户空间仅允许有效的 system 空间管理员访问")
+        return obj
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
         if settings.ENABLE_MULTI_TENANT_MODE:
-            queryset = queryset.filter(tenant_id=request.user.tenant_id)
+            from bkflow.space.tenant import is_effective_space_admin
+            from bkflow.utils.tenant import get_request_tenant_id
+
+            queryset = queryset.filter(tenant_id=get_request_tenant_id(request))
         if not request.user.is_superuser:
             space_ids = SpaceConfig.objects.get_space_ids_of_superuser(request.user.username)
             queryset = queryset.filter(id__in=space_ids)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            global_space_ids = list(queryset.filter(tenant_mode="global").values_list("id", flat=True))
+            allowed_global_ids = [
+                space_id for space_id in global_space_ids if is_effective_space_admin(request, space_id)
+            ]
+            queryset = queryset.filter(~Q(tenant_mode="global") | Q(id__in=allowed_global_ids))
 
         page = self.paginate_queryset(queryset)
         if page is not None:
@@ -334,15 +401,79 @@ class SpaceInternalViewSet(TenantScopeMixin, AdminModelViewSet):
     @action(detail=False, methods=["POST"])
     def broadcast_task_events(self, request, *args, **kwargs):
         data = request.data
-        # 触发空间级别回调
-        scopes = [Scope(type=WebhookScopeType.SPACE.value, code=str(data["space_id"]))]
-        event_broadcast_signal.send(sender=data["event"], scopes=scopes, extra_info=data.get("extra_info"))
-        if data.get("template_id") and data.get("task_id"):
-            # 触发流程级别回调
-            scopes = [Scope(type=WebhookScopeType.TEMPLATE.value, code=str(data["template_id"]))]
-            extra_info = data.get("extra_info") or {}
-            extra_info["delivery_id"] = data["task_id"]
-            event_broadcast_signal.send(sender=data["event"], scopes=scopes, extra_info=extra_info)
+        space_id = data["space_id"]
+        template_id = data.get("template_id")
+        task_id = data.get("task_id")
+        event = data["event"]
+        raw_extra_info = data.get("extra_info") or {}
+        tenant_id = data.get("tenant_id")
+
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            from bkflow.utils.tenant import GLOBAL_TENANT_ID
+
+            if not isinstance(tenant_id, str) or not tenant_id.strip():
+                raise PermissionDenied("事件缺少可信租户归属")
+            space = Space.objects.filter(id=space_id, is_deleted=False).first()
+            if space is None or (space.tenant_mode == "global" and space.tenant_id != GLOBAL_TENANT_ID):
+                raise PermissionDenied("事件空间归属无效")
+            if space.tenant_mode != "global" and space.tenant_id != tenant_id:
+                raise PermissionDenied("事件租户与空间归属不一致")
+            if task_id:
+                from bkflow.contrib.api.collections.task import TaskComponentClient
+
+                attribution = TaskComponentClient(space_id=space_id, tenant_id=tenant_id).resolve_task_attribution(
+                    task_id, space_id=space_id, tenant_id=tenant_id
+                )
+                attribution_data = (attribution or {}).get("data") or {}
+                if (
+                    not (attribution or {}).get("result")
+                    or str(attribution_data.get("space_id")) != str(space_id)
+                    or attribution_data.get("tenant_id") != tenant_id
+                ):
+                    raise PermissionDenied("事件任务归属与声明不一致")
+                if (
+                    template_id is not None
+                    and attribution_data.get("template_id") is not None
+                    and str(attribution_data["template_id"]) != str(template_id)
+                ):
+                    raise PermissionDenied("事件模板归属与任务不一致")
+
+        from bkflow.utils.webhook import build_task_event_scopes
+
+        extra_info = dict(raw_extra_info)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            extra_info["space_id"] = space_id
+            if tenant_id is not None:
+                extra_info["tenant_id"] = tenant_id
+            if template_id is not None:
+                extra_info["template_id"] = template_id
+            if task_id is not None:
+                extra_info["task_id"] = task_id
+
+        scopes = build_task_event_scopes(
+            space_id, tenant_id, template_id=template_id, single_template_scope=bool(template_id and task_id)
+        )
+        space_scopes = [scope for scope in scopes if scope[0] == WebhookScopeType.SPACE.value]
+        if space_scopes:
+            from webhook.base_models import Scope
+
+            event_broadcast_signal.send(
+                sender=event,
+                scopes=[Scope(type=scope_type, code=code) for scope_type, code in space_scopes],
+                extra_info=extra_info,
+            )
+        if task_id and template_id:
+            template_scopes = [scope for scope in scopes if scope[0] == WebhookScopeType.TEMPLATE.value]
+            if template_scopes:
+                from webhook.base_models import Scope
+
+                template_extra_info = dict(extra_info)
+                template_extra_info["delivery_id"] = task_id
+                event_broadcast_signal.send(
+                    sender=event,
+                    scopes=[Scope(type=scope_type, code=code) for scope_type, code in template_scopes],
+                    extra_info=template_extra_info,
+                )
         return Response("success")
 
     def get_credential_config(self, config, space_id, scope):
@@ -363,12 +494,31 @@ class SpaceInternalViewSet(TenantScopeMixin, AdminModelViewSet):
     @action(detail=False, methods=["GET"])
     def get_space_infos(self, request, *args, **kwargs):
         data = request.query_params
+        credential_allowed = True
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            from bkflow.utils.tenant import GLOBAL_TENANT_ID
+
+            tenant_id = data.get("tenant_id")
+            if not isinstance(tenant_id, str) or not tenant_id.strip():
+                raise PermissionDenied("内部调用缺少可信租户")
+            space = Space.objects.filter(id=data.get("space_id"), is_deleted=False).first()
+            if space is None or (space.tenant_mode == "global" and space.tenant_id != GLOBAL_TENANT_ID):
+                raise PermissionDenied("空间不存在或归属无效")
+            if space.tenant_mode == "global":
+                credential_allowed = tenant_id == GLOBAL_TENANT_ID
+            else:
+                if space.tenant_id != tenant_id:
+                    raise PermissionDenied("空间不存在或不属于当前租户")
+                credential_allowed = True
         configs = {}
         for config_name in filter(None, data.get("config_names", "").split(",")):
             if config_name == "credential":
-                value = SpaceConfig.get_config(data["space_id"], ApiGatewayCredentialConfig.name)
-                scope = data.get("scope", self.CREDENTIAL_CONFIG_KEY)
-                value = self.get_credential_config(config=value, space_id=data["space_id"], scope=scope)
+                if not credential_allowed:
+                    value = {}
+                else:
+                    value = SpaceConfig.get_config(data["space_id"], ApiGatewayCredentialConfig.name)
+                    scope = data.get("scope", self.CREDENTIAL_CONFIG_KEY)
+                    value = self.get_credential_config(config=value, space_id=data["space_id"], scope=scope)
             else:
                 value = SpaceConfig.get_config(space_id=data["space_id"], config_name=config_name)
             configs[config_name] = value
@@ -392,11 +542,38 @@ class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewS
     serializer_class = SpaceConfigSerializer
     permission_classes = [AdminPermission | SpaceSuperuserPermission]
 
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            space_id = request.query_params.get("space_id") or request.data.get("space_id")
+            if not space_id and self.request.method not in ("GET", "HEAD", "OPTIONS"):
+                lookup = self.kwargs.get(self.lookup_url_kwarg or self.lookup_field)
+                if lookup:
+                    space_id = SpaceConfig.objects.filter(pk=lookup).values_list("space_id", flat=True).first()
+            if not space_id:
+                lookup = self.kwargs.get(self.lookup_url_kwarg or self.lookup_field)
+                if lookup:
+                    space_id = SpaceConfig.objects.filter(pk=lookup).values_list("space_id", flat=True).first()
+            if space_id:
+                ensure_space_management_permission(request, space_id)
+
     def list(self, request, *args, **kwargs):
         if not request.user.is_superuser:
             # 空间管理员不应该调用
             raise PermissionDenied()
         return super().list(request, *args, **kwargs)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if settings.ENABLE_MULTI_TENANT_MODE and self.action == "list":
+            from bkflow.space.tenant import is_effective_space_admin
+
+            global_space_ids = list(Space.objects.filter(tenant_mode="global").values_list("id", flat=True))
+            allowed_global_ids = [
+                space_id for space_id in global_space_ids if is_effective_space_admin(self.request, space_id)
+            ]
+            queryset = queryset.filter(~Q(space_id__in=global_space_ids) | Q(space_id__in=allowed_global_ids))
+        return queryset
 
     def process_config(self, config_dict):
         if not config_dict.get("default_value"):
@@ -557,6 +734,24 @@ class SpaceConfigViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewSet):
     pagination_class = BKFLOWDefaultPagination
     tenant_lookup_as_space_id_actions = ("check_space_config",)
 
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if settings.ENABLE_MULTI_TENANT_MODE and self.action not in self.tenant_lookup_as_space_id_actions:
+            if self.action in ("list", "retrieve", "get_control_config", "get_space_plugin_config"):
+                return
+            space_id = request.query_params.get("space_id") or (
+                request.data.get("space_id") if hasattr(request.data, "get") else None
+            )
+            lookup = self.kwargs.get(self.lookup_url_kwarg or self.lookup_field)
+            if lookup:
+                resolved = SpaceConfig.objects.filter(pk=lookup).values_list("space_id", flat=True).first()
+                if resolved:
+                    space_id = resolved
+            if not space_id and lookup:
+                space_id = lookup
+            if space_id:
+                ensure_space_management_permission(request, space_id)
+
     def get_queryset(self):
         queryset = super().get_queryset()
         if self.action == "list":
@@ -592,9 +787,11 @@ class SpaceConfigViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewSet):
             return Response(exception=True, data={"detail": "name 配置名称不能为空"})
         try:
             superusers = SpaceConfig.get_config(space_id=space_id, config_name=SuperusersConfig.name)
-            if request.user.username not in superusers and not getattr(
-                SpaceConfigHandler.get_config(name), "control", False
-            ):
+            config_cls = SpaceConfigHandler.get_config(name)
+            is_control = getattr(config_cls, "control", False)
+            if not is_control:
+                ensure_space_management_permission(request, space_id)
+            if request.user.username not in superusers and not is_control:
                 return Response(exception=True, data={"detail": "您无权限查看此配置"})
             config = SpaceConfig.get_config(space_id, name)
             return Response({"value": config}, status=200)
