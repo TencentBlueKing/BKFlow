@@ -56,6 +56,15 @@ class TaskStatisticsCollector(BaseStatisticsCollector):
                 logger.warning(f"TaskInstance not found: task_id={self.task_id}, instance_id={self.instance_id}: {e}")
         return self._task
 
+    def _task_scope(self):
+        """引擎和任务号唯一定位，额外校验空间、租户，避免覆盖冲突记录。"""
+        return {
+            "engine_id": self.engine_id,
+            "task_id": self.task.id,
+            "space_id": self.task.space_id,
+            "tenant_id": self.task.tenant_id,
+        }
+
     def collect(self):
         return self.collect_on_create()
 
@@ -75,13 +84,11 @@ class TaskStatisticsCollector(BaseStatisticsCollector):
             atom_total, subprocess_total, gateways_total = self.count_pipeline_tree_nodes(pipeline_tree)
 
             TaskflowStatistics.objects.using(self.db_alias).update_or_create(
-                task_id=self.task.id,
+                **self._task_scope(),
                 defaults={
-                    "space_id": self.task.space_id,
                     "scope_type": self.task.scope_type or "",
                     "scope_value": self.task.scope_value or "",
                     "template_id": self.task.template_id,
-                    "engine_id": self.engine_id,
                     "atom_total": atom_total,
                     "subprocess_total": subprocess_total,
                     "gateways_total": gateways_total,
@@ -122,7 +129,7 @@ class TaskStatisticsCollector(BaseStatisticsCollector):
         if self.task.start_time and self.task.finish_time:
             elapsed_time = int((self.task.finish_time - self.task.start_time).total_seconds())
 
-        TaskflowStatistics.objects.using(self.db_alias).filter(task_id=self.task.id).update(
+        TaskflowStatistics.objects.using(self.db_alias).filter(**self._task_scope()).update(
             start_time=self.task.start_time,
             finish_time=self.task.finish_time,
             elapsed_time=elapsed_time,
@@ -154,7 +161,7 @@ class TaskStatisticsCollector(BaseStatisticsCollector):
             executed_nodes = self._extract_executed_nodes(pipeline_tree, root_data)
 
             with transaction.atomic(using=self.db_alias):
-                TaskflowExecutedNodeStatistics.objects.using(self.db_alias).filter(task_id=self.task.id).delete()
+                TaskflowExecutedNodeStatistics.objects.using(self.db_alias).filter(**self._task_scope()).delete()
                 if executed_nodes:
                     TaskflowExecutedNodeStatistics.objects.using(self.db_alias).bulk_create(
                         executed_nodes, batch_size=100
@@ -233,6 +240,7 @@ class TaskStatisticsCollector(BaseStatisticsCollector):
         return TaskflowExecutedNodeStatistics(
             task_id=self.task.id,
             space_id=self.task.space_id,
+            tenant_id=self.task.tenant_id,
             engine_id=self.engine_id,
             component_code=info.code,
             component_name=info.name,
