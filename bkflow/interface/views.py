@@ -44,6 +44,24 @@ from packages.bkapi.bk_cmsi.shortcuts import get_client_by_username
 logger = logging.getLogger("root")
 
 
+def _resolve_callback_task_tenant(space_id, task_id):
+    """回调令牌只含空间与任务坐标，多租户下由 Engine 持久化数据恢复任务租户。"""
+    if not str(space_id).isdigit() or not str(task_id).isdigit():
+        return None
+    try:
+        client = TaskComponentClient(space_id=0)
+        result = client.resolve_task_attribution(task_id, space_id=space_id)
+    except Exception:
+        logger.exception("[callback] resolve task attribution failed, space_id=%s, task_id=%s", space_id, task_id)
+        return None
+    if not isinstance(result, dict) or not result.get("result"):
+        return None
+    data = result.get("data") or {}
+    if str(data.get("space_id")) != str(space_id) or not data.get("tenant_id"):
+        return None
+    return data["tenant_id"]
+
+
 @ensure_csrf_cookie
 def home(request):
     return render(request, "base_vue.html")
@@ -94,7 +112,9 @@ def is_admin_or_current_space_superuser(request):
         return JsonResponse({"result": False, "data": None, "message": "space_id is required"})
 
     ensure_space_tenant(request, space_id)
-    is_space_superuser = SpaceConfig.objects.is_space_superuser(space_id, request.user.username)
+    from bkflow.space.tenant import is_effective_space_admin
+
+    is_space_superuser = is_effective_space_admin(request, space_id)
 
     return JsonResponse(
         {
@@ -155,6 +175,14 @@ def callback(request, token):
         callback_data["_callback_token"] = callback_token
 
     client = TaskComponentClient(space_id=space_id)
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        tenant_id = _resolve_callback_task_tenant(space_id, task_id)
+        if not tenant_id:
+            logger.warning(
+                "[callback] unable to resolve task tenant, space_id={}, task_id={}".format(space_id, task_id)
+            )
+            return JsonResponse({"result": False, "message": "task attribution is invalid"}, status=403)
+        client = TaskComponentClient(space_id=space_id, tenant_id=tenant_id)
 
     data = {"version": node_version, "data": callback_data}
     try:

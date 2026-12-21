@@ -122,30 +122,73 @@ def auto_retry_node(taskflow_id, root_pipeline_id, node_id, retry_times):
         logger.warning("[auto_retry_node] lock %s acquire failed, operation give up" % lock_name)
         return
 
-    # wait process enter a valid state
-    can_retry = _ensure_node_can_retry(node_id=node_id)
-    if not can_retry:
-        settings.redis_inst.delete(lock_name)
-        logger.warning("[auto_retry_node] task({}) node({}) ensure_node_can_retry timeout".format(taskflow_id, node_id))
-        return
-
     try:
-        task_instance = TaskInstance.objects.get(id=taskflow_id)
-    except TaskInstance.DoesNotExist:
-        logger.exception("[auto_retry_node] celery get task for (task_id={}) fail.".format(taskflow_id))
-        return
-    operation = TaskNodeOperation(task_instance=task_instance, node_id=node_id)
-    result = operation.retry(operator="system", inputs={})
+        try:
+            task_instance = TaskInstance.objects.get(id=taskflow_id)
+        except TaskInstance.DoesNotExist:
+            logger.exception("[auto_retry_node] celery get task for (task_id={}) fail.".format(taskflow_id))
+            return
 
-    if not result.result:
-        logger.error(
-            "[auto_retry_node] task({}) node({}) auto retry failed: {}".format(taskflow_id, node_id, dict(result))
-        )
+        if not _validate_auto_retry_context(task_instance, root_pipeline_id, node_id, retry_times):
+            logger.warning(
+                "[auto_retry_node] invalid or duplicate retry message, task_id=%s node_id=%s retry_times=%s",
+                taskflow_id,
+                node_id,
+                retry_times,
+            )
+            return
 
-    AutoRetryNodeStrategy.objects.filter(root_pipeline_id=root_pipeline_id, node_id=node_id).update(
-        retry_times=retry_times + 1
-    )
-    settings.redis_inst.delete(lock_name)
+        # wait process enter a valid state
+        can_retry = _ensure_node_can_retry(node_id=node_id)
+        if not can_retry:
+            logger.warning(
+                "[auto_retry_node] task({}) node({}) ensure_node_can_retry timeout".format(taskflow_id, node_id)
+            )
+            return
+
+        claimed = AutoRetryNodeStrategy.objects.filter(
+            root_pipeline_id=root_pipeline_id,
+            node_id=node_id,
+            taskflow_id=taskflow_id,
+            retry_times=retry_times,
+            max_retry_times__gt=retry_times,
+        ).update(retry_times=retry_times + 1)
+        if not claimed:
+            logger.warning(
+                "[auto_retry_node] retry round already consumed, task_id=%s node_id=%s retry_times=%s",
+                taskflow_id,
+                node_id,
+                retry_times,
+            )
+            return
+
+        operation = TaskNodeOperation(task_instance=task_instance, node_id=node_id)
+        result = operation.retry(operator="system", inputs={})
+
+        if not result.result:
+            logger.error(
+                "[auto_retry_node] task({}) node({}) auto retry failed: {}".format(taskflow_id, node_id, dict(result))
+            )
+    finally:
+        settings.redis_inst.delete(lock_name)
+
+
+def _validate_auto_retry_context(task_instance, root_pipeline_id, node_id, retry_times):
+    """核对根流程、节点、重试轮次、策略上限和当前任务状态。"""
+    if task_instance.instance_id != root_pipeline_id:
+        return False
+    if task_instance.is_deleted or task_instance.is_expired or task_instance.is_revoked or task_instance.is_finished:
+        return False
+    if not task_instance.has_node(node_id):
+        return False
+    strategy = AutoRetryNodeStrategy.objects.filter(
+        root_pipeline_id=root_pipeline_id, node_id=node_id, taskflow_id=task_instance.id
+    ).first()
+    if strategy is None:
+        return False
+    if retry_times != strategy.retry_times or retry_times >= strategy.max_retry_times:
+        return False
+    return True
 
 
 @current_app.task
@@ -214,6 +257,7 @@ def send_task_message(task_id, msg_type, node_id=None):
         interface_client.broadcast_task_events(
             data={
                 "space_id": task_instance.space_id,
+                "tenant_id": task_instance.tenant_id if settings.ENABLE_MULTI_TENANT_MODE else None,
                 "template_id": task_instance.template_id,
                 "task_id": task_instance.id,
                 "event": event,
@@ -271,6 +315,63 @@ def execute_node_timeout_strategy(node_id, version):
     return action_result
 
 
+def _valid_periodic_tenant(value):
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip() and len(value) <= 32
+
+
+def _load_periodic_template(interface_client, periodic_task):
+    """读取正式模板并核对空间、模板、正式版本、周期租户和创建人。"""
+    config = periodic_task.config or {}
+    space_id = config.get("space_id")
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        if not space_id or not str(space_id).isdigit() or int(space_id) <= 0:
+            raise ValidationError("周期任务缺少有效的空间 ID")
+        query = {"space_id": int(space_id)}
+        has_config_tenant = "tenant_id" in config and config.get("tenant_id") is not None
+        config_tenant = config.get("tenant_id")
+        if has_config_tenant:
+            if not _valid_periodic_tenant(config_tenant):
+                raise ValidationError("周期任务租户配置无效")
+            query["tenant_id"] = config_tenant
+        template_result = interface_client.get_template_data(
+            template_id=periodic_task.template_id, data=query
+        )
+    else:
+        has_config_tenant = False
+        config_tenant = config.get("tenant_id")
+        template_result = interface_client.get_template_data(
+            template_id=periodic_task.template_id, data={"space_id": space_id}
+        )
+    if not isinstance(template_result, dict) or template_result.get("result") is False:
+        message = template_result.get("message") if isinstance(template_result, dict) else "invalid response"
+        raise ValidationError(f"周期任务模板读取失败: {message}")
+    template_data = template_result.get("data") or {}
+    if not template_data or not template_data.get("pipeline_tree"):
+        return None, None
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return template_data, config_tenant or "default"
+
+    template_tenant = template_data.get("tenant_id")
+    space_tenant_mode = template_data.get("space_tenant_mode")
+    space_tenant_id = template_data.get("space_tenant_id")
+    if not _valid_periodic_tenant(template_tenant):
+        if space_tenant_mode == "single" and _valid_periodic_tenant(space_tenant_id):
+            template_tenant = space_tenant_id
+        else:
+            raise ValidationError("周期任务模板缺少可信租户归属")
+    if has_config_tenant:
+        if config_tenant != template_tenant:
+            raise ValidationError("周期任务租户与模板归属不一致")
+    elif not (space_tenant_mode == "single" and space_tenant_id == template_tenant):
+        raise ValidationError("周期任务缺少租户归属，且不是已核实的单租户兼容配置")
+    template_creator = template_data.get("creator")
+    if not isinstance(template_creator, str) or not template_creator.strip():
+        raise ValidationError("周期任务模板缺少创建人")
+    if periodic_task.creator != template_creator:
+        raise ValidationError("周期任务创建人与模板创建人不一致")
+    return template_data, template_tenant
+
+
 @current_app.task(ignore_result=True)
 def bkflow_periodic_task_start(*args, **kwargs):
     try:
@@ -281,17 +382,15 @@ def bkflow_periodic_task_start(*args, **kwargs):
 
     try:
         interface_client = InterfaceModuleClient()
-        template = interface_client.get_template_data(
-            template_id=periodic_task.template_id, data={"space_id": periodic_task.config["space_id"]}
-        )
+        template_data, task_tenant_id = _load_periodic_template(interface_client, periodic_task)
         # 模板仅存在草稿版本、没有正式版本时，接口返回空，此时不执行任务
-        if not template or not template.get("data"):
+        if not template_data:
             logger.warning(
                 "[bkflow_periodic_task_start] template(%s) has no published version (draft only), skip",
                 periodic_task.template_id,
             )
             return
-        periodic_task.config["pipeline_tree"] = template["data"]["pipeline_tree"]
+        periodic_task.config["pipeline_tree"] = template_data["pipeline_tree"]
 
         task_data = {
             "template_id": periodic_task.template_id,
@@ -301,13 +400,8 @@ def bkflow_periodic_task_start(*args, **kwargs):
             "trigger_method": TaskTriggerMethod.timing.name,
             **periodic_task.config,
         }
-        if settings.ENABLE_MULTI_TENANT_MODE and not task_data.get("tenant_id"):
-            space_info = interface_client.get_space_infos(
-                data={"space_id": task_data["space_id"], "include_tenant": "1"}
-            )
-            if not space_info.get("result") or not space_info.get("data", {}).get("tenant_id"):
-                raise ValidationError("历史周期任务缺少租户，请先完成空间和周期任务租户回填")
-            task_data["tenant_id"] = space_info["data"]["tenant_id"]
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            task_data["tenant_id"] = task_tenant_id
         serializer = CreateTaskInstanceSerializer(data=task_data)
         serializer.is_valid(raise_exception=True)
         validated_data = serializer.validated_data
@@ -329,6 +423,9 @@ def bkflow_periodic_task_start(*args, **kwargs):
         interface_client.broadcast_task_events(
             data={
                 "space_id": task_instance.space_id,
+                "tenant_id": task_instance.tenant_id if settings.ENABLE_MULTI_TENANT_MODE else None,
+                "template_id": task_instance.template_id,
+                "task_id": task_instance.id,
                 "event": WebhookEventType.TASK_CREATE.value,
                 "extra_info": {
                     "task_id": task_instance.id,

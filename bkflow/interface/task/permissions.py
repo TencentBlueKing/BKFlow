@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 import logging
 
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.permission.permissions import BaseMockTokenPermission, BaseTokenPermission
 from bkflow.permission.services import get_valid_token
 
@@ -116,7 +117,11 @@ class TaskMockTokenPermission(BaseMockTokenPermission):
         if get_valid_token(request.token, request.user.username, space_id, request) is None:
             return False
         try:
-            client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+            client = TaskComponentClient(
+                space_id=space_id,
+                from_superuser=request.user.is_superuser,
+                tenant_id=resolve_internal_tenant_id(request),
+            )
             result = client.get_task_detail(task_id)
         except Exception:
             logger.warning("[TaskMockTokenPermission] get_task_detail failed, task_id=%s", task_id)

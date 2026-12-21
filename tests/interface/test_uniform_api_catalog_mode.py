@@ -320,7 +320,7 @@ def test_cache_first_uses_initialized_cache_without_remote_request():
 
     assert result["total"] == 1
     assert result["apis"][0]["id"] == "builtin__job_execute_task"
-    mock_get_scope.assert_called_once_with(space_id=1, template_id=1, task_id=None)
+    mock_get_scope.assert_called_once_with(space_id=1, template_id=1, task_id=None, tenant_id=None)
     mock_get_credential.assert_not_called()
     catalog_service.is_catalog_initialized.assert_called_once_with(
         space_id=1,

@@ -17,10 +17,10 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-from django.urls import include, re_path
+from django.urls import include, path, re_path
 from rest_framework.routers import DefaultRouter
 
-from bkflow.task.views import PeriodicTaskViewSet, TaskInstanceViewSet
+from bkflow.task.views import PeriodicTaskViewSet, TaskAttributionView, TaskInstanceViewSet
 
 drf_router = DefaultRouter()
 drf_router.register(r"periodic_task", PeriodicTaskViewSet, basename="periodic_tasks")
@@ -28,5 +28,6 @@ drf_router.register(r"", TaskInstanceViewSet, basename="tasks")
 
 
 urlpatterns = [
+    path("task_attribution/resolve/", TaskAttributionView.as_view()),
     re_path(r"", include(drf_router.urls)),
 ]

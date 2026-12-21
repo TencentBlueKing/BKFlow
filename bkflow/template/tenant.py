@@ -272,6 +272,7 @@ def get_task_notify_config(template, task_tenant_id):
             return default_config
     return getattr(template, "notify_config", None) or default_config
 
+
 def filter_readable_templates(queryset, tenant_id):
     """在查询集上应用模板可读集合（供列表/网关/内部接口复用）。"""
     if not settings.ENABLE_MULTI_TENANT_MODE:
