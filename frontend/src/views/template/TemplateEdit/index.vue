@@ -1532,6 +1532,7 @@
         const location = this.locations.find(item => item.id === gateway.id);
         this.setLocation({ type: 'edit', location: { ...location, name: gateway.name, isDecision: true } });
         this.setConstants(constants);
+        this.$refs.processCanvas.onUpdateNodeInfo(gateway.id, { name: gateway.name, isDecision: true });
         renamed.forEach(id => this.$refs.processCanvas.updateConditionCanvasData({ id }));
         this.decisionId = '';
       },

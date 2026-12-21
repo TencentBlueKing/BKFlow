@@ -197,6 +197,8 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
         "selected_flow_ids": [],
         "analysis_elapsed": step.get("elapsed_time"),
         "route_elapsed": gateway.get("elapsed_time"),
+        "route_start_time": gateway.get("start_time"),
+        "route_version": gateway.get("version"),
     }
     if any(s.get("skip") or s.get("error_ignored") for s in (step, gateway)):
         info.update(phase="inconsistent")

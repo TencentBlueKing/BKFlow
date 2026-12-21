@@ -104,6 +104,7 @@ def test_projection(state, phase):
     assert route not in status["children"]
     info = status["children"][node][CODE]
     assert info["phase"] == phase
+    assert info["route_version"] == "r1"
     assert info["selected_flow_ids"] == (["todeploy"] if phase == "routed" else [])
     if state == "FAILED":
         assert info["version"] == "r1" and info["action"] == "retry_route"

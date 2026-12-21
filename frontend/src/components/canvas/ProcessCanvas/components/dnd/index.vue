@@ -13,7 +13,14 @@
           { disabled: isShowStartOrEndPoint(node) },
         ]"
         :data-type="node.id"
-        :style="node.icon === 'subcanvas' ? { backgroundImage: `url(${subcanvasIcon})` } : {}" />
+        :style="node.icon === 'subcanvas' ? { backgroundImage: `url(${subcanvasIcon})` } : {}">
+        <img
+          v-if="node.id === 'ai-decision'"
+          width="28"
+          height="28"
+          :alt="node.name"
+          :src="decisionIcon">
+      </li>
     </ul>
   </div>
 </template>
@@ -30,6 +37,8 @@
   import Guide from '@/utils/guide.js';
   import dom from '@/utils/dom.js';
   import i18n from '@/config/i18n/index.js';
+  import { decisionSize } from '@/utils/graphJson.js';
+  import decisionIcon from '@/assets/images/ai-decision.svg';
   import subcanvasIcon from '@/assets/images/subcanvas-node-icon.svg';
 
   const NODES = [
@@ -60,6 +69,7 @@
         NODES,
         dnd: null,
         subcanvasIcon,
+        decisionIcon,
       };
     },
     computed: {
@@ -265,7 +275,9 @@
         } else {
           let width = 34;
           let height = 34;
-          if (isRectShape) {
+          if (data.isDecision) {
+            ({ width, height } = decisionSize);
+          } else if (isRectShape) {
             width = 154;
             height = 54;
           }
@@ -480,9 +492,9 @@
       }
     }
   }
-  .node-item[data-type=ai-decision]::before {
-    content: '✦';
-    color: #3a84ff;
-    font: bold 15px/1 sans-serif;
+  .node-item[data-type=ai-decision] img {
+    display: block;
+    margin: auto;
+    pointer-events: none;
   }
 </style>

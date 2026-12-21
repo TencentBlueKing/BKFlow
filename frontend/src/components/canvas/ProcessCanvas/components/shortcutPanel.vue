@@ -20,6 +20,12 @@
           v-if="item.key === 'SubCanvas'"
           class="node-subcanvas-icon"
           :src="subcanvasIcon">
+        <img
+          v-if="item.key === 'decision'"
+          :src="decisionIcon"
+          :alt="item.tips"
+          width="24"
+          height="24">
       </li>
     </ul>
     <ul
@@ -76,6 +82,8 @@
   import { uuid } from '@/utils/uuid.js';
   import { mapState } from 'vuex';
   import utilsTools from '@/utils/tools.js';
+  import { decisionSize } from '@/utils/graphJson.js';
+  import decisionIcon from '@/assets/images/ai-decision.svg';
   import subcanvasIcon from '@/assets/images/subcanvas-node-icon.svg';
   export default {
     name: 'ShortcutPanel',
@@ -97,6 +105,7 @@
         nodeType: '',
         operate: '',
         subcanvasIcon,
+        decisionIcon,
       };
     },
     computed: {
@@ -215,7 +224,7 @@
        * @param {String} type -添加节点类型
        */
       onAppendNode(type, isFillParam = false, insert = false) {
-        const isDecision = type === 'ai-decision';
+        const isDecision = type === 'ai-decision' || (isFillParam && this.activeCell.data.isDecision);
         if (isDecision) type = 'branch-gateway';
         const gate = this.effectiveGateways[this.activeCell.id];
         if (!isFillParam && (gate || {}).ai_decision && gate.outgoing.length >= gate.ai_decision.branches.length) {
@@ -255,9 +264,8 @@
         const isLoopGroupCurrNode = currLoc.type === 'SubCanvas';
         const isLoopGroupAppendNode = type === 'SubCanvas';
         // 循环流节点宽度自适应，需根据实际宽度偏移
-        const xOffset = isLoopGroupCurrNode
-          ? this.getNodeInstance(currLoc.id).getSize().width + 200
-          : 200;
+        let xOffset = currLoc.data.isDecision ? decisionSize.width + 100 : 200;
+        if (isLoopGroupCurrNode) xOffset = this.getNodeInstance(currLoc.id).getSize().width + 200;
         // 判断当前节点是否在分组内（子节点），需要将新节点也加入同一分组
         let loopGroupParent = null;
         if (!isLoopGroupCurrNode && !isLoopGroupAppendNode) {
@@ -272,10 +280,10 @@
           }
         }
         let currNodeHeight = 54;
-        if (isGatewayCurrNode) currNodeHeight = 34;
+        if (isGatewayCurrNode) currNodeHeight = currLoc.data.isDecision ? decisionSize.height : 34;
         else if (isLoopGroupCurrNode) currNodeHeight = 158;
         let appendNodeHeight = 54;
-        if (isGatewayAppendNode) appendNodeHeight = 34;
+        if (isGatewayAppendNode) appendNodeHeight = isDecision ? decisionSize.height : 34;
         else if (isLoopGroupAppendNode) appendNodeHeight = 158;
         // 计算新节点的位置
         const location = {
@@ -300,7 +308,7 @@
         // 如果是复制操作且不需要插入，直接创建节点并返回
         if (isFillParam && !insert) {
           // 调整新节点位置，避免与画布上已有节点重叠
-          this.adjustNewNodePosition(location, type);
+          this.adjustNewNodePosition(location, type, isDecision);
           const copyData = type === 'SubCanvas' ? { ...currLoc.data, isCopy: true } : currLoc.data;
           const nodeInstance = this.createNode(type, location, copyData);
           nodeInstance.setData({ oldSouceId: id, id: nodeInstance.id }, { silent: false });
@@ -365,7 +373,7 @@
           location.x = parallelX;
         }
         // 调整新节点位置，避免与画布上已有节点重叠
-        this.adjustNewNodePosition(location, type);
+        this.adjustNewNodePosition(location, type, isDecision);
         // 克隆节点
         let nodeInstance;
         if (insert) {
@@ -398,9 +406,13 @@
        * @param {Object} location 新节点初始位置，x/y 会被就地调整
        * @param {String} type 新节点类型
        */
-      adjustNewNodePosition(location, type) {
-        const newNodeWidth = type === 'task' || type === 'subflow' ? 154 : 34;
-        const newNodeHeight = type === 'task' || type === 'subflow' ? 54 : 34;
+      nodeSize(type, isDecision) {
+        if (isDecision) return decisionSize;
+        return ['task', 'tasknode', 'subflow', 'SubProcess'].includes(type)
+          ? { width: 154, height: 54 } : { width: 34, height: 34 };
+      },
+      adjustNewNodePosition(location, type, isDecision) {
+        const { width: newNodeWidth, height: newNodeHeight } = this.nodeSize(type, isDecision);
         // 过滤掉竖版画布的虚拟群组节点（无实际位置）
         const nodes = this.instance.getNodes().filter(node => !(node.data && node.data.type === 'group'));
         // 判断位于 (x, y) 的新节点矩形是否与已有节点重叠
@@ -526,14 +538,11 @@
             zIndex: 1,
           });
         }
-        const isTask = type === 'task' || type === 'tasknode';
-        const isSubflow = type === 'subflow' || type === 'SubProcess';
         return this.instance.addNode({
           id: `node${uuid()}`,
           ...location,
           shape: 'custom-node',
-          width: isTask || isSubflow ? 154 : 34,
-          height: isTask || isSubflow ? 54 : 34,
+          ...this.nodeSize(type, data.isDecision),
           data: {
             ...data,
             type,
@@ -659,9 +668,8 @@
     }
   }
 }
-  .common-icon-node-decision-shortcut::before {
-    content: '✦';
-    color: #3a84ff;
-    font: bold 14px/1 sans-serif;
+  .common-icon-node-decision-shortcut img {
+    display: block;
+    pointer-events: none;
   }
 </style>

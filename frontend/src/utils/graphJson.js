@@ -123,6 +123,8 @@ function getGroupInfo(params = {}) {
   }
 };
 
+export const decisionSize = { width: 188, height: 52 };
+
 export const graphToJson = (canvasData) => {
   // 展平循环流节点的嵌套 pipelineTree 数据（location + line）
   // 优先使用传入的activities（如子流程执行画布），否则回退到全局模板activities
@@ -188,7 +190,10 @@ export const graphToJson = (canvasData) => {
     // 直接从 location 中读取持久化的 width/height，无则使用默认值
     let nodeWidth = 34;
     let nodeHeight = 34;
-    if (isTaskNode) {
+    if (curData.isDecision) {
+      nodeWidth = decisionSize.width;
+      nodeHeight = decisionSize.height;
+    } else if (isTaskNode) {
       nodeWidth = 154;
       nodeHeight = 54;
     } else if (isLoopGroup) {

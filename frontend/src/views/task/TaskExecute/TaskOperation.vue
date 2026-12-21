@@ -93,7 +93,7 @@
     </div>
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
-      :width="960"
+      :width="decisionGate.ai_decision && nodeInfoType === 'executeInfo' ? 1225 : 960"
       :quick-close="true"
       :before-close="onBeforeClose"
       @hidden="onHiddenSideslider">
@@ -150,7 +150,20 @@
           @onModifyTimeClick="onModifyTimeClick"
           @onTaskNodeResumeClick="onTaskNodeResumeClick"
           @onApprovalClick="onApprovalClick"
-          @onClickTreeNode="onClickTreeNode" />
+          @onClickTreeNode="onClickTreeNode">
+          <DecisionRecord
+            v-if="decisionGate.ai_decision"
+            slot="decision"
+            :key="decisionNode"
+            :gate="decisionGate"
+            :pipeline="pipelineData"
+            :step="(instanceStatus.children || {})[decisionNode] || {}"
+            :node-config="nodeDetailConfig"
+            :phase="decisionPhase"
+            :busy="decisionBusy"
+            :can-retry="hasOperatePerm && state !== 'REVOKED'"
+            @retry="retryDecision" />
+        </ExecuteInfo>
         <RetryNode
           v-if="nodeInfoType === 'retryNode'"
           ref="retryNode"
@@ -241,55 +254,6 @@
         </bk-form-item>
       </bk-form>
     </bk-dialog>
-    <bk-dialog
-      v-model="decisionOpen"
-      :title="$t('AI 决策')"
-      :show-footer="false">
-      <div
-        v-if="decisionOpen"
-        class="decision-detail">
-        <h4>{{ decisionGate.name }}</h4>
-        <p>{{ decisionPhase }}</p>
-        <p v-if="decisionInfo.analysis">
-          {{ $t('智能体分析') }} · {{ decisionStage(decisionInfo.analysis, decisionInfo.analysis_elapsed) }}
-        </p>
-        <p v-if="decisionInfo.route">
-          {{ $t('分支选路') }} · {{ decisionStage(decisionInfo.route, decisionInfo.route_elapsed) }}
-        </p>
-        <p v-if="decisionInfo.error">
-          {{ decisionInfo.error }}
-        </p>
-        <p v-if="decisionInfo.proposed_branch">
-          {{ $t('建议分支') }} · {{ decisionName(decisionInfo.proposed_branch) }}
-        </p>
-        <p v-if="decisionInfo.selected_branch">
-          {{ $t('实际分支') }} · {{ decisionName(decisionInfo.selected_branch) }}
-        </p>
-        <p>{{ decisionInfo.reason }}</p>
-        <template v-if="decisionGate.ai_decision">
-          <h5>{{ $t('决策分支') }}</h5>
-          <p
-            v-for="branch in decisionGate.ai_decision.branches"
-            :key="branch.key">
-            {{ branch.name }} → {{ decisionTarget(branch.key) }}
-            <strong v-if="decisionInfo.selected_branch === branch.key">{{ $t('命中') }}</strong>
-          </p>
-        </template>
-        <p v-if="decisionInfo.evidence && decisionInfo.evidence.length">
-          {{ $t('决策依据') }} · {{ decisionInfo.evidence.join(', ') }}
-        </p>
-        <p v-if="decisionInfo.decision_id">
-          ID · {{ decisionInfo.decision_id }}
-        </p>
-        <bk-button
-          v-if="decisionInfo.action && state !== 'REVOKED'"
-          theme="primary"
-          :loading="decisionBusy"
-          @click="retryDecision">
-          {{ decisionInfo.action === 'redecide' ? $t('重新决策') : $t('重试选路') }}
-        </bk-button>
-      </div>
-    </bk-dialog>
   </div>
 </template>
 <script>
@@ -299,6 +263,7 @@
   import tools from '@/utils/tools.js';
   import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js';
   import ModifyParams from './ModifyParams.vue';
+  import DecisionRecord from './DecisionRecord.vue';
   import ExecuteInfo from './SideDrawerExecuteInfo.vue';
   import RetryNode from './RetryNode.vue';
   import ModifyTime from './ModifyTime.vue';
@@ -355,6 +320,7 @@
   export default {
     name: 'TaskOperation',
     components: {
+      DecisionRecord,
       ModifyParams,
       ExecuteInfo,
       RetryNode,
@@ -464,9 +430,7 @@
         selectedNodeId: '',
         selectedFlowPath: path, // 选择面包屑路径
         cacheStatus: undefined, // 总任务缓存状态信息；只有总任务完成、终止时才存在
-        decisionOpen: false,
         decisionBusy: false,
-        decisionNode: '',
         instanceStatus: {},
         taskParamsType: '',
         timer: null,
@@ -546,6 +510,9 @@
       };
     },
     computed: {
+      decisionNode() {
+        return this.nodeDetailConfig.node_id;
+      },
       decisionGate() {
         return this.pipelineData?.gateways?.[this.decisionNode] || {};
       },
@@ -553,17 +520,7 @@
         return (this.instanceStatus.children?.[this.decisionNode] || {}).ai_decision || {};
       },
       decisionPhase() {
-        return ({
-          paused: this.$t('已暂停'),
-          revoked: this.$t('已撤销'),
-          syncing: this.$t('正在同步决策结果'),
-          analyzing: this.$t('分析中'),
-          routing: this.$t('选路中'),
-          routed: this.$t('选路成功'),
-          analysis_failed: this.$t('分析失败'),
-          route_failed: this.$t('选路失败'),
-          inconsistent: this.$t('决策结果与分支不一致'),
-        })[this.decisionInfo.phase] || this.$t('未执行');
+        return this.decisionPhaseText(this.decisionInfo.phase);
       },
       ...mapState({
         view_mode: state => state.view_mode,
@@ -719,6 +676,19 @@
       this.isTaskOperationDestroyed = true;
     },
     methods: {
+      decisionPhaseText(phase) {
+        return ({
+          paused: this.$t('已暂停'),
+          revoked: this.$t('已撤销'),
+          syncing: this.$t('正在同步决策结果'),
+          analyzing: this.$t('分析中'),
+          routing: this.$t('选路中'),
+          routed: this.$t('选路成功'),
+          analysis_failed: this.$t('分析失败'),
+          route_failed: this.$t('选路失败'),
+          inconsistent: this.$t('决策结果与分支不一致'),
+        })[phase] || this.$t('未执行');
+      },
       ...mapActions('task/', [
         'getTaskMockData',
         'getInstanceStatus',
@@ -1386,6 +1356,7 @@
           if (currentNode.ai_decision) {
             data.isDecision = true;
             data.selectedFlows = currentNode.ai_decision.selected_flow_ids;
+            data.decisionPhase = this.decisionPhaseText(currentNode.ai_decision.phase);
           }
           this.setTaskNodeStatus(id, data);
         });
@@ -1901,10 +1872,10 @@
           if (gateway) {
             const gatewayClone = tools.deepClone(gateway);
             copyOrdered.push(gatewayClone);
-            const name = NODE_DICT[gateway.type.toLowerCase()];
+            const name = gateway.ai_decision ? gateway.name : NODE_DICT[gateway.type.toLowerCase()];
             gateway.title = name;
             gateway.name = name;
-            gateway.expanded = false;
+            gateway.expanded = !!gateway.ai_decision;
             gateway.children = [];
             // 条件网关处理（包含条件分支和默认分支）
             if (isAt && (gateway.conditions || gateway.default_condition)) {
@@ -2220,32 +2191,14 @@
         const nodeType = location?.type;
         this.onNodeClick(nodeId, nodeType);
       },
-      // type表示第一个节点的类型
-      decisionStage(state, elapsed) {
-        const label = ({
-          CREATED: this.$t('未执行'),
-          FAILED: this.$t('执行失败'),
-          RUNNING: this.$t('执行中'),
-          FINISHED: this.$t('执行成功'),
-          SUSPENDED: this.$t('已暂停'),
-          REVOKED: this.$t('已撤销'),
-        })[state] || state;
-        return elapsed === undefined || elapsed === null ? label : `${label} · ${elapsed} s`;
-      },
-      decisionTarget(key) {
-        const { conditions } = this.decisionGate;
-        const flow = Object.keys(conditions).find(id => conditions[id].decision_key === key);
-        const target = this.pipelineData.flows[flow]?.target;
-        return this.pipelineData.activities[target]?.name || this.pipelineData.gateways[target]?.name || target;
-      },
-      decisionName(key) {
-        return this.decisionGate.ai_decision?.branches.find(b => b.key === key)?.name || key;
-      },
       retryDecision() {
         const { action, version } = this.decisionInfo;
         const id = this.decisionNode;
         this.$bkInfo({
-          title: action === 'redecide' ? this.$t('重新调用模型进行决策？') : this.$t('沿用分析结果，仅重试选路？'),
+          title: action === 'redecide' ? this.$t('确认重新决策？') : this.$t('确认重试选路？'),
+          subTitle: action === 'redecide' ? this.$t('将使用相同输入再次调用 BKFlow 智能体，结果可能变化。')
+            : this.$t('保留本次分析结果，仅重试选路，不会再次调用智能体。'),
+          confirmFnText: action === 'redecide' ? this.$t('重新决策') : this.$t('重试选路'),
           confirmFn: async () => {
             this.decisionBusy = true;
             try {
@@ -2254,7 +2207,7 @@
                 data: { decision_action: action, decision_version: version },
               });
               if (res.result) {
-                this.decisionOpen = false;
+                this.isNodeInfoPanelShow = false;
                 this.$bkMessage({ theme: 'success', message: this.$t('已开始重试') });
                 this.updateExecuteInfo();
               }
@@ -2265,11 +2218,6 @@
         });
       },
       async onNodeClick(id, type, conditionData) {
-        if ((this.pipelineData?.gateways?.[id] || {}).ai_decision) {
-          this.decisionNode = id;
-          this.decisionOpen = true;
-          return;
-        }
         this.defaultActiveId = id;
         await this.setNodeDetailConfig(id, null, null, this.translateNodeType[type] ?? type, conditionData);
         // 如果存在node_id 当前可能是点击网关条件 node_id此时指向网关节点
@@ -2659,11 +2607,6 @@
         margin-right: 10px;
     }
 }
-  .decision-detail p {
-    line-height: 24px;
-    margin-bottom: 8px;
-    overflow-wrap: anywhere;
-  }
 </style>
 <style lang="scss">
 @import '../../../scss/config.scss';
