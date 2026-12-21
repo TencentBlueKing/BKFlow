@@ -38,8 +38,12 @@ from bkflow.apigw.serializers.token import (
 from bkflow.permission.grants import Grant
 from bkflow.permission.services import issue_token
 from bkflow.space.configs import TokenAutoRenewalConfig, TokenExpirationConfig
-from bkflow.space.models import SpaceConfig
+from bkflow.space.models import Space, SpaceConfig
 from bkflow.utils import err_code
+from bkflow.utils.tenant import (
+    get_apigw_request_tenant_id,
+    verified_gateway_username,
+)
 
 
 @login_exempt
@@ -51,7 +55,8 @@ from bkflow.utils import err_code
 def apply_token(request, space_id):
     """为网关认证的用户申请 Token。"""
     data = json.loads(request.body)
-    return _apply_token(data, space_id, request.user.username)
+    tenant_id = _resolve_apply_tenant(request, require_user=True)
+    return _apply_token(data, space_id, request.user.username, tenant_id=tenant_id)
 
 
 @login_exempt
@@ -64,6 +69,8 @@ def apply_token_by_app(request, space_id):
     """由已认证的应用为指定用户申请 Token。"""
     if not getattr(getattr(request, "app", None), "verified", False):
         raise PermissionDenied(_("缺少已认证的网关应用身份"))
+    tenant_id = _resolve_apply_tenant(request, require_user=False)
+    _reject_unverified_global_delegation(space_id, tenant_id)
 
     data = json.loads(request.body)
     user = data.get("user") if isinstance(data, dict) else None
@@ -72,17 +79,38 @@ def apply_token_by_app(request, space_id):
     if len(user) > 32:
         raise ValidationError({"user": [_("用户名不能超过 32 个字符")]})
 
-    return _apply_token(data, space_id, user.strip())
+    return _apply_token(data, space_id, user.strip(), tenant_id=tenant_id)
 
 
-def _apply_token(data, space_id, username):
+def _resolve_apply_tenant(request, require_user):
+    """解析签发租户；多租户下必须同时核对网关请求租户和用户身份。"""
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return None
+    tenant_id = get_apigw_request_tenant_id(request)
+    if require_user:
+        verified_gateway_username(request, tenant_id)
+    return tenant_id
+
+
+def _reject_unverified_global_delegation(space_id, tenant_id):
+    """全租户空间缺少可信用户目录依据时关闭应用代申请。"""
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return
+    space = Space.objects.filter(id=space_id, is_deleted=False).first()
+    if space is None:
+        raise PermissionDenied(_("空间不存在或不属于本次请求租户"))
+    if space.tenant_mode == "global" and space.tenant_id == "system":
+        raise PermissionDenied(_("全租户空间暂未接入可信用户目录，不支持应用代申请"))
+
+
+def _apply_token(data, space_id, username, tenant_id=None):
     """校验申请并为指定用户签发或复用 Token。"""
     legacy_keys = {"resource_type", "resource_id", "permission_type"}
     is_composite_request = isinstance(data, dict) and not (legacy_keys & data.keys()) and "grants" in data
     if is_composite_request:
         if not settings.TOKEN_COMPOSITE_ENABLED:
             raise CreateTokenException(_("组合 Token 申请功能未启用"))
-        ser = CompositeTokenSerializer(data=data, context={"space_id": space_id})
+        ser = CompositeTokenSerializer(data=data, context={"space_id": space_id, "tenant_id": tenant_id})
     else:
         ser = ApiGwTokenSerializer(data=data)
     ser.is_valid(raise_exception=True)
@@ -103,8 +131,13 @@ def _apply_token(data, space_id, username):
     if is_composite_request:
         grants = ser.validated_data["grants"]
     else:
-        TokenResourceValidator(space_id, ser.data["resource_type"], ser.data["resource_id"]).validate()
-        grants = [Grant(**ser.validated_data)]
+        grant = Grant(**ser.validated_data)
+        validator = TokenResourceValidator(
+            space_id, ser.data["resource_type"], ser.data["resource_id"], tenant_id=tenant_id
+        )
+        validator.validate()
+        validator.validate_permission(grant.permission_type)
+        grants = [grant]
 
     token = issue_token(
         space_id,
@@ -112,6 +145,7 @@ def _apply_token(data, space_id, username):
         grants,
         expiration_seconds,
         SpaceConfig.get_config(space_id, TokenAutoRenewalConfig.name) == "true",
+        tenant_id=tenant_id,
     )
     if is_composite_request:
         response_data = {

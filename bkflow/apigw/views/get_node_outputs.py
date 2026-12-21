@@ -27,6 +27,7 @@ from django.views.decorators.http import require_POST
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.task import GetNodeOutputsSerializer
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -40,7 +41,7 @@ def get_node_outputs(request, space_id):
     serializer = GetNodeOutputsSerializer(data=body)
     serializer.is_valid(raise_exception=True)
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     data = {"space_id": space_id, **serializer.data}
     result = client.get_node_outputs(data=data)
 

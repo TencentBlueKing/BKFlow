@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
@@ -27,18 +28,23 @@ from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.permission.grants import Grant, canonical_grants
 from bkflow.permission.models import Token
 from bkflow.template.models import Template
+from bkflow.template.tenant import (
+    is_template_readable,
+    is_template_writable,
+)
 
 logger = logging.getLogger("root")
 
 
 class TokenResourceValidator:
-    def __init__(self, space_id, resource_type, resource_id):
+    def __init__(self, space_id, resource_type, resource_id, tenant_id=None):
         self.space_id = space_id
         self.resource_type = resource_type
         self.resource_id = resource_id
+        self.tenant_id = tenant_id
 
     def task_exists(self, task_id):
-        client = TaskComponentClient(space_id=self.space_id)
+        client = TaskComponentClient(space_id=self.space_id, tenant_id=self.tenant_id)
         query_data = {"id": task_id, "space_id": self.space_id, "limit": 1, "offset": 0}
         resp = client.task_list(data=query_data)
         if not resp.get("result"):
@@ -59,7 +65,14 @@ class TokenResourceValidator:
         return count == 1
 
     def template_exists(self, template_id):
-        return Template.exists(template_id, self.space_id)
+        template = Template.objects.filter(id=template_id, space_id=self.space_id, is_deleted=False).first()
+        if template is None:
+            return False
+        if not settings.ENABLE_MULTI_TENANT_MODE:
+            return True
+        if not self.tenant_id:
+            return False
+        return is_template_readable(template, self.tenant_id)
 
     def scope_exists(self, scope_data):
         try:
@@ -71,11 +84,38 @@ class TokenResourceValidator:
                 return False
 
             scope_type, scope_value = scope_parts[0], scope_parts[1]
-            return Template.objects.filter(
-                space_id=self.space_id, scope_type=scope_type, scope_value=scope_value
-            ).exists()
+            templates = Template.objects.filter(
+                space_id=self.space_id, scope_type=scope_type, scope_value=scope_value, is_deleted=False
+            )
+            if not settings.ENABLE_MULTI_TENANT_MODE:
+                return templates.exists()
+            if not self.tenant_id:
+                return False
+            return any(is_template_readable(template, self.tenant_id) for template in templates)
         except (ValueError, IndexError):
             return False
+
+    def validate_permission(self, permission_type):
+        """共享模板只授予读权限；EDIT/MOCK 必须指向本租户可写模板。"""
+        if not settings.ENABLE_MULTI_TENANT_MODE:
+            return
+        if self.resource_type not in {"TEMPLATE", "SCOPE"}:
+            return
+        if permission_type not in {"EDIT", "MOCK"}:
+            return
+        if not self.tenant_id:
+            raise CreateTokenException(_("token申请失败，缺少有效租户归属"))
+        if self.resource_type == "TEMPLATE":
+            templates = Template.objects.filter(id=self.resource_id, space_id=self.space_id, is_deleted=False)
+        else:
+            if "_" not in str(self.resource_id) or str(self.resource_id).count("_") > 1:
+                raise CreateTokenException(_("token申请失败，对应的资源不存在"))
+            scope_type, scope_value = str(self.resource_id).split("_")
+            templates = Template.objects.filter(
+                space_id=self.space_id, scope_type=scope_type, scope_value=scope_value, is_deleted=False
+            )
+        if not any(is_template_writable(template, self.tenant_id) for template in templates):
+            raise CreateTokenException(_("token申请失败，共享模板不允许编辑或调试"))
 
     def validate(self):
         resource_map = {"TEMPLATE": self.template_exists, "TASK": self.task_exists, "SCOPE": self.scope_exists}
@@ -120,16 +160,20 @@ class CompositeTokenSerializer(serializers.Serializer):
                 raise serializers.ValidationError(f"grants[{index}]: {exc.detail}") from exc
             grants.append(Grant(**serializer.validated_data))
 
-        validated_resources = set()
+        validated_resources = {}
         for index, grant in enumerate(grants):
             resource = (grant.resource_type, grant.resource_id)
-            if resource in validated_resources:
-                continue
+            validator = validated_resources.get(resource)
             try:
-                TokenResourceValidator(self.context["space_id"], *resource).validate()
+                if validator is None:
+                    validator = TokenResourceValidator(
+                        self.context["space_id"], *resource, tenant_id=self.context.get("tenant_id")
+                    )
+                    validator.validate()
+                    validated_resources[resource] = validator
+                validator.validate_permission(grant.permission_type)
             except Exception as exc:
                 raise CreateTokenException(f"grants[{index}]: {exc}") from exc
-            validated_resources.add(resource)
         return canonical_grants(grants)
 
 

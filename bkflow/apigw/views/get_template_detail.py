@@ -20,6 +20,7 @@ import copy
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
@@ -38,8 +39,15 @@ from bkflow.template.models import (
     Trigger,
 )
 from bkflow.template.serializers.trigger import TriggerSerializer
+from bkflow.template.tenant import (
+    get_readable_template,
+    get_template_read_pipeline_tree,
+    is_shared_system_template,
+    public_template_fields,
+)
 from bkflow.utils import err_code
 from bkflow.utils.pipeline import replace_subprocess_version
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -53,22 +61,34 @@ def get_template_detail(request, space_id, template_id):
     params_validator.is_valid(raise_exception=True)
     params = params_validator.validated_data
 
-    try:
-        template = Template.objects.get(space_id=space_id, id=template_id)
-    except Template.DoesNotExist:
+    tenant_id = resolve_internal_tenant_id(request) if settings.ENABLE_MULTI_TENANT_MODE else None
+    template = (
+        get_readable_template(space_id, template_id, tenant_id)
+        if settings.ENABLE_MULTI_TENANT_MODE
+        else Template.objects.filter(space_id=space_id, id=template_id).first()
+    )
+    if template is None:
         return {
             "result": False,
             "message": f'Template with ID "{template_id}" does not exist',
             "code": err_code.VALIDATION_ERROR.code,
         }
+    shared_readonly = (
+        settings.ENABLE_MULTI_TENANT_MODE
+        and is_shared_system_template(template)
+        and template.tenant_id != tenant_id
+    )
 
     # 处理 format 参数
     format_type = params.get("format", "raw")
+    read_tree = (
+        get_template_read_pipeline_tree(template, tenant_id) if shared_readonly else template.pipeline_tree
+    )
 
     # 如果是 plugin 格式，返回插件格式数据
     if format_type == "plugin":
         # 从 pipeline_tree 解析 inputs、outputs、context_inputs
-        plugin_schema = parse_pipeline_tree_to_plugin_schema(template.pipeline_tree)
+        plugin_schema = parse_pipeline_tree_to_plugin_schema(read_tree)
         # 补充流程本身的基本信息
         plugin_data = {
             "id": template.id,
@@ -90,14 +110,20 @@ def get_template_detail(request, space_id, template_id):
             "code": err_code.SUCCESS.code,
         }
 
-    response = {
-        "result": True,
-        "data": template.to_json(),
-        "code": err_code.SUCCESS.code,
-    }
-    copy_pipeline_tree = copy.deepcopy(template.pipeline_tree)
+    if shared_readonly:
+        shared_data = public_template_fields(template.to_json(with_pipeline_tree=False))
+        shared_data["pipeline_tree"] = read_tree
+        response = {"result": True, "data": shared_data, "code": err_code.SUCCESS.code}
+        copy_pipeline_tree = copy.deepcopy(read_tree)
+    else:
+        response = {
+            "result": True,
+            "data": template.to_json(),
+            "code": err_code.SUCCESS.code,
+        }
+        copy_pipeline_tree = copy.deepcopy(template.pipeline_tree)
 
-    if params.get("with_mock_data"):
+    if params.get("with_mock_data") and not shared_readonly:
         # 获取当前的 mock scheme
         mock_scheme = TemplateMockScheme.objects.filter(space_id=space_id, template_id=template_id).first()
         if mock_scheme:
@@ -126,6 +152,11 @@ def get_template_detail(request, space_id, template_id):
     template_label = TemplateLabelRelation.objects.fetch_labels(template.id)
     response["data"]["labels"] = template_label
 
+    if shared_readonly:
+        response["data"].pop("triggers", None)
+        response["data"].pop("webhook_configs", None)
+        response["data"]["pipeline_tree"] = copy_pipeline_tree
+        return response
     triggers = Trigger.objects.filter(template_id=template.id, is_deleted=False)
     response["data"]["triggers"] = TriggerSerializer(triggers, many=True).data
     response["data"]["pipeline_tree"] = copy_pipeline_tree

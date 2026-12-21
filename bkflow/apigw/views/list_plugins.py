@@ -26,6 +26,7 @@ from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.plugin import ListPluginsSerializer
 from bkflow.plugin.services.plugin_schema_service import PluginSchemaService
 from bkflow.utils import err_code
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -45,6 +46,7 @@ def list_plugins(request, space_id):
         username=request.user.username,
         scope_type=params.get("scope_type"),
         scope_id=params.get("scope_id"),
+        tenant_id=resolve_internal_tenant_id(request),
     )
 
     plugins, count = service.list_plugins(

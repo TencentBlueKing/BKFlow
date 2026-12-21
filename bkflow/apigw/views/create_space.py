@@ -22,7 +22,6 @@ import json
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.conf import settings
-from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from rest_framework.exceptions import PermissionDenied
@@ -30,9 +29,24 @@ from rest_framework.exceptions import PermissionDenied
 from bkflow.apigw.decorators import return_json_response
 from bkflow.apigw.serializers.space import CreateSpaceSerializer
 from bkflow.apigw.utils import get_space_config_presentation
-from bkflow.space.models import Space, SpaceConfig, SpaceCreateType
+from bkflow.space.models import SpaceCreateType
+from bkflow.space.services import create_space as create_space_service
 from bkflow.utils import err_code
-from bkflow.utils.tenant import get_apigw_request_tenant_id
+from bkflow.utils.tenant import get_apigw_request_tenant_id, verified_gateway_username, verify_global_gateway_app
+
+
+def _verify_global_space_request(request):
+    """核验全租户创建身份：原始 JWT 应用字段、system 请求租户和已验证 system 用户。"""
+    verify_global_gateway_app(request, getattr(getattr(request, "app", None), "bk_app_code", None))
+    headers = getattr(request, "headers", {}) or {}
+    if headers.get("X-Bk-Tenant-Id") != "system":
+        raise PermissionDenied("全租户空间创建必须显式选择 system 租户")
+    username = verified_gateway_username(request, "system")
+    from bkflow.space.tenant import is_effective_system_user
+
+    if not is_effective_system_user(username):
+        raise PermissionDenied("全租户空间创建需要有效的 system 用户")
+    return username
 
 
 @login_exempt
@@ -49,6 +63,7 @@ def create_space(request):
     }
     """
     data = json.loads(request.body)
+    raw_app_code = data.get("app_code")
     if hasattr(request, "app") and request.app.bk_app_code not in settings.APP_WHITE_LIST:
         data["app_code"] = request.app.bk_app_code
 
@@ -60,20 +75,24 @@ def create_space(request):
         if ser.validated_data["tenant_id"] != tenant_id:
             raise PermissionDenied("空间租户必须与应用本次请求租户一致")
 
-    config = ser.validated_data.pop("config", None)
-
-    with transaction.atomic():
+    is_global = ser.validated_data["tenant_mode"] == "global"
+    if is_global and not settings.ENABLE_GLOBAL_TENANT_SPACE_CREATE:
+        raise PermissionDenied("全租户空间创建未开启")
+    if is_global:
+        if not hasattr(request, "app") or raw_app_code != request.app.bk_app_code:
+            raise PermissionDenied("全租户空间只能绑定调用应用")
+        username = _verify_global_space_request(request)
+    else:
         username = request.user.username
-        space = Space.objects.create(
-            **ser.validated_data,
-            create_type=SpaceCreateType.API.value,
-            creator=username,
-            updated_by=username,
-        )
-        default_config = {"superusers": [request.user.username], "flow_versioning": "true"}
-        if config:
-            default_config.update(config)
-        SpaceConfig.objects.batch_update(space_id=space.id, configs=default_config)
+
+    config = ser.validated_data.pop("config", None)
+    space = create_space_service(
+        ser.validated_data,
+        create_type=SpaceCreateType.API.value,
+        operator=username,
+        extra_config=config,
+        global_identity_verified=is_global,
+    )
 
     space_config_presentation = get_space_config_presentation(space.id)
     resp = {"space": space.to_json(), "config": space_config_presentation}

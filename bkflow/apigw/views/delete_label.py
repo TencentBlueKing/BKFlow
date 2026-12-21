@@ -9,6 +9,7 @@ from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.label.models import Label, TemplateLabelRelation
 from bkflow.utils import err_code
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -25,7 +26,7 @@ def delete_label(request, space_id, label_id):
             sub_label_ids = Label.objects.filter(parent_id=label.id).values_list("id", flat=True)
             need_delete_label_ids.extend(list(sub_label_ids))
 
-        client = TaskComponentClient(space_id=int(space_id))
+        client = TaskComponentClient(space_id=int(space_id), tenant_id=resolve_internal_tenant_id(request))
         result = client.delete_task_label_relation({"label_ids": need_delete_label_ids})
         if not result.get("result"):
             return {

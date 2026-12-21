@@ -30,6 +30,7 @@ from bkflow.apigw.serializers.task import (
     OperateTaskNodeSerializer,
 )
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
 
 
@@ -64,6 +65,7 @@ def operate_task_node(request, space_id, task_id, node_id, operation):
     else:
         ser = OperateTaskNodeSerializer(data=data)
         ser.is_valid(raise_exception=True)
+        ensure_operator_identity(request, ser.validated_data["operator"], space_id)
 
     with start_trace(
         "operate_task_node_interface",
@@ -74,7 +76,7 @@ def operate_task_node(request, space_id, task_id, node_id, operation):
         call_from=CallFrom.APIGW.value,
     ):
         append_attributes({"operation": operation})
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
         forward_task_id = int(task_id) if is_open_plugin_callback else task_id
         if is_open_plugin_callback:
             data["_callback_token"] = request.META.get("HTTP_X_CALLBACK_TOKEN", "")

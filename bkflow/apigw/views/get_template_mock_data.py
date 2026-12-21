@@ -23,7 +23,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
-from bkflow.template.models import TemplateMockData
+from bkflow.template.models import Template, TemplateMockData
+from bkflow.template.tenant import ensure_template_writable
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.template.serializers.template import TemplateMockDataSerializer
 from bkflow.utils import err_code
 
@@ -35,6 +37,9 @@ from bkflow.utils import err_code
 @check_jwt_and_space
 @return_json_response
 def get_template_mock_data(request, space_id, template_id):
+    template = Template.objects.filter(id=template_id, space_id=space_id, is_deleted=False).first()
+    if template is not None:
+        ensure_template_writable(template, resolve_internal_tenant_id(request))
     mock_data_qs = TemplateMockData.objects.filter(space_id=space_id, template_id=template_id)
     if "node_id" in request.GET:
         mock_data_qs = mock_data_qs.filter(node_id=request.GET.get("node_id"))

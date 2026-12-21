@@ -20,8 +20,10 @@ import copy
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
+from rest_framework.exceptions import PermissionDenied
 
 from bkflow.apigw.decorators import check_template_bk_app_code, return_json_response
 from bkflow.apigw.serializers.template import TemplateDetailQuerySerializer
@@ -31,8 +33,15 @@ from bkflow.pipeline_web.preview_base import PipelineTemplateWebPreviewer
 from bkflow.space.configs import FlowVersioning
 from bkflow.space.models import SpaceConfig
 from bkflow.template.models import TemplateMockData, TemplateMockScheme
+from bkflow.template.tenant import (
+    get_template_read_pipeline_tree,
+    is_shared_system_template,
+    is_template_readable,
+    public_template_fields,
+)
 from bkflow.utils import err_code
 from bkflow.utils.pipeline import replace_subprocess_version
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -53,6 +62,17 @@ def get_template_detail_by_app(request, template_id):
     # template 已经在装饰器中挂载到 request 上
     template = request.template
     space_id = request.space_id
+    tenant_id = resolve_internal_tenant_id(request) if settings.ENABLE_MULTI_TENANT_MODE else None
+    if settings.ENABLE_MULTI_TENANT_MODE and not is_template_readable(template, tenant_id):
+        raise PermissionDenied("模板不存在或不属于当前租户")
+    shared_readonly = (
+        settings.ENABLE_MULTI_TENANT_MODE
+        and is_shared_system_template(template)
+        and template.tenant_id != tenant_id
+    )
+    read_tree = (
+        get_template_read_pipeline_tree(template, tenant_id) if shared_readonly else template.pipeline_tree
+    )
 
     # 处理 format 参数
     format_type = params.get("format", "raw")
@@ -60,7 +80,7 @@ def get_template_detail_by_app(request, template_id):
     # 如果是 plugin 格式，返回插件格式数据
     if format_type == "plugin":
         # 从 pipeline_tree 解析 inputs、outputs、context_inputs
-        plugin_schema = parse_pipeline_tree_to_plugin_schema(template.pipeline_tree)
+        plugin_schema = parse_pipeline_tree_to_plugin_schema(read_tree)
         # 补充流程本身的基本信息
         plugin_data = {
             "id": template.id,
@@ -83,14 +103,20 @@ def get_template_detail_by_app(request, template_id):
             "code": err_code.SUCCESS.code,
         }
 
-    response = {
-        "result": True,
-        "data": template.to_json(),
-        "code": err_code.SUCCESS.code,
-    }
-    copy_pipeline_tree = copy.deepcopy(template.pipeline_tree)
+    if shared_readonly:
+        shared_data = public_template_fields(template.to_json(with_pipeline_tree=False))
+        shared_data["pipeline_tree"] = read_tree
+        response = {"result": True, "data": shared_data, "code": err_code.SUCCESS.code}
+        copy_pipeline_tree = copy.deepcopy(read_tree)
+    else:
+        response = {
+            "result": True,
+            "data": template.to_json(),
+            "code": err_code.SUCCESS.code,
+        }
+        copy_pipeline_tree = copy.deepcopy(template.pipeline_tree)
 
-    if params.get("with_mock_data"):
+    if params.get("with_mock_data") and not shared_readonly:
         # 获取当前的 mock scheme
         mock_scheme = TemplateMockScheme.objects.filter(space_id=space_id, template_id=template_id).first()
         if mock_scheme:

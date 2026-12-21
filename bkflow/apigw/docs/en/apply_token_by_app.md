@@ -1,5 +1,7 @@
 ### Description
 
+Only single spaces support delegation. Global spaces require a trusted user directory for delegation. Use apply_token with the verified user instead.
+
 `POST /space/{space_id}/apply_token_by_app/` lets an application request a BKFLOW-TOKEN for a specified user. The gateway verifies the application and its permission to call the endpoint. BKFlow checks that the calling application is bound to the target space. The calling application must establish that the user is entitled to the requested access before requesting a token.
 
 ### Authentication and parameters

@@ -17,12 +17,13 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from bkflow.exceptions import ValidationError
 from bkflow.space.configs import SpaceConfigHandler
-from bkflow.space.models import Space
+from bkflow.space.models import GLOBAL_SPACE_TENANT_ID, Space
 from bkflow.utils.tenant import TenantIDField
 
 
@@ -37,7 +38,7 @@ class CreateSpaceSerializer(serializers.Serializer):
     app_code = serializers.CharField(help_text=_("app id"), max_length=32, required=True)
     tenant_id = TenantIDField(help_text=_("租户ID"), max_length=32, required=True)
 
-    tenant_mode = serializers.ChoiceField(choices=["single"], default="single")
+    tenant_mode = serializers.ChoiceField(choices=["single", "global"], default="single")
 
     config = serializers.DictField(help_text=_("配置信息"), required=False)
 
@@ -60,6 +61,21 @@ class CreateSpaceSerializer(serializers.Serializer):
     def validate_app_code(self, app_code):
         if Space.objects.is_app_code_reach_limit(app_code):
             raise serializers.ValidationError(
-                f"space number of app code {app_code} exceeds limit {Space.objects.MAX_APP_CODE_LIMIT}"
+                f"space number of app code {app_code} exceeds limit {Space.objects.MAX_SPACE_NUM_PER_APP}"
             )
         return app_code
+
+    def validate(self, attrs):
+        """按模式与归属组合校验，组合错误统一归到 tenant_id 字段。"""
+        tenant_mode = attrs.get("tenant_mode") or "single"
+        attrs["tenant_mode"] = tenant_mode
+        if not settings.ENABLE_MULTI_TENANT_MODE:
+            if tenant_mode == "global":
+                raise serializers.ValidationError({"tenant_id": _("关闭多租户时不支持创建全租户空间")})
+            return attrs
+        if tenant_mode == "global":
+            if attrs.get("tenant_id") != GLOBAL_SPACE_TENANT_ID:
+                raise serializers.ValidationError({"tenant_id": _("全租户空间必须归属 system 租户")})
+            if "superusers" in (attrs.get("config") or {}):
+                raise serializers.ValidationError({"config": _("创建全租户空间时不能指定超级管理员")})
+        return attrs

@@ -9,7 +9,7 @@ paths:
   /create_space:
     post:
       operationId: create_space
-      description: 创建独立租户空间；多租户开启时 tenant_id 必须与已认证应用本次请求租户一致，关闭时省略或空字符串使用 default。
+      description: 创建空间。多租户开启时 tenant_id 须匹配请求租户，关闭时省略或空字符串使用 default。同一应用的空间数达到上限（BKAPP_MAX_SPACE_NUM_PER_APP，默认 100）时拒绝创建。默认创建 single 空间。创建 global 空间须开启多租户和创建开关，由已认证的全租户应用显式选择 system，携带有效的 system 用户身份，且 app_code 须与调用应用一致。禁止传入 config.superusers。
       requestBody:
         required: true
         content:
@@ -35,12 +35,12 @@ paths:
                 tenant_id:
                   type: string
                   maxLength: 32
-                  description: 多租户开启时必填且须等于本次请求租户；关闭时省略或空字符串使用 default。
+                  description: 多租户开启时必填且须等于本次请求租户；关闭时省略或空字符串使用 default。tenant_mode 为 global 时固定为 system。
                 tenant_mode:
                   type: string
-                  enum: [single]
+                  enum: [single, global]
                   default: single
-                  description: 仅支持独立租户空间；全租户应用在每个租户分别创建空间。
+                  description: single 为单租户空间（默认）；global 为全租户空间，仅多租户开启、归属 system 且全租户空间创建开关开启并完成身份核验时可用，当前默认关闭。global 创建请求不能包含 config.superusers。
                 config:
                   type: object
                   additionalProperties: true
@@ -51,7 +51,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -80,7 +80,7 @@ paths:
   /space/{space_id}/apply_token/:
     post:
       operationId: apply_token
-      description: 申请token
+      description: 申请token。仅为当前已认证用户签发。多租户下网关用户名、登录用户名和请求租户须与本人身份一致。
       tags: []
       responses: &apply_token_responses
         default:
@@ -237,7 +237,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -353,7 +353,7 @@ paths:
   /space/{space_id}/apply_token_by_app/:
     post:
       operationId: apply_token_by_app
-      description: 应用为指定用户申请 BKFLOW-TOKEN
+      description: 应用为指定用户申请 BKFLOW-TOKEN。仅支持 single 空间。global 空间尚未接入可信用户目录，暂不支持应用代申请，请由本人使用 apply_token。
       tags: []
       responses:
         <<: *apply_token_responses
@@ -471,7 +471,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -605,7 +605,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -737,7 +737,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -885,7 +885,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1012,7 +1012,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1112,7 +1112,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1204,7 +1204,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1272,7 +1272,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1352,7 +1352,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1399,7 +1399,7 @@ paths:
   /space/{space_id}/create_task/:
     post:
       operationId: create_task
-      description: 创建任务（包含开放插件治理校验与快照固化）
+      description: 创建任务（包含开放插件治理校验与快照固化）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。任务归属本次请求租户。
       tags: []
       responses:
         '200':
@@ -1499,7 +1499,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1554,7 +1554,7 @@ paths:
   /space/{space_id}/create_task_without_template/:
     post:
       operationId: create_task_without_template
-      description: 任务租户由服务端按目标空间补齐，不接受请求体覆盖。创建无模版任务
+      description: 创建无模板任务。请求体不能覆盖租户。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。任务归属本次请求租户。
       tags: []
       responses:
         '200':
@@ -1656,7 +1656,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1755,7 +1755,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1797,7 +1797,7 @@ paths:
   /space/{space_id}/create_template_with_a2flow/:
     post:
       operationId: create_template_with_a2flow
-      description: 导入简化流程 JSON 并创建模板
+      description: 导入简化流程 JSON 并创建模板。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。指定 bind_app_code 时须与空间绑定应用一致。
       tags: []
       responses:
         '200':
@@ -1830,7 +1830,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1967,7 +1967,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2149,7 +2149,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2303,7 +2303,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2351,7 +2351,7 @@ paths:
   /space/{space_id}/create_mock_task/:
     post:
       operationId: create_mock_task
-      description: 创建 mock 任务
+      description: 创建 mock 任务。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。任务归属本次请求租户。
       tags: []
       responses:
         '200':
@@ -2454,7 +2454,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2530,7 +2530,7 @@ paths:
   /space/{space_id}/create_template/:
     post:
       operationId: create_template
-      description: 创建模版；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。
+      description: 创建模版；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。指定 bind_app_code 时须与空间绑定应用一致。
       tags: []
       responses:
         '200':
@@ -2620,7 +2620,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2745,7 +2745,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2890,7 +2890,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2943,7 +2943,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3075,7 +3075,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3163,7 +3163,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3279,7 +3279,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3321,7 +3321,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -3358,7 +3358,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -3395,7 +3395,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -3432,7 +3432,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -3499,7 +3499,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3542,7 +3542,7 @@ paths:
   /space/{space_id}/task/{task_id}/operate_task/{operation}/:
     post:
       operationId: operate_task
-      description: 操作任务（start 操作会在运行前再次校验开放插件是否仍可执行）
+      description: 操作任务（start 操作会在运行前再次校验开放插件是否仍可执行）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。
       tags: []
       responses:
         '200':
@@ -3575,7 +3575,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3628,7 +3628,7 @@ paths:
   /space/{space_id}/task/{task_id}/node/{node_id}/operate_node/{operation}/:
     post:
       operationId: operate_task_node
-      description: 操作任务节点（开放插件 callback 需携带 X-Callback-Token，并校验回调字段）
+      description: 操作任务节点（开放插件 callback 需携带 X-Callback-Token，并校验回调字段）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。
       tags: []
       responses:
         default:
@@ -3643,7 +3643,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3831,7 +3831,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3936,7 +3936,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3970,7 +3970,7 @@ paths:
   /space/{space_id}/get_template_list/:
     get:
       operationId: get_template_list
-      description: 获取模版列表
+      description: 获取模版列表。支持已授权的应用单独调用。global 空间额外返回 system 当前生效的正式流程。共享行只提供公开元数据和标签，省略通知、扩展配置和触发器信息。
       tags: []
       responses:
         '200':
@@ -4076,7 +4076,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4150,7 +4150,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4223,7 +4223,7 @@ paths:
   /space/{space_id}/update_template/{template_id}/:
     post:
       operationId: update_template
-      description: 更新模板；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。定时触发器 config.timezone 支持 IANA 时区，新建默认请求时区，编辑省略时保留计划原时区。
+      description: 更新模板；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。定时触发器 config.timezone 支持 IANA 时区，新建默认请求时区，编辑省略时保留计划原时区。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。
       tags: []
       responses:
         '200':
@@ -4313,7 +4313,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4394,7 +4394,7 @@ paths:
   /space/{space_id}/delete_template/{template_id}/:
     post:
       operationId: delete_template
-      description: 删除模板
+      description: 删除模板。只能删除本租户可写的流程，共享流程只读。
       tags: []
       responses:
         '200':
@@ -4430,7 +4430,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4479,7 +4479,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4559,7 +4559,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4634,7 +4634,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4777,7 +4777,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4813,7 +4813,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4856,7 +4856,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: plugin_id
         schema:
@@ -4891,7 +4891,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4934,7 +4934,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4976,7 +4976,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -5011,7 +5011,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5047,7 +5047,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5083,7 +5083,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5119,7 +5119,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5155,7 +5155,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5198,7 +5198,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -5240,7 +5240,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -5288,7 +5288,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -5323,7 +5323,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5359,7 +5359,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5395,7 +5395,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5431,7 +5431,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5467,7 +5467,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5503,7 +5503,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5546,7 +5546,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: variable_id
         schema:
@@ -5588,7 +5588,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5629,7 +5629,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5671,7 +5671,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5713,7 +5713,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5755,7 +5755,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5797,7 +5797,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5839,7 +5839,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5881,7 +5881,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5923,7 +5923,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5958,7 +5958,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6001,7 +6001,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: snapshot_id
         schema:
@@ -6036,7 +6036,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6079,7 +6079,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -6120,7 +6120,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6148,7 +6148,7 @@ paths:
   /space/{space_id}/template/{template_id}/release_template/:
     post:
       operationId: release_template
-      description: 免登录发布流程
+      description: 免登录发布流程。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。
       tags: []
       responses:
         default:
@@ -6163,7 +6163,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -6196,7 +6196,7 @@ paths:
   /space/{space_id}/template/{template_id}/rollback_template/:
     post:
       operationId: rollback_template
-      description: 免登录回滚流程
+      description: 免登录回滚流程。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。
       tags: []
       responses:
         default:
@@ -6211,7 +6211,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -6244,7 +6244,7 @@ paths:
   /template/{template_id}/get_template_detail_by_app/:
     get:
       operationId: get_template_detail_by_app
-      description: 通过 bk_app_code 权限校验获取流程详情
+      description: 通过 bk_app_code 权限校验获取流程详情。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。
       tags: []
       responses:
         '200':
@@ -6331,7 +6331,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -6359,7 +6359,7 @@ paths:
   /template/{template_id}/create_task_by_app/:
     post:
       operationId: create_task_by_app
-      description: 通过 bk_app_code 权限校验创建任务（包含开放插件治理校验与快照固化）
+      description: 通过 bk_app_code 权限校验创建任务（包含开放插件治理校验与快照固化）。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。
       tags: []
       responses:
         '200':
@@ -6459,7 +6459,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -6505,7 +6505,7 @@ paths:
   /task/{task_id}/operate_task_by_app/{operation}/:
     post:
       operationId: operate_task_by_app
-      description: 通过 bk_app_code 权限校验执行任务操作（start 时校验开放插件治理状态）
+      description: 通过 bk_app_code 权限校验执行任务操作（start 时校验开放插件治理状态）。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。
       tags: []
       responses:
         '200':
@@ -6538,7 +6538,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -6572,7 +6572,7 @@ paths:
   /task/{task_id}/get_task_states_by_app/:
     get:
       operationId: get_task_states_by_app
-      description: 通过 bk_app_code 权限校验获取任务状态
+      description: 通过 bk_app_code 权限校验获取任务状态。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。
       tags: []
       responses:
         '200':
@@ -6648,7 +6648,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -6717,7 +6717,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -6759,7 +6759,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -6795,7 +6795,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -6831,7 +6831,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -6867,7 +6867,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6999,7 +6999,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: query
         name: space_id
         schema:
@@ -7047,7 +7047,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: query
         name: space_id
         schema:
@@ -7095,7 +7095,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       - in: query
         name: space_id
         schema:
@@ -7136,7 +7136,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -7191,7 +7191,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -7247,7 +7247,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -7301,7 +7301,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -7352,7 +7352,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -7424,7 +7424,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -7492,7 +7492,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -7550,7 +7550,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7586,7 +7586,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7623,7 +7623,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7651,7 +7651,7 @@ paths:
   /space/{space_id}/batch_delete_template/:
     post:
       operationId: batch_delete_template
-      description: 批量删除模板
+      description: 批量删除模板。只允许删除本空间内请求租户可写的流程。混入共享或其他租户的 ID 时整批拒绝。
       parameters:
       - in: header
         name: X-Bk-Tenant-Id
@@ -7659,7 +7659,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7696,7 +7696,7 @@ paths:
           schema:
             type: string
             maxLength: 32
-          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+          description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7733,7 +7733,7 @@ paths:
           schema:
             type: string
             maxLength: 32
-          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+          description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7770,7 +7770,7 @@ paths:
           schema:
             type: string
             maxLength: 32
-          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+          description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7808,7 +7808,7 @@ paths:
         schema:
           type: string
           maxLength: 32
-        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+        description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7845,7 +7845,7 @@ paths:
           schema:
             type: string
             maxLength: 32
-          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+          description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7882,7 +7882,7 @@ paths:
           schema:
             type: string
             maxLength: 32
-          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+          description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7919,7 +7919,7 @@ paths:
           schema:
             type: string
             maxLength: 32
-          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+          description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -7956,7 +7956,7 @@ paths:
           schema:
             type: string
             maxLength: 32
-          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+          description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
