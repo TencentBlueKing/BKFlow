@@ -11,14 +11,14 @@
         width="23"
         height="23"
         viewBox="0 0 24 24"
-        :aria-label="$t('AI 决策')">
+        :aria-label="i18n.t('AI 决策')">
         <path
           fill="currentColor"
           d="M10 3C11.4 10 13 11.6 20 13C13 14.4 11.4 16 10 23C8.6 16 7 14.4 0 13C7 11.6 8.6 10 10 3ZM19 0Q19.7 4.3 24 5Q19.7 5.7 19 10Q18.3 5.7 14 5Q18.3 4.3 19 0Z" />
       </svg>
       <span
         class="ai-label"
-        :title="node.name">{{ node.name || $t('AI 决策') }}</span>
+        :title="node.name">{{ node.name || i18n.t('AI 决策') }}</span>
     </template>
     <div
       v-else
@@ -26,6 +26,8 @@
   </div>
 </template>
 <script>
+  import i18n from '@/config/i18n/index.js';
+
   export default {
     name: 'BranchGateway',
     props: {
@@ -33,6 +35,9 @@
         type: Object,
         default: () => ({}),
       },
+    },
+    data() {
+      return { i18n };
     },
   };
 </script>
