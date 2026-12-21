@@ -403,3 +403,6 @@ PLUGIN_CATALOG_AI_APP_CODE = os.getenv("PLUGIN_CATALOG_AI_APP_CODE", "")
 PLUGIN_CATALOG_AI_APP_SECRET = os.getenv("PLUGIN_CATALOG_AI_APP_SECRET", "")
 PLUGIN_CATALOG_AI_USERNAME = os.getenv("PLUGIN_CATALOG_AI_USERNAME", "")
 PLUGIN_CATALOG_AI_APIGW_URL_TMPL = os.getenv("PLUGIN_CATALOG_AI_APIGW_URL_TMPL", "")
+
+# Explicit opt-in on both interface and engine. No space can issue LLM requests by default.
+AI_DECISION_SPACES = os.getenv("AI_DECISION_SPACES", "").split(",")

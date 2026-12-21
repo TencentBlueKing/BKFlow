@@ -6,6 +6,7 @@
       <li
         v-for="node in NODES"
         :key="node.id"
+        :title="node.name"
         :class="[
           'node-item',
           node.id === 'group' ? 'group-node' : (node.icon === 'subcanvas' ? 'subcanvas-node' : `common-icon-node-${node.icon}`),
@@ -37,6 +38,7 @@
     { id: 'task', icon: 'tasknode', name: i18n.t('任务节点') },
     { id: 'subflow', icon: 'subflow', name: i18n.t('子流程') },
     { id: 'SubCanvas', icon: 'subcanvas', name: i18n.t('循环节点') },
+    { id: 'ai-decision', icon: 'decision', name: i18n.t('AI 决策') },
     { id: 'branch-gateway', icon: 'branchgateway', name: i18n.t('分支网关') },
     { id: 'parallel-gateway', icon: 'parallelgateway', name: i18n.t('并行网关') },
     { id: 'conditional-parallel-gateway', icon: 'conditionalparallelgateway', name: i18n.t('条件并行网关') },
@@ -231,6 +233,9 @@
       },
       startDrag(e) {
         const data = this.getNodeCustomAttribute(e.target);
+        if (data.type === 'ai-decision') {
+          Object.assign(data, { type: 'branch-gateway', isDecision: true, name: this.$t('AI 决策') });
+        }
         const isRectShape = ['task', 'subflow'].includes(data.type);
         const isLoopShape = data.type === 'SubCanvas';
         // 该 node 为拖拽的节点，默认也是放置到画布上的节点，可以自定义任何属性
@@ -474,5 +479,10 @@
         transform: scale(0.4);
       }
     }
+  }
+  .node-item[data-type=ai-decision]::before {
+    content: 'AI';
+    color: #7053de;
+    font: bold 15px/1 sans-serif;
   }
 </style>

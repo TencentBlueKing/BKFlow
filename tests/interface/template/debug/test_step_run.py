@@ -569,3 +569,44 @@ class TestStepRunViews:
         assert response.data["data"]["status"] == "finished"
         assert response.data["data"]["selected_flow_ids"] == ["flow_positive"]
         assert response.data["data"]["condition_results"][0]["matched"] is True
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode,expected", [("mock", "toreview"), ("real", "todeploy")])
+def test_decision_step(mode, expected, mocker, settings):
+    from bkflow.constants import ValidateType
+    from bkflow.pipeline_validate.handler import ValidatorHandler
+    from tests.decision_canvas import canvas
+
+    tree = canvas()
+    ValidatorHandler.validate(tree, ValidateType.TEMPLATE)
+    settings.AI_DECISION_SPACES = ["10"]
+    settings.PLUGIN_CATALOG_AI_APP_CODE = "testing"
+    settings.PLUGIN_CATALOG_AI_APP_SECRET = "testing"
+    settings.PLUGIN_CATALOG_AI_USERNAME = "tester"
+    chat = mocker.patch(
+        "bkflow.utils.ai_client.AiLlmClient.chat_llm",
+        return_value={"text": '{"outcome":"selected","selected_branch":"deploy","reason":"相关发布","evidence":["alarm"]}'},
+    )
+    svc = DebugService(template_id=1, space_id=10, pipeline_tree=tree)
+    client = mocker.MagicMock()
+    mocker.patch.object(svc, "_task_client", return_value=client)
+    svc.sync_node_states()
+    result = svc.step_run(
+        node_id="d",
+        operator="admin",
+        mode=mode,
+        input_overrides={"alarm": "failed", "unused": "excluded"} if mode == "real" else {},
+        mock_outputs={"selected_branch": "review"},
+    )
+    assert result["status"] == "finished"
+    assert result["selected_flow_ids"] == [expected]
+    assert "route_key" not in result["decision"]
+    client.create_task.assert_not_called()
+    if mode == "mock":
+        context = svc.get_or_create_context()
+        assert svc.materialize_mock_data(context)["outputs"]["d"]["selected_branch"] == "review"
+        chat.assert_not_called()
+    else:
+        chat.assert_called_once()
+        assert "excluded" not in chat.call_args[0][0]

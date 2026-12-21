@@ -458,7 +458,9 @@ class TaskInstanceViewSet(
     @validate_task_info
     def get_node_id_map(self, request, *args, **kwargs):
         task_instance = self.get_object()
-        execution_data = task_instance.execution_data or {}
+        from bkflow.ai_decision.graph import fold
+
+        execution_data = fold(task_instance.execution_data or {})
         mapping = {}
         for node_type in ("activities", "gateways"):
             for node_id, node in execution_data.get(node_type, {}).items():

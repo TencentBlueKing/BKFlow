@@ -12,7 +12,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from bkflow.plugin_catalog.services.ai_agent_client import AiAgentClient, AiResponseError
+from bkflow.plugin_catalog.services.ai_agent_client import (
+    AiAgentClient,
+    AiResponseError,
+)
 
 
 class TestAiAgentClientPayload:
@@ -76,7 +79,7 @@ class TestAiAgentClientParse:
 class TestAiAgentClientChat:
     """chat：非流式响应能取出文本；会话 id 由调用方侧持有。"""
 
-    @patch("bkflow.plugin_catalog.services.ai_agent_client.requests.post")
+    @patch("bkflow.utils.ai_client.requests.post")
     @patch.object(AiAgentClient, "build_url", return_value="http://gw.example.com/chat")
     @patch.object(AiAgentClient, "get_config", return_value={"app_code": "a", "app_secret": "s", "username": "u"})
     def test_chat_returns_text_and_keeps_thread_id(self, mock_get_config, mock_build_url, mock_post):
@@ -93,7 +96,7 @@ class TestAiAgentClientChat:
         assert payload["execute_kwargs"] == {"stream": False}
         assert payload["thread_id"] == "tid-1"
 
-    @patch("bkflow.plugin_catalog.services.ai_agent_client.requests.post")
+    @patch("bkflow.utils.ai_client.requests.post")
     @patch.object(AiAgentClient, "build_url", return_value="http://gw.example.com/chat")
     @patch.object(AiAgentClient, "get_config", return_value={"app_code": "a", "app_secret": "s", "username": "u"})
     def test_chat_generates_thread_id_when_absent(self, mock_get_config, mock_build_url, mock_post):

@@ -74,7 +74,8 @@ SYNC_METADATA_FIELD_LABELS = {
 #   - remote_plugin：蓝鲸标准插件代理节点
 #   - uniform_api：统一 API（开放插件）代理节点
 #   - subprocess_plugin：子流程节点
-WRAPPER_CODES = {"remote_plugin", "uniform_api", "subprocess_plugin"}
+#   - ai_decision：AI 决策节点在引擎侧展开的内部组件
+WRAPPER_CODES = {"remote_plugin", "uniform_api", "subprocess_plugin", "ai_decision"}
 
 # 不纳入「空间插件目录」的内置插件：这类是**功能入口**（子画布等），由画布自己的
 # 入口单独选择，不需要作为业务插件参与目录管理（设计稿插件列表页不展示它们）。

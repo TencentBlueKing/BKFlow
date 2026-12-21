@@ -147,7 +147,9 @@ class TaskInstanceSerializer(serializers.ModelSerializer):
 
     def get_extra_info(self, obj):
         """对 extra_info 中的敏感信息（如 credentials）进行脱敏处理"""
-        return mask_sensitive_data_for_display(obj.extra_info)
+        extra_info = dict(obj.extra_info or {})
+        extra_info.pop("ai_decision", None)
+        return mask_sensitive_data_for_display(extra_info)
 
     class Meta:
         model = TaskInstance
@@ -179,7 +181,9 @@ class RetrieveTaskInstanceSerializer(TaskInstanceSerializer):
     template_version = serializers.SerializerMethodField()
 
     def get_pipeline_tree(self, obj):
-        return obj.pipeline_tree
+        from bkflow.ai_decision.graph import fold
+
+        return fold(obj.pipeline_tree)
 
     def get_outputs(self, obj):
         outputs_result = TaskNodeOperation(task_instance=obj, node_id=obj.instance_id).get_outputs()

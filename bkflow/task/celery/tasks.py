@@ -355,3 +355,11 @@ def bkflow_periodic_task_start(*args, **kwargs):
         logger.exception(f"[bkflow_periodic_task_start] periodic task start failed: {e} ")
         et = traceback.format_exc()
         logger.error(et)
+
+
+@current_app.task(ignore_result=True)
+def run_ai_decision(attempt_id):
+    """Only pass the attempt primary key through Celery."""
+    from bkflow.task.decision import execute_attempt
+
+    execute_attempt(attempt_id)

@@ -168,6 +168,7 @@
         const list = [
           { key: 'tasknode', id: 'task', tips: this.$t('标准插件节点') },
           { key: 'subflow', id: 'subflow', tips: '子流程节点' },
+          ...(!this.isInLoopGroup ? [{ key: 'decision', id: 'ai-decision', tips: this.$t('AI 决策') }] : []),
           { key: 'branchgateway', id: 'branch-gateway', tips: this.$t('分支网关') },
           { key: 'parallelgateway', id: 'parallel-gateway', tips: this.$t('并行网关') },
           { key: 'conditionalparallelgateway', id: 'conditional-parallel-gateway', tips: this.$t('条件并行网关') },
@@ -214,6 +215,13 @@
        * @param {String} type -添加节点类型
        */
       onAppendNode(type, isFillParam = false, insert = false) {
+        const isDecision = type === 'ai-decision';
+        if (isDecision) type = 'branch-gateway';
+        const gate = this.effectiveGateways[this.activeCell.id];
+        if (!isFillParam && (gate || {}).ai_decision && gate.outgoing.length >= gate.ai_decision.branches.length) {
+          this.$bkMessage({ theme: 'warning', message: this.$t('请先添加决策分支') });
+          return;
+        }
         // 获取新节点坐标：根据当前激活的节点或边确定新节点的位置
         let currLoc; let lineInfo;
         const { id, shape, data } = this.activeCell;
@@ -365,7 +373,8 @@
           nodeInstance.setData({ oldSouceId: id, id: nodeInstance.id }, { silent: false });
           this.$emit('onLocationChange', 'copy', nodeInstance);
         } else { // 新建节点
-          nodeInstance = this.createNode(type, location);
+          nodeInstance = this.createNode(type, location, isDecision
+            ? { isDecision, name: this.$t('AI 决策') } : {});
           this.$emit('onLocationChange', 'add', nodeInstance);
         }
         // 如果当前节点在分组内，将新节点也加入同一分组
@@ -650,4 +659,9 @@
     }
   }
 }
+  .common-icon-node-decision-shortcut::before {
+    content: 'AI';
+    color: #7053de;
+    font: bold 14px/1 sans-serif;
+  }
 </style>

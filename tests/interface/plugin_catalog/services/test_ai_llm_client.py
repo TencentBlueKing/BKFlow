@@ -10,8 +10,6 @@ to the current version of the project delivered to you for any purpose.
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from bkflow.plugin_catalog.services.ai_agent_client import AiLlmClient
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
 
@@ -71,16 +69,16 @@ class TestAiLlmClientParse:
 class TestAiLlmClientChat:
     """chat_llm：非流式响应能取出文本；没有会话所以不返回 thread_id。"""
 
-    @patch("bkflow.plugin_catalog.services.ai_agent_client.requests.post")
+    @patch("bkflow.utils.ai_client.requests.post")
     @patch(
-        "bkflow.plugin_catalog.services.ai_agent_client.get_ai_config",
+        "bkflow.utils.ai_client.get_ai_config",
         return_value={"app_code": "a", "app_secret": "s", "username": "u"},
     )
     def test_chat_llm_returns_text(self, mock_get_config, mock_post):
         mock_post.return_value = MagicMock(
-            content=json.dumps(
-                {"choices": [{"index": 0, "message": {"role": "assistant", "content": "你好"}}]}
-            ).encode("utf-8")
+            content=json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": "你好"}}]}).encode(
+                "utf-8"
+            )
         )
 
         resp = AiLlmClient.chat_llm("prompt")
@@ -114,9 +112,7 @@ class TestAiClassifyServiceClientRouting:
     )
     def test_classification_uses_llm_client(self, mock_build_prompt, mock_validate, mock_chat_llm):
         """单插件分类 / 新插件策略的 AI 分类 → LLM 网关，且不碰智能体。"""
-        mock_chat_llm.return_value = {
-            "text": '{"classifications": [{"key": "bk_plugin::code", "directory_id": 3}]}'
-        }
+        mock_chat_llm.return_value = {"text": '{"classifications": [{"key": "bk_plugin::code", "directory_id": 3}]}'}
 
         result = AiClassifyService._request_classification(
             space_id=1, plugin_keys=["bk_plugin::code"], ai_scope="increment", request_id="req-1"

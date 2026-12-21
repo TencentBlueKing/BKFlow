@@ -40,6 +40,9 @@ class ValidatorHandler:
 
     @classmethod
     def validate(cls, web_pipeline_tree: dict, validate_type: Optional[ValidateType] = None):
+        from bkflow.ai_decision.graph import compile_tree
+
+        web_pipeline_tree = compile_tree(web_pipeline_tree)
         validators_to_run = []
         for validator_name, validator_cls in cls.__hub.items():
             # 获取校验器的类型

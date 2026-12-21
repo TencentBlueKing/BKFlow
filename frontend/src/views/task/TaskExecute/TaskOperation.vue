@@ -241,6 +241,37 @@
         </bk-form-item>
       </bk-form>
     </bk-dialog>
+    <bk-dialog
+      v-model="decisionOpen"
+      :title="$t('AI 决策')"
+      :show-footer="false">
+      <div
+        v-if="decisionOpen"
+        class="decision-detail">
+        <h4>{{ decisionGate.name }}</h4>
+        <p>{{ decisionPhase }}</p>
+        <p v-if="decisionInfo.proposed_branch">
+          {{ $t('建议分支') }} · {{ decisionName(decisionInfo.proposed_branch) }}
+        </p>
+        <p v-if="decisionInfo.selected_branch">
+          {{ $t('实际分支') }} · {{ decisionName(decisionInfo.selected_branch) }}
+        </p>
+        <p>{{ decisionInfo.reason }}</p>
+        <p v-if="decisionInfo.evidence && decisionInfo.evidence.length">
+          {{ $t('决策依据') }} · {{ decisionInfo.evidence.join(', ') }}
+        </p>
+        <p v-if="decisionInfo.decision_id">
+          ID · {{ decisionInfo.decision_id }}
+        </p>
+        <bk-button
+          v-if="decisionInfo.action && state !== 'REVOKED'"
+          theme="primary"
+          :loading="decisionBusy"
+          @click="retryDecision">
+          {{ decisionInfo.action === 'redecide' ? $t('重新决策') : $t('重试选路') }}
+        </bk-button>
+      </div>
+    </bk-dialog>
   </div>
 </template>
 <script>
@@ -415,6 +446,9 @@
         selectedNodeId: '',
         selectedFlowPath: path, // 选择面包屑路径
         cacheStatus: undefined, // 总任务缓存状态信息；只有总任务完成、终止时才存在
+        decisionOpen: false,
+        decisionBusy: false,
+        decisionNode: '',
         instanceStatus: {},
         taskParamsType: '',
         timer: null,
@@ -494,6 +528,22 @@
       };
     },
     computed: {
+      decisionGate() {
+        return this.pipelineData?.gateways?.[this.decisionNode] || {};
+      },
+      decisionInfo() {
+        return (this.instanceStatus.children?.[this.decisionNode] || {}).ai_decision || {};
+      },
+      decisionPhase() {
+        return ({
+          analyzing: this.$t('分析中'),
+          routing: this.$t('选路中'),
+          routed: this.$t('选路成功'),
+          analysis_failed: this.$t('分析失败'),
+          route_failed: this.$t('选路失败'),
+          inconsistent: this.$t('决策结果与分支不一致'),
+        })[this.decisionInfo.phase] || this.$t('未执行');
+      },
       ...mapState({
         view_mode: state => state.view_mode,
         isIframe: state => state.isIframe,
@@ -1311,6 +1361,10 @@
             task_state: this.state, // 任务状态
           };
 
+          if (currentNode.ai_decision) {
+            data.isDecision = true;
+            data.selectedFlows = currentNode.ai_decision.selected_flow_ids;
+          }
           this.setTaskNodeStatus(id, data);
         });
       },
@@ -1436,6 +1490,7 @@
       },
       // eslint-disable-next-line no-unused-vars
       async onRetryClick(id, subflowInfo, isTopSubflow = false, isLoopOperate) {
+        if ((this.pipelineData?.gateways?.[id] || {}).ai_decision) return this.onNodeClick(id);
         try {
           const h = this.$createElement;
           this.$bkInfo({
@@ -2144,7 +2199,38 @@
         this.onNodeClick(nodeId, nodeType);
       },
       // type表示第一个节点的类型
+      decisionName(key) {
+        return this.decisionGate.ai_decision?.branches.find(b => b.key === key)?.name || key;
+      },
+      retryDecision() {
+        const { action, version } = this.decisionInfo;
+        const id = this.decisionNode;
+        this.$bkInfo({
+          title: action === 'redecide' ? this.$t('重新调用模型进行决策？') : this.$t('沿用分析结果，仅重试选路？'),
+          confirmFn: async () => {
+            this.decisionBusy = true;
+            try {
+              const res = await this.instanceNodeOperate({
+                node_id: id, instance_id: this.instanceId, operation: 'retry',
+                data: { decision_action: action, decision_version: version },
+              });
+              if (res.result) {
+                this.decisionOpen = false;
+                this.$bkMessage({ theme: 'success', message: this.$t('已开始重试') });
+                this.updateExecuteInfo();
+              }
+            } finally {
+              this.decisionBusy = false;
+            }
+          },
+        });
+      },
       async onNodeClick(id, type, conditionData) {
+        if ((this.pipelineData?.gateways?.[id] || {}).ai_decision) {
+          this.decisionNode = id;
+          this.decisionOpen = true;
+          return;
+        }
         this.defaultActiveId = id;
         await this.setNodeDetailConfig(id, null, null, this.translateNodeType[type] ?? type, conditionData);
         // 如果存在node_id 当前可能是点击网关条件 node_id此时指向网关节点
@@ -2534,6 +2620,11 @@
         margin-right: 10px;
     }
 }
+  .decision-detail p {
+    line-height: 24px;
+    margin-bottom: 8px;
+    overflow-wrap: anywhere;
+  }
 </style>
 <style lang="scss">
 @import '../../../scss/config.scss';
