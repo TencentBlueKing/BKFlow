@@ -36,8 +36,9 @@ class TaskflowStatistics(StatisticsBaseModel):
     """任务统计明细，记录每个任务的基本信息、节点构成和执行状态"""
 
     id = models.BigAutoField(primary_key=True)
-    task_id = models.BigIntegerField("任务ID", unique=True, db_index=True)
+    task_id = models.BigIntegerField("任务ID", db_index=True)
     space_id = models.BigIntegerField("空间ID", db_index=True)
+    tenant_id = models.CharField("租户ID", max_length=32, null=True, blank=False)
     scope_type = models.CharField("范围类型", max_length=64, default="")
     scope_value = models.CharField("范围值", max_length=255, default="")
     template_id = models.BigIntegerField("关联模板ID", null=True, blank=True, db_index=True)
@@ -65,6 +66,9 @@ class TaskflowStatistics(StatisticsBaseModel):
     class Meta(StatisticsBaseModel.Meta):
         verbose_name = "任务统计"
         verbose_name_plural = "任务统计"
+        constraints = [
+            models.UniqueConstraint(fields=["engine_id", "task_id"], name="stats_engine_task_uniq"),
+        ]
         indexes = [
             models.Index(fields=["space_id", "create_time"]),
             models.Index(fields=["template_id", "create_time"]),
@@ -81,6 +85,7 @@ class TaskflowExecutedNodeStatistics(StatisticsBaseModel):
     id = models.BigAutoField(primary_key=True)
     task_id = models.BigIntegerField("任务ID", db_index=True)
     space_id = models.BigIntegerField("空间ID", db_index=True)
+    tenant_id = models.CharField("租户ID", max_length=32, null=True, blank=False)
     engine_id = models.CharField("Engine标识", max_length=64, default="")
 
     component_code = models.CharField("组件编码", max_length=255, db_index=True)
@@ -124,6 +129,7 @@ class TemplateStatistics(StatisticsBaseModel):
     id = models.BigAutoField(primary_key=True)
     template_id = models.BigIntegerField("模板ID", unique=True, db_index=True)
     space_id = models.BigIntegerField("空间ID", db_index=True)
+    tenant_id = models.CharField("租户ID", max_length=32, null=True, blank=False)
     scope_type = models.CharField("范围类型", max_length=64, default="")
     scope_value = models.CharField("范围值", max_length=255, default="")
 
@@ -161,6 +167,7 @@ class TemplateNodeStatistics(StatisticsBaseModel):
 
     template_id = models.BigIntegerField("模板ID", db_index=True)
     space_id = models.BigIntegerField("空间ID", db_index=True)
+    tenant_id = models.CharField("租户ID", max_length=32, null=True, blank=False)
     scope_type = models.CharField("范围类型", max_length=64, default="")
     scope_value = models.CharField("范围值", max_length=255, default="")
 
@@ -189,6 +196,7 @@ class DailyStatisticsSummary(StatisticsBaseModel):
     id = models.BigAutoField(primary_key=True)
     date = models.DateField("统计日期", db_index=True)
     space_id = models.BigIntegerField("空间ID", db_index=True)
+    tenant_id = models.CharField("租户ID", max_length=32, null=True, blank=False)
     scope_type = models.CharField("范围类型", max_length=64, default="")
     scope_value = models.CharField("范围值", max_length=255, default="")
 
@@ -211,7 +219,7 @@ class DailyStatisticsSummary(StatisticsBaseModel):
     class Meta(StatisticsBaseModel.Meta):
         verbose_name = "每日统计汇总"
         verbose_name_plural = "每日统计汇总"
-        unique_together = ["date", "space_id", "scope_type", "scope_value"]
+        unique_together = ["date", "space_id", "tenant_id", "scope_type", "scope_value"]
         indexes = [
             models.Index(fields=["space_id", "date"]),
         ]
@@ -227,6 +235,7 @@ class PluginExecutionSummary(StatisticsBaseModel):
     period_type = models.CharField("周期类型", max_length=16, db_index=True)
     period_start = models.DateField("周期开始日期", db_index=True)
     space_id = models.BigIntegerField("空间ID", db_index=True)
+    tenant_id = models.CharField("租户ID", max_length=32, null=True, blank=False)
 
     component_code = models.CharField("组件编码", max_length=255, db_index=True)
     component_name = models.CharField("组件名称", max_length=255, default="")
@@ -249,7 +258,15 @@ class PluginExecutionSummary(StatisticsBaseModel):
     class Meta(StatisticsBaseModel.Meta):
         verbose_name = "插件执行汇总"
         verbose_name_plural = "插件执行汇总"
-        unique_together = ["period_type", "period_start", "space_id", "plugin_source", "component_code", "version"]
+        unique_together = [
+            "period_type",
+            "period_start",
+            "space_id",
+            "tenant_id",
+            "plugin_source",
+            "component_code",
+            "version",
+        ]
         indexes = [
             models.Index(fields=["space_id", "component_code", "period_start"]),
         ]

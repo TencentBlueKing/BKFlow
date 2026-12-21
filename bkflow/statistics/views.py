@@ -319,9 +319,11 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         db_alias = StatisticsSettings.get_db_alias()
         scope_filters = self._get_scope_filters(request)
 
-        total_templates = TemplateStatistics.objects.using(db_alias).filter(**scope_filters).count()
+        total_templates = (
+            self._tenant_queryset(TemplateStatistics.objects.using(db_alias)).filter(**scope_filters).count()
+        )
 
-        task_qs = TaskflowStatistics.objects.using(db_alias).filter(
+        task_qs = self._tenant_queryset(TaskflowStatistics.objects.using(db_alias)).filter(
             create_time__gte=dt_start,
             create_time__lt=dt_end,
             **scope_filters,
@@ -334,7 +336,7 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         )
 
         node_agg = (
-            TaskflowExecutedNodeStatistics.objects.using(db_alias)
+            self._tenant_queryset(TaskflowExecutedNodeStatistics.objects.using(db_alias))
             .filter(
                 started_time__gte=dt_start,
                 started_time__lt=dt_end,
@@ -367,7 +369,7 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         scope_filters = self._get_scope_filters(request)
 
         summaries = (
-            DailyStatisticsSummary.objects.using(db_alias)
+            self._tenant_queryset(DailyStatisticsSummary.objects.using(db_alias))
             .filter(date__gte=date_start, date__lte=date_end, **scope_filters)
             .values("date")
             .annotate(
@@ -394,7 +396,7 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         )
 
         stats = (
-            PluginExecutionSummary.objects.using(db_alias)
+            self._tenant_queryset(PluginExecutionSummary.objects.using(db_alias))
             .filter(
                 period_type="day",
                 period_start__gte=date_start,
@@ -434,7 +436,7 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         order_by = _validate_order_by(request.query_params.get("order_by"), ["task_count", "task_failed_count"])
 
         stats = (
-            TaskflowStatistics.objects.using(db_alias)
+            self._tenant_queryset(TaskflowStatistics.objects.using(db_alias))
             .filter(
                 create_time__gte=dt_start,
                 create_time__lt=dt_end,
@@ -451,7 +453,7 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         )
 
         template_names = dict(
-            TemplateStatistics.objects.using(db_alias)
+            self._tenant_queryset(TemplateStatistics.objects.using(db_alias))
             .filter(space_id=space_id)
             .values_list("template_id", "template_name")
         )
@@ -479,7 +481,7 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         limit = _get_limit(request)
 
         stats = (
-            TaskflowExecutedNodeStatistics.objects.using(db_alias)
+            self._tenant_queryset(TaskflowExecutedNodeStatistics.objects.using(db_alias))
             .filter(
                 started_time__gte=dt_start,
                 started_time__lt=dt_end,
@@ -517,7 +519,7 @@ class SpaceStatisticsViewSet(TenantScopeMixin, GenericViewSet):
         scope_filters = self._get_scope_filters(request)
 
         summaries = (
-            DailyStatisticsSummary.objects.using(db_alias)
+            self._tenant_queryset(DailyStatisticsSummary.objects.using(db_alias))
             .filter(date__gte=date_start, date__lte=date_end, **scope_filters)
             .order_by("-date")
         )

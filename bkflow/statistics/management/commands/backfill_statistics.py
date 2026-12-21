@@ -21,7 +21,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
 logger = logging.getLogger("celery")
 
@@ -248,31 +249,40 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f"  Tasks backfill done: {processed}/{total}, errors: {errors}"))
 
     def _backfill_summaries(self, date_start_str, date_end_str):
+        from bkflow.statistics.conf import StatisticsSettings
+        from bkflow.statistics.rebuild import history_bounds
         from bkflow.statistics.tasks.summary_tasks import (
             _generate_daily_summary,
             _generate_plugin_summary,
+            period_boundary,
         )
 
-        if date_start_str:
-            start = date.fromisoformat(date_start_str)
-        else:
-            start = date.today() - timedelta(days=30)
-
-        if date_end_str:
-            end = date.fromisoformat(date_end_str)
-        else:
-            end = date.today() - timedelta(days=1)
+        first, last = history_bounds()
+        try:
+            start = date.fromisoformat(date_start_str) if date_start_str else first
+            end = date.fromisoformat(date_end_str) if date_end_str else last
+        except ValueError as exc:
+            raise CommandError("日期必须为 YYYY-MM-DD") from exc
+        if not (start or end):
+            self.stdout.write("No summary data.")
+            return
+        start, end = start or end, end or start
+        if start > end:
+            raise CommandError("开始日期不得晚于结束日期")
 
         self.stdout.write(f"Backfilling summaries from {start} to {end}...")
-
         current = start
+        previous = {}
         while current <= end:
             try:
-                _generate_daily_summary(current)
-                _generate_plugin_summary("day", current)
-                self.stdout.write(f"  Summary generated for {current}")
-            except Exception as e:
-                self.stderr.write(f"  Error generating summary for {current}: {e}")
+                with transaction.atomic(using=StatisticsSettings.get_db_alias()):
+                    _generate_daily_summary(current)
+                    for kind in ("day", "week", "month"):
+                        period = period_boundary(kind, current)
+                        if previous.get(kind) != period:
+                            _generate_plugin_summary(kind, period)
+                            previous[kind] = period
+            except Exception as exc:
+                raise CommandError(f"{current} 的统计汇总生成失败: {exc}") from exc
             current += timedelta(days=1)
-
         self.stdout.write(self.style.SUCCESS("  Summaries backfill done"))
