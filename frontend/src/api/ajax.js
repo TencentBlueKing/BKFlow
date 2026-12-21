@@ -34,8 +34,8 @@ axios.interceptors.request.use(
 axios.interceptors.response.use(
   (response) => {
     if (Object.prototype.hasOwnProperty.call(response.data, 'result') && !response.data.result) {
-      // 业务权限拒绝：权限引导弹窗
-      if (response.data.code === 'permission_denied') {
+      // 空间管理员权限不足：权限引导弹窗
+      if (response.data.code === 'space_permission_denied') {
         bus.$emit('showErrorModal', 407);
       }
       const formatted = formatBusinessError(response);

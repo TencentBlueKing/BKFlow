@@ -211,11 +211,6 @@ export default {
             const unreferenced = variableKeys.filter(key => this.unReferencedConstants[key].show_type === 'show');
             return !!unreferenced.length;
         },
-        isDirty() {
-            if (!this.baseline) return false;
-            return JSON.stringify(this.toComparable())
-                !== JSON.stringify(this.baseline);
-        },
     },
     watch: {
         isShow: {
@@ -237,16 +232,16 @@ export default {
         ...mapActions('task/', ['createTask']),
         ...mapMutations('template/', ['setPipelineTree']),
         async loadInitialData() {
-            this.baseline = null;
+            this.taskFormData = {
+                mode: 'form',
+                template_id: this.row.id,
+                name: `${this.row.name}_${moment().format('YYYYMMDDHHmmss')}`,
+                creator: this.username,
+                constants: '',
+                labels: [],
+            };
+            this.baseline = this.toComparable();
             try {
-                this.taskFormData = {
-                    mode: 'form',
-                    template_id: this.row.id,
-                    name: `${this.row.name}_${moment().format('YYYYMMDDHHmmss')}`,
-                    creator: this.username,
-                    constants: '',
-                    labels: [],
-                };
                 const resp = await this.getPreviewTaskTree({
                     templateId: this.row.id,
                     is_all_nodes: true,
@@ -260,29 +255,32 @@ export default {
                 this.unReferencedConstants = notReferredConstants;
             } catch (error) {
                 console.warn(error);
-            } finally {
-                this.baseline = this.toComparable();
             }
         },
-        // 表单可比快照
+        // 表单可比快照（不含表单模式入参，入参由 TaskParamEdit 维护）
         toComparable() {
             return {
                 name: this.taskFormData.name || '',
                 mode: this.taskFormData.mode || 'form',
                 constants: this.taskFormData.constants || '',
                 labels: (this.taskFormData.labels || []).map(item => item.id).sort(),
-                paramValues: this.extractParamValues(this.pipelineTree.constants),
             };
         },
-        extractParamValues(constants = {}) {
-            return Object.keys(constants).reduce((acc, key) => {
-                acc[key] = constants[key] && constants[key].value;
-                return acc;
-            }, {});
+        // 表单模式入参
+        isFormParamsDirty() {
+            if (this.taskFormData.mode !== 'form') return false;
+            const paramEdit = this.$refs.taskParamEdit;
+            if (!paramEdit) return false;
+            return !tools.isDataEqual(paramEdit.initialRenderData, paramEdit.renderData);
+        },
+        hasUnsavedChanges() {
+            if (!this.baseline) return false;
+            if (JSON.stringify(this.toComparable()) !== JSON.stringify(this.baseline)) return true;
+            return this.isFormParamsDirty();
         },
         handleBeforeClose() {
             if (this.createLoading) return false;
-            if (!this.isDirty) {
+            if (!this.hasUnsavedChanges()) {
                 this.closeSlider();
                 return true;
             }

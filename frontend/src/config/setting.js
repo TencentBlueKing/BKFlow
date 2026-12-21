@@ -124,8 +124,8 @@ export function setJqueryAjaxConfig() {
 
   $(document).ajaxSuccess((event, xhr) => {
     if (xhr.responseJSON && xhr.responseJSON.result === false) {
-      // 业务权限拒绝：权限引导弹窗
-      if (xhr.responseJSON.code === 'permission_denied') {
+      // 空间管理员权限不足：权限引导弹窗
+      if (xhr.responseJSON.code === 'space_permission_denied') {
         bus.$emit('showErrorModal', 407);
       }
       bus.$emit('showErrMessage', { traceId: xhr.getResponseHeader('bkflow-engine-trace-id'), message: xhr.responseJSON.message, errorSource: 'result' });

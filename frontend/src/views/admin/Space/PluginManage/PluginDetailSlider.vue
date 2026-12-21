@@ -13,7 +13,7 @@
     </template>
     <div
       slot="content"
-      v-bkloading="{ isLoading: contentLoading, immediate: true }"
+      v-bkloading="{ isLoading: loading, immediate: true }"
       class="detail-content">
       <template v-if="detail">
         <div class="detail-hero">
@@ -337,9 +337,6 @@ export default {
         { value: 'published', label: this.$t('线上版') },
         { value: 'draft', label: this.$t('仅草稿') },
       ];
-    },
-    contentLoading() {
-      return this.loading || (this.visible && !this.detail);
     },
     statusInfo() {
       const status = this.detail ? this.detail.plugin.status : '';
