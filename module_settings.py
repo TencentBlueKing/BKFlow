@@ -151,9 +151,14 @@ def check_engine_admin_permission(request, *args, **kwargs):
         space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
         if not space_id or space_id == "0":
             return False
+        tenant_id = request.headers.get(settings.APP_INTERNAL_TENANT_ID_HEADER_KEY)
+        if not tenant_id:
+            return False
         from bkflow.task.models import TaskInstance
 
-        return TaskInstance.objects.filter(instance_id=kwargs.get("instance_id"), space_id=space_id).exists()
+        return TaskInstance.objects.filter(
+            instance_id=kwargs.get("instance_id"), space_id=space_id, tenant_id=tenant_id
+        ).exists()
 
     if request.user.is_superuser or token_valid or settings.APP_INTERNAL_VALIDATION_SKIP:
         return True

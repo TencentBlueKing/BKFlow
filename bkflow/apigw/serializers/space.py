@@ -60,6 +60,6 @@ class CreateSpaceSerializer(serializers.Serializer):
     def validate_app_code(self, app_code):
         if Space.objects.is_app_code_reach_limit(app_code):
             raise serializers.ValidationError(
-                f"space number of app code {app_code} exceeds limit {Space.objects.MAX_APP_CODE_LIMIT}"
+                f"space number of app code {app_code} exceeds limit {Space.objects.MAX_SPACE_NUM_PER_APP}"
             )
         return app_code

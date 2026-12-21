@@ -5,6 +5,9 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
+# 全租户空间固定所有者，也是 system 共享资源的归属租户。
+GLOBAL_TENANT_ID = "system"
+
 
 class TenantIDField(serializers.CharField):
     """单租户旧请求省略租户时使用历史默认值；多租户仍要求显式传入。"""
@@ -27,10 +30,8 @@ class TenantIDField(serializers.CharField):
 
 def _get_jwt_user(request):
     """取网关已校验过的 JWT 用户信息；非网关请求返回空字典。"""
-    jwt = getattr(request, "jwt", None)
-    if not jwt:
-        return {}
-    jwt_user = jwt.payload.get("user") or {}
+    payload = getattr(getattr(request, "jwt", None), "payload", None)
+    jwt_user = payload.get("user") if isinstance(payload, dict) else None
     return jwt_user if isinstance(jwt_user, dict) else {}
 
 
@@ -59,7 +60,7 @@ def get_apigw_request_tenant_id(request):
     if not settings.ENABLE_MULTI_TENANT_MODE:
         return "default"
     app = getattr(request, "app", None)
-    if not app or not app.verified:
+    if not app or app.verified is not True:
         raise PermissionDenied(_("缺少已认证的网关应用身份"))
     mode = getattr(app, "tenant_mode", None)
     app_tenant = getattr(app, "tenant_id", None)
@@ -73,12 +74,33 @@ def get_apigw_request_tenant_id(request):
             raise PermissionDenied(_("请求租户与应用所属租户不一致"))
     else:
         raise PermissionDenied(_("应用缺少有效的租户模式"))
-    if not isinstance(tenant_id, str) or not tenant_id.strip() or len(tenant_id) > 32:
+    if not isinstance(tenant_id, str) or not tenant_id or tenant_id.strip() != tenant_id or len(tenant_id) > 32:
         raise PermissionDenied(_("应用请求缺少有效的租户 ID"))
     jwt_user = _get_jwt_user(request)
     if jwt_user.get("verified") and jwt_user.get("tenant_id") != tenant_id:
         raise PermissionDenied(_("网关用户租户与应用本次请求租户不一致"))
     return tenant_id
+
+
+def resolve_internal_tenant_id(request):
+    """供服务端 Interface 构造内部调用头：返回此次请求已核实的业务租户 R。
+
+    关闭多租户时返回 None，保持旧协议不新增必填字段。网关请求优先读取
+    已认证应用与请求头解析出的范围；Web / iframe 请求读取登录身份租户。
+    """
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return None
+    app = getattr(request, "app", None)
+    if app is not None and getattr(app, "verified", False):
+        return get_apigw_request_tenant_id(request)
+    return get_request_tenant_id(request)
+
+
+def resolve_task_tenant_id(request, space):
+    """确定新建任务的归属租户：多租户取已验证发起人 R，关闭时沿用空间租户。"""
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        return resolve_internal_tenant_id(request)
+    return space.tenant_id
 
 
 def get_task_tenant_id(parent_data):
@@ -101,8 +123,65 @@ def get_task_tenant_id(parent_data):
     return tenant_id
 
 
+def verify_global_gateway_app(request, expected_code):
+    """网关中间件会给缺失字段补空串，须同时核对原始应用身份和显式空租户。"""
+    app = getattr(request, "app", None)
+    payload = getattr(getattr(request, "jwt", None), "payload", None)
+    raw = payload.get("app") if isinstance(payload, dict) else None
+    if (
+        not expected_code
+        or getattr(app, "verified", None) is not True
+        or getattr(app, "bk_app_code", None) != expected_code
+        or getattr(app, "tenant_mode", None) != "global"
+        or getattr(app, "tenant_id", None) != ""
+        or not isinstance(raw, dict)
+        or raw.get("verified") is not True
+        or raw.get("tenant_mode") != "global"
+        or raw.get("tenant_id") != ""
+        or (raw.get("bk_app_code") or raw.get("app_code")) != expected_code
+    ):
+        raise PermissionDenied(_("全租户应用身份缺失或与空间绑定不一致"))
+
+
+def verified_gateway_username(request, tenant_id):
+    """用户态操作必须同时核对网关已验证用户和实际登录用户。"""
+    identity = _get_jwt_user(request)
+    username = identity.get("bk_username") or identity.get("username")
+    user = getattr(request, "user", None)
+    if (
+        identity.get("verified") is not True
+        or identity.get("tenant_id") != tenant_id
+        or not isinstance(username, str)
+        or not username
+        or username != username.strip()
+        or any(identity[key] != username for key in ("username", "bk_username") if key in identity)
+        or getattr(user, "is_authenticated", False) is not True
+        or getattr(user, "is_active", True) is not True
+        or getattr(user, "tenant_id", None) != tenant_id
+        or getattr(user, "username", None) != username
+    ):
+        raise PermissionDenied(_("网关用户与当前身份不一致或未通过验证"))
+    return username
+
+
+def ensure_operator_identity(request, operator, space_id):
+    """global 暂不接受无法通过可信用户目录验证的代办，single 保留原应用态协议。"""
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return
+    from bkflow.space.models import Space
+
+    space = getattr(request, "verified_gateway_space", None)
+    if space is None or str(space.pk) != str(space_id):
+        space = Space.objects.only("tenant_mode").get(pk=space_id, is_deleted=False)
+    if space.tenant_mode != "global":
+        return
+    username = verified_gateway_username(request, get_apigw_request_tenant_id(request))
+    if operator != username:
+        raise PermissionDenied(_("操作人必须与当前认证用户一致"))
+
+
 class EngineTenantScopeMixin:
-    """Engine 用户操作经 Interface 授权；内部请求仍绑定传入的空间。"""
+    """Engine 用户操作经 Interface 授权；多租户内部请求同时绑定空间与租户。"""
 
     @staticmethod
     def _admin_cross_space_compat(request):
@@ -113,22 +192,37 @@ class EngineTenantScopeMixin:
             and request.headers.get(settings.APP_INTERNAL_FROM_SUPERUSER_HEADER_KEY) == "1"
         )
 
+    @staticmethod
+    def _internal_tenant_id(request):
+        tenant_id = request.headers.get(settings.APP_INTERNAL_TENANT_ID_HEADER_KEY)
+        if not isinstance(tenant_id, str) or not tenant_id.strip() or len(tenant_id) > 255:
+            raise PermissionDenied(_("模块调用缺少有效的租户 ID"))
+        return tenant_id
+
     def check_permissions(self, request):
         space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
         admin_cross_space = self._admin_cross_space_compat(request)
+        tenant_id = None
         if settings.ENABLE_MULTI_TENANT_MODE:
             token = getattr(request, "app_internal_token", None)
             if not token or token != settings.APP_INTERNAL_TOKEN:
                 raise PermissionDenied(_("多租户 Engine 接口仅接受已认证的模块调用"))
             if not space_id or not str(space_id).isdigit():
                 raise PermissionDenied(_("模块调用缺少有效的空间 ID"))
+            tenant_id = self._internal_tenant_id(request)
         if space_id and space_id != "0" and not admin_cross_space:
-            sources = [request.query_params, request.data]
-            if isinstance(request.data.get("config"), dict):
-                sources.append(request.data["config"])
-            for data in sources:
-                if data.get("space_id") is not None and str(data["space_id"]) != str(space_id):
+            data = getattr(request, "data", {})
+            sources = [getattr(request, "query_params", {}), data]
+            if hasattr(data, "get") and isinstance(data.get("config"), dict):
+                sources.append(data["config"])
+            for source in sources:
+                if not hasattr(source, "get"):
+                    continue
+                if source.get("space_id") is not None and str(source["space_id"]) != str(space_id):
                     raise PermissionDenied(_("请求空间与内部调用空间不一致"))
+                if tenant_id is not None and source.get("tenant_id") is not None:
+                    if str(source["tenant_id"]) != tenant_id:
+                        raise PermissionDenied(_("请求租户与内部调用租户不一致"))
         super().check_permissions(request)
 
     def get_queryset(self):
@@ -138,10 +232,20 @@ class EngineTenantScopeMixin:
         # 单租户下也必须按内部调用空间收敛；space_id=0 是平台级默认配置查询，
         # 保留全局读取能力，其余请求一律绑定到调用空间。
         space_id = self.request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            if not space_id or space_id == "0" or not str(space_id).isdigit():
+                raise PermissionDenied(_("模块调用缺少有效的空间 ID"))
         if space_id and space_id != "0":
             if not str(space_id).isdigit():
                 raise PermissionDenied(_("模块调用缺少有效的空间 ID"))
             fields = {field.name for field in queryset.model._meta.fields}
             lookup = "space_id" if "space_id" in fields else "config__space_id"
             queryset = queryset.filter(**{lookup: int(space_id)})
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            tenant_id = self._internal_tenant_id(self.request)
+            fields = {field.name for field in queryset.model._meta.fields}
+            if "tenant_id" in fields:
+                queryset = queryset.filter(tenant_id=tenant_id)
+            elif "config" in fields:
+                queryset = queryset.filter(config__tenant_id=tenant_id)
         return queryset

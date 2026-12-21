@@ -35,6 +35,8 @@ from bkflow.space.credential import CredentialDispatcher
 from bkflow.space.exceptions import SpaceNotExists
 from bkflow.utils.models import CommonModel, SecretSingleJsonField
 
+GLOBAL_SPACE_TENANT_ID = "system"
+
 
 class SpaceCreateType(Enum):
     # 通过API创建
@@ -47,7 +49,7 @@ class SpaceManager(models.Manager):
     MAX_SPACE_NUM_PER_APP = env.MAX_SPACE_NUM_PER_APP
 
     def is_app_code_reach_limit(self, app_code):
-        return self.filter(app_code=app_code).count() > self.MAX_SPACE_NUM_PER_APP
+        return self.filter(app_code=app_code).count() >= self.MAX_SPACE_NUM_PER_APP
 
 
 class Space(CommonModel):
@@ -93,6 +95,19 @@ class Space(CommonModel):
 
 
 class SpaceConfigManager(models.Manager):
+    def _validate_global_superusers(self, space_id, configs):
+        if not isinstance(configs, dict) or "superusers" not in configs:
+            return
+        from django.conf import settings
+
+        if not settings.ENABLE_MULTI_TENANT_MODE:
+            return
+        space = Space.objects.filter(id=space_id).only("tenant_mode").first()
+        if space is not None and space.tenant_mode == "global":
+            from bkflow.space.tenant import validate_global_space_superusers
+
+            validate_global_space_superusers(configs["superusers"])
+
     def get_space_ids_of_superuser(self, username):
         if not isinstance(username, str) or not username:
             return []
@@ -160,6 +175,7 @@ class SpaceConfigManager(models.Manager):
 
     def create_space_config(self, space_id: int, data: dict):
         value_type = SpaceConfigHandler.get_config(data["name"]).value_type
+        self._validate_global_superusers(space_id, {data["name"]: data.get("json_value")})
 
         # 两种情况处理 不是引用类型 直接创建
         if value_type != SpaceConfigValueType.REF.value:
@@ -177,6 +193,9 @@ class SpaceConfigManager(models.Manager):
 
     def update_space_config(self, space_id: int, data: dict, instance):
         value_type = SpaceConfigHandler.get_config(data["name"]).value_type
+        self._validate_global_superusers(
+            space_id, {data["name"]: data.get("json_value", data.get("text_value", instance.json_value))}
+        )
         with transaction.atomic():
             # 这里事务先执行本地 DB 修改 可以保证如果 api 调用失败能够回滚不产生脏数据
             for attr, value in data.items():
@@ -205,6 +224,7 @@ class SpaceConfigManager(models.Manager):
                     raise APIResponseError(resp["message"])
 
     def batch_update(self, space_id: int, configs: dict):
+        self._validate_global_superusers(space_id, configs)
         existing_space_configs = list(self.filter(space_id=space_id, name__in=list(configs.keys())))
         existing_space_config_keys = [space_config.name for space_config in existing_space_configs]
         for existing_space_config in existing_space_configs:

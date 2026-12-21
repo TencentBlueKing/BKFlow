@@ -19,16 +19,19 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
+from django.conf import settings
+
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.template.models import Template
+from bkflow.template.tenant import is_template_readable
 
 logger = logging.getLogger("root")
 
 
-def _task_detail(space_id, task_id):
+def _task_detail(space_id, task_id, tenant_id=None):
     """引擎资源不可读取时拒绝匹配，不将边界异常变成放行。"""
     try:
-        result = TaskComponentClient(space_id=space_id).get_task_detail(task_id)
+        result = TaskComponentClient(space_id=space_id, tenant_id=tenant_id).get_task_detail(task_id)
     except Exception:
         logger.warning("[resource_matching] Failed to get task detail, space_id=%s, task_id=%s", space_id, task_id)
         return None
@@ -37,14 +40,26 @@ def _task_detail(space_id, task_id):
     return result["data"]
 
 
-def _matches_task_ancestor(grant, space_id, task_id):
+def _task_matches_tenant(task, space_id, tenant_id):
+    """多租户下任务详情必须属于当前租户及当前空间。"""
+    if task is None:
+        return False
+    task_space_id = task.get("space_id")
+    if task_space_id is not None and str(task_space_id) != str(space_id):
+        return False
+    if not tenant_id or not settings.ENABLE_MULTI_TENANT_MODE:
+        return True
+    return task.get("tenant_id") == tenant_id
+
+
+def _matches_task_ancestor(grant, space_id, task_id, tenant_id=None):
     """沿目标任务的父链向上匹配，重复节点或失败时有限终止。"""
     visited = set()
     current = str(task_id)
     while current not in visited:
         visited.add(current)
-        task = _task_detail(space_id, current)
-        if task is None:
+        task = _task_detail(space_id, current, tenant_id)
+        if task is None or not _task_matches_tenant(task, space_id, tenant_id):
             return False
         parent = task.get("parent_task_info")
         if not isinstance(parent, dict) or parent.get("task_id") is None:
@@ -55,13 +70,13 @@ def _matches_task_ancestor(grant, space_id, task_id):
     return False
 
 
-def _matches_scope(grant, space_id, resource_id, target_resource_type, is_composite):
+def _matches_scope(grant, space_id, resource_id, target_resource_type, is_composite, tenant_id=None):
     """按明确目标类型匹配 scope；旧内部调用保留模板优先回退。"""
     if target_resource_type is None:
         if is_composite:
             return False
         if grant.resource_id == str(resource_id):
-            return True
+            return _matches_direct_resource(grant, space_id, resource_id, tenant_id)
     elif target_resource_type not in {"TASK", "TEMPLATE"}:
         return False
     parts = grant.resource_id.split("_", 1)
@@ -70,27 +85,49 @@ def _matches_scope(grant, space_id, resource_id, target_resource_type, is_compos
     scope_type, scope_value = parts
     if target_resource_type in {None, "TEMPLATE"}:
         try:
-            template = Template.objects.get(id=resource_id, space_id=space_id)
+            template = Template.objects.get(id=resource_id, space_id=space_id, is_deleted=False)
         except (Template.DoesNotExist, ValueError, TypeError):
             if target_resource_type == "TEMPLATE":
                 return False
         else:
+            if tenant_id and settings.ENABLE_MULTI_TENANT_MODE:
+                if not is_template_readable(template, tenant_id):
+                    return False
             return template.scope_type == scope_type and template.scope_value == scope_value
-    task = _task_detail(space_id, resource_id)
-    if task is None:
-        return False
-    task_space_id = task.get("space_id")
-    if task_space_id is not None and str(task_space_id) != str(space_id):
+    task = _task_detail(space_id, resource_id, tenant_id)
+    if task is None or not _task_matches_tenant(task, space_id, tenant_id):
         return False
     return task.get("scope_type") == scope_type and task.get("scope_value") == scope_value
 
 
-def matches_resource(grant, space_id, resource_id, target_resource_type=None, is_composite=False) -> bool:
+def _matches_direct_resource(grant, space_id, resource_id, tenant_id=None):
+    """直接资源 ID 匹配前校验实际资源归属，避免同 ID 跨租户碰撞。"""
+    if not tenant_id or not settings.ENABLE_MULTI_TENANT_MODE:
+        return grant.resource_id == str(resource_id)
+    if grant.resource_type == "TEMPLATE":
+        try:
+            template = Template.objects.get(id=resource_id, space_id=space_id, is_deleted=False)
+        except (Template.DoesNotExist, ValueError, TypeError):
+            return False
+        return is_template_readable(template, tenant_id)
+    if grant.resource_type == "TASK":
+        task = _task_detail(space_id, resource_id, tenant_id)
+        return _task_matches_tenant(task, space_id, tenant_id)
+    return grant.resource_id == str(resource_id)
+
+
+def matches_resource(
+    grant, space_id, resource_id, target_resource_type=None, is_composite=False, tenant_id=None
+) -> bool:
     """匹配一项完整授权的资源范围，不合并不同明细的资源与动作。"""
     if grant.resource_type == "SCOPE":
-        return _matches_scope(grant, space_id, resource_id, target_resource_type, is_composite)
+        return _matches_scope(grant, space_id, resource_id, target_resource_type, is_composite, tenant_id=tenant_id)
     if grant.resource_id == str(resource_id):
+        if target_resource_type == "TASK" and grant.resource_type == "TASK":
+            return _matches_direct_resource(grant, space_id, resource_id, tenant_id)
+        if target_resource_type == "TEMPLATE" and grant.resource_type == "TEMPLATE":
+            return _matches_direct_resource(grant, space_id, resource_id, tenant_id)
         return True
     if grant.resource_type == "TASK":
-        return _matches_task_ancestor(grant, space_id, resource_id)
+        return _matches_task_ancestor(grant, space_id, resource_id, tenant_id=tenant_id)
     return False
