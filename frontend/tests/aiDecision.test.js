@@ -52,15 +52,28 @@ assert.strictEqual(state.gateways.ordinary.conditions.normal.evaluate, '1 == 1')
 
 const { graphToJson } = load('utils/graphJson.js');
 const cells = graphToJson({
-  locations: ['decision', 'ordinary'].map(id => ({ id, type: 'branchgateway' })),
+  locations: [
+    { id: 'decision', type: 'branchgateway', width: 188, height: 52 },
+    { id: 'ordinary', type: 'branchgateway' },
+    { id: 'task', type: 'tasknode' },
+  ],
   activities: {},
   gateways: state.gateways,
   lines: [],
 });
 assert.strictEqual(cells[0].data.isDecision, true);
-assert.deepStrictEqual(cells[0].size, { width: 188, height: 52 });
+assert.strictEqual(cells[0].data.type, 'branch-gateway');
+assert.deepStrictEqual(cells[0].size, cells[2].size);
+assert.deepStrictEqual(cells[0].size, { width: 154, height: 54 });
 assert.deepStrictEqual(cells[1].size, { width: 34, height: 34 });
 assert.strictEqual(cells[1].data.isDecision, undefined);
+
+const task = createLoader({ '@/constants/index.js': {} })('components/canvas/ProcessCanvas/components/nodes/task.vue').default;
+const header = node => task.computed.header.call({ node });
+assert.strictEqual(header({ stage_name: '检查' }), '检查');
+assert.strictEqual(header({ isDecision: true, name: 'AI 决策' }), '');
+assert.strictEqual(header({ isDecision: true, name: '故障分析' }), 'AI 决策');
+assert.strictEqual(header({ isDecision: true, status: 'FAILED', decisionPhase: '选路失败' }), '选路失败');
 
 const ui = createLoader({ './ExecuteInfo/NodeLog.vue': {} });
 const config = ui('views/template/TemplateEdit/AiDecisionConfig.vue').default;

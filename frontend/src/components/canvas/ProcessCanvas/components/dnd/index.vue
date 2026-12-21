@@ -37,7 +37,6 @@
   import Guide from '@/utils/guide.js';
   import dom from '@/utils/dom.js';
   import i18n from '@/config/i18n/index.js';
-  import { decisionSize } from '@/utils/graphJson.js';
   import decisionIcon from '@/assets/images/ai-decision.svg';
   import subcanvasIcon from '@/assets/images/subcanvas-node-icon.svg';
 
@@ -246,7 +245,7 @@
         if (data.type === 'ai-decision') {
           Object.assign(data, { type: 'branch-gateway', isDecision: true, name: this.$t('AI 决策') });
         }
-        const isRectShape = ['task', 'subflow'].includes(data.type);
+        const isRectShape = data.isDecision || ['task', 'subflow'].includes(data.type);
         const isLoopShape = data.type === 'SubCanvas';
         // 该 node 为拖拽的节点，默认也是放置到画布上的节点，可以自定义任何属性
         let node;
@@ -275,9 +274,7 @@
         } else {
           let width = 34;
           let height = 34;
-          if (data.isDecision) {
-            ({ width, height } = decisionSize);
-          } else if (isRectShape) {
+          if (isRectShape) {
             width = 154;
             height = 54;
           }

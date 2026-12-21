@@ -328,7 +328,6 @@
             if (content) {
               const conditionDom = document.createElement('div');
               conditionDom.classList.add('branch-condition');
-              if (label.decision_key) conditionDom.classList.add('decision-branch');
               if (label.isDefault) {
                 conditionDom.classList.add('default-branch');
               }
@@ -1993,7 +1992,7 @@
             textDom.style.padding = '0 6px';
             document.body.appendChild(textDom);
             let { width = 0 } = textDom.getBoundingClientRect();
-            if (conditionInfo.decision_key) width = Math.max(86, Math.ceil(width) + 16);
+            if (conditionInfo.decision_key) width = Math.ceil(width) + 2;
             width = width > 60 ? width : 60;
             width = width > 112 ? 112 : width;
             document.body.removeChild(textDom);
@@ -2762,12 +2761,6 @@
       overflow: hidden;
       &:hover {
         border-color: #3a84ff;
-      }
-      &.decision-branch {
-        border-radius: 14px;
-        color: #805b29;
-        background: #fffaf1;
-        border-color: #dfceaf;
       }
       &.default-branch {
         background: #f0f1f5;

@@ -82,7 +82,6 @@
   import { uuid } from '@/utils/uuid.js';
   import { mapState } from 'vuex';
   import utilsTools from '@/utils/tools.js';
-  import { decisionSize } from '@/utils/graphJson.js';
   import decisionIcon from '@/assets/images/ai-decision.svg';
   import subcanvasIcon from '@/assets/images/subcanvas-node-icon.svg';
   export default {
@@ -264,7 +263,7 @@
         const isLoopGroupCurrNode = currLoc.type === 'SubCanvas';
         const isLoopGroupAppendNode = type === 'SubCanvas';
         // 循环流节点宽度自适应，需根据实际宽度偏移
-        let xOffset = currLoc.data.isDecision ? decisionSize.width + 100 : 200;
+        let xOffset = currLoc.data.isDecision ? this.getNodeInstance(currLoc.id).getSize().width + 100 : 200;
         if (isLoopGroupCurrNode) xOffset = this.getNodeInstance(currLoc.id).getSize().width + 200;
         // 判断当前节点是否在分组内（子节点），需要将新节点也加入同一分组
         let loopGroupParent = null;
@@ -280,10 +279,10 @@
           }
         }
         let currNodeHeight = 54;
-        if (isGatewayCurrNode) currNodeHeight = currLoc.data.isDecision ? decisionSize.height : 34;
+        if (isGatewayCurrNode && !currLoc.data.isDecision) currNodeHeight = 34;
         else if (isLoopGroupCurrNode) currNodeHeight = 158;
         let appendNodeHeight = 54;
-        if (isGatewayAppendNode) appendNodeHeight = isDecision ? decisionSize.height : 34;
+        if (isGatewayAppendNode && !isDecision) appendNodeHeight = 34;
         else if (isLoopGroupAppendNode) appendNodeHeight = 158;
         // 计算新节点的位置
         const location = {
@@ -407,8 +406,7 @@
        * @param {String} type 新节点类型
        */
       nodeSize(type, isDecision) {
-        if (isDecision) return decisionSize;
-        return ['task', 'tasknode', 'subflow', 'SubProcess'].includes(type)
+        return isDecision || ['task', 'tasknode', 'subflow', 'SubProcess'].includes(type)
           ? { width: 154, height: 54 } : { width: 34, height: 34 };
       },
       adjustNewNodePosition(location, type, isDecision) {
