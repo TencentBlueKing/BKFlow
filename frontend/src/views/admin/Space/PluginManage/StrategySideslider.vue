@@ -327,6 +327,7 @@ export default {
         this.baseline = tools.deepClone(this.draft);
       } catch (e) {
         console.warn(e);
+        this.draft = this.normalizeStrategy({}, this.emptyCondition);
         this.baseline = null;
       } finally {
         this.strategyLoading = false;
