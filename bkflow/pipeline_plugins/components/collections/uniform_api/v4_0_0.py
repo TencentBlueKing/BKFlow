@@ -192,6 +192,7 @@ class UniformAPIService(V3UniformAPIService):
         space_infos_params = {
             "space_id": space_id,
             "config_names": "uniform_api,credential,api_gateway_credential_name",
+            "tenant_id": get_task_tenant_id(parent_data),
         }
         if scope_type and scope_id:
             space_infos_params["scope"] = f"{scope_type}_{scope_id}"
@@ -357,6 +358,7 @@ class UniformAPIService(V3UniformAPIService):
         space_infos_params = {
             "space_id": space_id,
             "config_names": "uniform_api,credential,api_gateway_credential_name",
+            "tenant_id": get_task_tenant_id(parent_data),
         }
         if scope_type and scope_id:
             space_infos_params["scope"] = f"{scope_type}_{scope_id}"

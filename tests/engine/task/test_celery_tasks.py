@@ -155,7 +155,7 @@ class TestAutoRetryNode:
 
         # 创建任务实例
         task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
-        node_id = "node_1"
+        node_id = next(iter(task_instance.execution_data["activities"]))
         retry_times = 0
 
         # Mock redis - 需要是 Redis 实例以通过 redis_inst_check 装饰器
@@ -262,7 +262,7 @@ class TestAutoRetryNode:
         from redis.client import Redis
 
         task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
-        node_id = "node_1"
+        node_id = next(iter(task_instance.execution_data["activities"]))
 
         # Mock redis - 需要是 Redis 实例以通过 redis_inst_check 装饰器
         mock_redis_instance = MagicMock(spec=Redis)

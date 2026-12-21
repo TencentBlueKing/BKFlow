@@ -141,7 +141,11 @@ class UniformAPIService(BKFlowBaseService):
         scope_type, scope_id = parent_data.get_one_of_inputs("task_scope_type"), parent_data.get_one_of_inputs(
             "task_scope_value"
         )
-        space_infos_params = {"space_id": space_id, "config_names": "uniform_api,credential"}
+        space_infos_params = {
+            "space_id": space_id,
+            "config_names": "uniform_api,credential",
+            "tenant_id": get_task_tenant_id(parent_data),
+        }
         if scope_type and scope_id:
             space_infos_params["scope"] = f"{scope_type}_{scope_id}"
         self.logger.info(f"get_space_info params: {space_infos_params}")
@@ -278,7 +282,11 @@ class UniformAPIService(BKFlowBaseService):
         scope_type, scope_id = parent_data.get_one_of_inputs("task_scope_type"), parent_data.get_one_of_inputs(
             "task_scope_value"
         )
-        space_infos_params = {"space_id": space_id, "config_names": "uniform_api,credential"}
+        space_infos_params = {
+            "space_id": space_id,
+            "config_names": "uniform_api,credential",
+            "tenant_id": get_task_tenant_id(parent_data),
+        }
         if scope_type and scope_id:
             space_infos_params["scope"] = f"{scope_type}_{scope_id}"
         self.logger.info(f"get_space_info params: {space_infos_params}")

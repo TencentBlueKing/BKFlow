@@ -86,6 +86,9 @@ class SubcanvasPluginService(LoopBaseService):
         interface_client.broadcast_task_events(
             data={
                 "space_id": task_instance.space_id,
+                "tenant_id": task_instance.tenant_id if settings.ENABLE_MULTI_TENANT_MODE else None,
+                "template_id": task_instance.template_id,
+                "task_id": task_instance.id,
                 "event": WebhookEventType.TASK_CREATE.value,
                 "extra_info": {
                     "task_id": task_instance.id,

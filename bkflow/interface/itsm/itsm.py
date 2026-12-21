@@ -82,7 +82,7 @@ def _get_common_data(request):
     serializer = ITSMViewRequestSerializer(data=data)
     serializer.is_valid(raise_exception=True)
     serializer_data = serializer.data
-    ensure_space_tenant(request, serializer_data["space_id"])
+    tenant_id = ensure_space_tenant(request, serializer_data["space_id"])
 
     # 判断是否是拒绝，如果是拒绝并且没有填写备注则失败
     if not serializer_data["is_passed"] and not serializer_data["message"]:
@@ -90,7 +90,7 @@ def _get_common_data(request):
 
     # 通过 TaskComponentClient 获取当前任务节点详情
     operator = request.user.username
-    task_client = TaskComponentClient(space_id=serializer_data["space_id"])
+    task_client = TaskComponentClient(space_id=serializer_data["space_id"], tenant_id=tenant_id)
     task_detail = task_client.get_task_detail(task_id=serializer_data["task_id"])
     if not task_detail.get("result") or str((task_detail.get("data") or {}).get("space_id")) != str(
         serializer_data["space_id"]

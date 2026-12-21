@@ -87,7 +87,11 @@ class UniformAPIService(BKFlowBaseService):
         # 获取apigw的凭证
         interface_client = InterfaceModuleClient()
         space_infos_result = interface_client.get_space_infos(
-            {"space_id": space_id, "config_names": "uniform_api,credential"}
+            {
+                "space_id": space_id,
+                "config_names": "uniform_api,credential",
+                "tenant_id": get_task_tenant_id(parent_data),
+            }
         )
         if not space_infos_result["result"]:
             message = handle_plain_log(
