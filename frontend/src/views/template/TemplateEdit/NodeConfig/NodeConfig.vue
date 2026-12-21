@@ -265,6 +265,7 @@
                   :is-third-party="isThirdParty"
                   :is-view-mode="isViewMode"
                   :uniform-outputs="uniformOutputs"
+                  :output-schema="outputSchema"
                   :loop-outputs-key="basicInfo.loopConfig ? (basicInfo.loopConfig.outputs_key || '') : ''"
                   @hookChange="onHookChange"
                   @outputsHookChange="onOutputsHookChange"
@@ -407,6 +408,7 @@
         inputsParamValue: {}, // 输入参数值
         inputsRenderConfig: {}, // 输入参数是否配置渲染豁免
         outputs: [], // 输出参数
+        outputSchema: null,
         uniformOutputs: [], // api插件输出参数
         subflowForms: {}, // 子流程输入参数
         formsNotReferred: {}, // 未被子流程引用的全局变量
@@ -853,6 +855,7 @@
         this.inputs = [];
         this.outputs = [];
         this.uniformOutputs = [];
+        this.outputSchema = null;
         this.apiInputs = [];
         this.inputsRenderConfig = {};
         try {
@@ -939,6 +942,7 @@
             const detailState = buildUniformApiDetailState(result.detail, currentBasicInfo);
             this.apiInputs = Array.isArray(result.detail.inputs) ? result.detail.inputs : [];
             this.uniformOutputs = Array.isArray(result.detail.outputs) ? result.detail.outputs : [];
+            this.outputSchema = result.detail.output_schema || null;
             this.outputs = [...this.uniformOutputs];
             this.updateBasicInfo(detailState);
             return result.input;

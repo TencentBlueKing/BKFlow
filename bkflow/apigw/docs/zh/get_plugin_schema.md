@@ -52,6 +52,9 @@ GET
 | data.inputs[].required | bool | 是否必填 |
 | data.inputs[].description | string | 参数描述 |
 | data.outputs | array | 输出参数列表 |
+| data.outputs[].description | string | 字段说明，兼容提供方的 `desc` |
+| data.outputs[].schema | object | 原始字段定义，可包含子属性、数组元素及其说明 |
+| data.output_schema | object | V4 提供方声明的完整输出结构。本地 `$ref` 按此文档解析，包括 `definitions` 和 `$defs`。 |
 
 `uniform_api v4.0.0` 开放插件若不可用或未开启，将返回失败信息，不返回 schema。存量 V2/V3 不套用这套校验。
 
@@ -116,7 +119,19 @@ curl -X GET 'http://{host}/space/1/get_plugin_schema/?plugin_id=open_plugin_001&
         "wrapper_version": "v4.0.0",
         "description": "执行标准运维作业",
         "inputs": [],
-        "outputs": []
+        "outputs": [
+            {
+                "key": "job_inst_id",
+                "name": "JOB 任务 ID",
+                "type": "int",
+                "description": "作业平台实例 ID",
+                "schema": {"type": "int", "description": "作业平台实例 ID"}
+            }
+        ],
+        "output_schema": {
+            "type": "object",
+            "properties": {"job_inst_id": {"type": "int", "description": "作业平台实例 ID"}}
+        }
     }
 }
 ```

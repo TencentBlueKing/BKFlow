@@ -148,6 +148,7 @@ class UniformAPIClient(ApigwClientMixin, HttpRequestMixin):
                 # v4.0.0 协议：要求完整的插件元信息；polling 缺省或空对象表示不轮询，非空时校验完整性
                 "properties": {
                     "wrapper_version": {"enum": ["v4.0.0"]},
+                    "output_schema": {"type": "object"},
                     "polling": {
                         "type": "object",
                         "anyOf": [

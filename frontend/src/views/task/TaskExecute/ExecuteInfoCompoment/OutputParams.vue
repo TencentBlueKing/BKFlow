@@ -53,7 +53,14 @@
             v-for="(output, index) in outputsInfo"
             :key="index">
             <td class="output-name">
-              {{ getOutputName(output) }}
+              <output-field-name
+                v-if="outputMetadata && output.key === 'data'"
+                :name="getOutputName(output)"
+                :fields="outputMetadata.fields"
+                :root="outputMetadata.root" />
+              <template v-else>
+                {{ getOutputName(output) }}
+              </template>
             </td>
             <td class="output-key">
               {{ output.key }}
@@ -101,6 +108,7 @@
 </template>
 
 <script>
+  import OutputFieldName from '@/components/common/OutputFieldName.vue';
   import VueJsonPretty from 'vue-json-pretty';
   import NoData from '@/components/common/base/NoData.vue';
   import FullCodeEditor from '@/components/common/FullCodeEditor.vue';
@@ -110,6 +118,7 @@
   import tools from '@/utils/tools.js';
   export default {
     components: {
+      OutputFieldName,
       VueJsonPretty,
       NoData,
       FullCodeEditor,
@@ -121,6 +130,7 @@
         type: Boolean,
         default: false,
       },
+      outputMetadata: { type: Object, default: null },
       outputs: {
         type: Array,
         default: () => ([]),

@@ -44,7 +44,8 @@ GET
 | data[].description | string | 插件描述 |
 | data[].group_name | string | 分组名称 |
 | data[].inputs | array | 输入参数列表（with_detail=true 时返回） |
-| data[].outputs | array | 输出参数列表（with_detail=true 时返回） |
+| data[].outputs | array | 输出参数列表（with_detail=true 时返回），每项可含原始字段定义 `schema` 和说明 `description` |
+| data[].output_schema | object | V4 完整输出结构，含本地引用所需的定义（with_detail=true 且提供方已声明时返回） |
 
 `uniform_api v4.0.0` 开放插件额外受空间开关控制：插件必须已在当前空间开启，未开启的 V4 插件不会出现在列表中。存量 V2/V3 不走这套开关。
 

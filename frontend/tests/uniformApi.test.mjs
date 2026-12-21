@@ -813,9 +813,13 @@ async function main() {
       schema_protocol_version: 'open_plugin_snapshot.v1',
       plugin_code: 'job_execute_task',
       inputs: [{ name: 'bk_biz_id' }],
+      outputs: [{ key: 'hosts', schema: { items: { $ref: '#/$defs/Host' } } }],
+      output_schema: { $defs: { Host: { description: '主机' } } },
     });
     assert.equal(detail.plugin_code, 'job_execute_task');
     assert.equal(detail.forms.input, null);
+    assert.equal(detail.outputs[0].schema.items.$ref, '#/$defs/Host');
+    assert.equal(detail.output_schema.$defs.Host.description, '主机');
   });
 
   test('disablePluginFormFields updates array and object sections without throwing', () => {

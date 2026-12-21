@@ -184,12 +184,11 @@
             :label="$t('名称')"
             :width="180"
             prop="name">
-            <p
-              slot-scope="props"
-              v-bk-tooltips="props.row.description"
-              class="output-name">
-              {{ props.row.name }}
-            </p>
+            <output-field-name
+              slot-scope="{ row }"
+              :name="row.name"
+              :fields="[row.field]"
+              :root="outputSchema" />
           </bk-table-column>
           <bk-table-column
             label="KEY"
@@ -231,6 +230,7 @@
 </template>
 
 <script>
+  import OutputFieldName from '@/components/common/OutputFieldName.vue';
   import i18n from '@/config/i18n/index.js';
   import { mapState, mapActions } from 'vuex';
   import tools from '@/utils/tools.js';
@@ -250,6 +250,7 @@
 
   export default {
     components: {
+      OutputFieldName,
       RenderForm,
       JsonschemaInputParams,
       NoData,
@@ -311,6 +312,7 @@
         templateConfig: {},
         inputs: [],
         outputs: [],
+        outputSchema: null,
         hooked: {},
         option: {
           showGroup: false,
@@ -701,6 +703,7 @@
        * 加载标准插件表单配置项文件
        */
       async getAtomConfig(config) {
+        this.outputSchema = null;
         const { plugin, version, classify, name, isThird } = config;
         this.pluginFormRequestId += 1;
         const requestId = this.pluginFormRequestId;
@@ -735,6 +738,7 @@
             });
             if (this.isDestroyed || requestId !== this.pluginFormRequestId) return null;
             this.outputs = result.detail.outputs || [];
+            this.outputSchema = result.detail.output_schema || null;
             return result.input;
           }
           // api插件输入输出
@@ -917,7 +921,7 @@
             key: param.key,
             varKey: hookedKey || param.key,
             name: param.name,
-            description: param.schema ? param.schema.description : '--',
+            field: param,
             version: param.version,
             status: param.status,
             hooked: !!hookedKey,
@@ -1044,15 +1048,6 @@
         border: 1px solid #dcdee5;
         border-radius: 2px;
       }
-    }
-    .output-name {
-        display: inline-block;
-        max-width: 100%;
-        border-bottom: 1px dashed #979ba5;
-        cursor: default;
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
     }
     .hook-icon-wrap {
         position: absolute;

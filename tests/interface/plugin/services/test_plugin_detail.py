@@ -41,6 +41,7 @@ EXPECTED_DETAIL_KEYS = {
     "description",
     "inputs",
     "outputs",
+    "output_schema",
     "credentials",
     "forms",
     "form_schema",
@@ -732,7 +733,10 @@ class TestUniformApiDetailAdapter:
             "bk_app_code": "bkflow",
             "bk_app_secret": "secret",
         }
-        client_cls.return_value.request.return_value = uniform_result(data=uniform_detail_data())
+        root = {"properties": {"hosts": {"type": "array", "description": "成功主机"}}}
+        client_cls.return_value.request.return_value = uniform_result(
+            data=uniform_detail_data(output_schema=root, outputs=[{"key": "hosts", "name": "主机"}])
+        )
 
         detail = service.get_detail(
             plugin_type="uniform_api",
@@ -750,6 +754,9 @@ class TestUniformApiDetailAdapter:
         assert detail["forms"] == uniform_detail_data()["forms"]
         assert detail["response_data_path"] == "data.outputs"
         assert detail["credential_key"] == "sops"
+        assert detail["output_schema"] == root
+        assert detail["outputs"][0]["schema"] == root["properties"]["hosts"]
+        assert detail["outputs"][0]["description"] == "成功主机"
         get_credential.assert_called_once_with(space_id="245", template_id="2329")
         headers_kwargs = client_cls.return_value.gen_default_apigw_header.call_args.kwargs
         assert headers_kwargs == {

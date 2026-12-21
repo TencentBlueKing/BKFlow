@@ -224,13 +224,13 @@ class PluginSchemaService:
                 "key": f.get("key", ""),
                 "name": f.get("name", ""),
                 "type": f.get("type", "string"),
-                "description": f.get("description", f.get("desc", "")),
+                "description": f.get("description") or f.get("desc", ""),
             }
             if not is_output:
                 item["required"] = f.get("required", False)
             if "default" in f:
                 item["default"] = f["default"]
-            if f.get("schema"):
+            if f.get("schema") or (is_output and f.get("schema") == {}):
                 item["schema"] = f["schema"]
             result.append(item)
         return result
@@ -488,6 +488,8 @@ class PluginSchemaService:
             "inputs": inputs,
             "outputs": outputs,
         }
+        if isinstance(meta.get("output_schema"), dict):
+            schema_result["output_schema"] = meta["output_schema"]
         cache.set(cache_key, schema_result, PLUGIN_SCHEMA_CACHE_TTL)
         return schema_result
 
@@ -645,6 +647,8 @@ class PluginSchemaService:
 
             plugin_info["inputs"] = schema.get("inputs", [])
             plugin_info["outputs"] = schema.get("outputs", [])
+            if "output_schema" in schema:
+                plugin_info["output_schema"] = schema["output_schema"]
             if schema.get("description") and not plugin_info.get("description"):
                 plugin_info["description"] = schema["description"]
             if schema.get("version") and not plugin_info.get("version"):
