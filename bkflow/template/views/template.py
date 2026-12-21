@@ -32,6 +32,7 @@ from drf_yasg.utils import swagger_auto_schema
 from rest_framework import mixins
 from rest_framework import serializers as drf_serializers
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 from webhook.api import verify_webhook_endpoint
@@ -49,7 +50,6 @@ from bkflow.constants import (
     TemplateOperationSource,
     TemplateOperationType,
     WebhookEventType,
-    WebhookScopeType,
 )
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.contrib.operation_record.decorators import record_operation
@@ -71,7 +71,7 @@ from bkflow.space.credential.scope_validator import filter_credentials_by_scope
 from bkflow.space.exceptions import SpaceConfigDefaultValueNotExists
 from bkflow.space.models import Credential, SpaceConfig
 from bkflow.space.permissions import SpaceSuperuserPermission
-from bkflow.space.tenant import TenantScopeMixin, ensure_space_tenant
+from bkflow.space.tenant import TenantScopeMixin, ensure_space_management_permission, ensure_space_tenant
 from bkflow.space.utils import build_default_pipeline_tree_with_space_id
 from bkflow.template.exceptions import AnalysisConstantsRefException
 from bkflow.template.models import (
@@ -110,6 +110,19 @@ from bkflow.template.serializers.template import (
     TemplateUpdateLabelSerializer,
     WebhookConfigQuerySerializer,
 )
+from bkflow.template.tenant import (
+    ensure_template_writable,
+    get_space_or_none,
+    get_task_notify_config,
+    get_template_read_pipeline_tree,
+    get_valid_published_snapshot,
+    is_shared_system_template,
+    is_template_readable,
+    public_template_fields,
+    resolve_template_tenant_id,
+    validate_template_references,
+    writable_templates,
+)
 from bkflow.template.utils import analysis_pipeline_constants_ref
 from bkflow.utils.mixins import BKFLOWCommonMixin, BKFLOWNoMaxLimitPagination
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
@@ -118,10 +131,15 @@ from bkflow.utils.pipeline import (
     replace_subprocess_version,
 )
 from bkflow.utils.ssl import resolve_outbound_ssl_verify
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.validate import OutboundCallbackValidator
 from bkflow.utils.version import bump_custom
 from bkflow.utils.views import AdminModelViewSet, SimpleGenericViewSet, UserModelViewSet
-from bkflow.utils.webhook import clear_scope_webhooks
+from bkflow.utils.webhook import (
+    build_task_event_scopes,
+    build_template_event_scopes,
+    clear_scope_webhooks,
+)
 
 logger = logging.getLogger("root")
 
@@ -184,14 +202,17 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
 
         serializer = self.get_serializer(page if page is not None else queryset, many=True)
         data = []
-        has_trigger_template_ids = set(Trigger.objects.all().values_list("template_id", flat=True))
+        tenant_id = resolve_internal_tenant_id(request)
         template_ids = [obj["id"] for obj in serializer.data]
+        has_trigger_template_ids = set(
+            Trigger.objects.filter(template_id__in=template_ids).values_list("template_id", flat=True)
+        )
         templates_labels = TemplateLabelRelation.objects.fetch_objects_labels(template_ids)
         for template in serializer.data:
-            if template["id"] in has_trigger_template_ids:
-                template["has_interval_trigger"] = True
+            if tenant_id and template.get("tenant_id") == "system" and tenant_id != "system":
+                template = public_template_fields(template)
             else:
-                template["has_interval_trigger"] = False
+                template["has_interval_trigger"] = template["id"] in has_trigger_template_ids
             template["labels"] = templates_labels.get(template["id"], [])
             data.append(template)
         if page is not None:
@@ -214,7 +235,12 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
             else:
                 snapshot = TemplateSnapshot.create_snapshot(pipeline_tree, username, "1.0.0")
             template = Template.objects.create(
-                **ser.validated_data, snapshot_id=snapshot.id, space_id=space_id, updated_by=username, creator=username
+                **ser.validated_data,
+                snapshot_id=snapshot.id,
+                space_id=space_id,
+                updated_by=username,
+                creator=username,
+                tenant_id=resolve_template_tenant_id(request, space_id),
             )
             snapshot.template_id = template.id
             snapshot.save(update_fields=["template_id"])
@@ -223,8 +249,12 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
 
         return Response({"result": True, "data": template.to_json()})
 
-    def update(self, request, *args, **kwargs):
-        return super().update(request, *args, **kwargs)
+    def check_object_permissions(self, request, obj):
+        super().check_object_permissions(request, obj)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_space_management_permission(request, obj.space_id)
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                ensure_template_writable(obj, resolve_internal_tenant_id(request))
 
     @swagger_auto_schema(method="POST", operation_description="创建任务", request_body=CreateTaskSerializer)
     @action(methods=["POST"], detail=False, url_path=r"create_task/(?P<space_id>\d+)")
@@ -239,6 +269,10 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
                     space_id=space_id, template_id=ser.data["template_id"]
                 )
             )
+        if settings.ENABLE_MULTI_TENANT_MODE and not is_template_readable(
+            template, ensure_space_tenant(request, template.space_id)
+        ):
+            raise ValidationError(_("模版不存在或不属于当前租户"))
         if not template.has_published_version():
             return Response(exception=True, data={"message": _("模板没有正式版本，无法创建任务")})
 
@@ -247,19 +281,16 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
         create_task_data["scope_value"] = template.scope_value
         create_task_data["space_id"] = space_id
 
-        pre_pipeline_tree = deepcopy(template.pipeline_tree)
+        task_tenant_id = ensure_space_tenant(request, template.space_id)
+        pre_pipeline_tree = deepcopy(get_template_read_pipeline_tree(template, task_tenant_id))
         flow_version_config = SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true"
         pre_pipeline_tree = replace_subprocess_version(pre_pipeline_tree, flow_version_config)
 
         PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(pre_pipeline_tree)
         create_task_data["pipeline_tree"] = pre_pipeline_tree
         create_task_data["trigger_method"] = TaskTriggerMethod.manual.name
-        DEFAULT_NOTIFY_CONFIG = {
-            "notify_type": {"fail": [], "success": []},
-            "notify_receivers": {"more_receiver": "", "receiver_group": []},
-        }
         create_task_data.setdefault("extra_info", {}).update(
-            {"notify_config": template.notify_config or DEFAULT_NOTIFY_CONFIG}
+            {"notify_config": get_task_notify_config(template, task_tenant_id)}
         )
         try:
             create_task_data["extra_info"] = OpenPluginSnapshotService.prepare_task_extra_info(
@@ -269,28 +300,34 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
                 username=request.user.username,
                 scope_type=template.scope_type,
                 scope_id=template.scope_value,
+                tenant_id=task_tenant_id,
             )
         except drf_serializers.ValidationError as error:
             detail = error.detail[0] if isinstance(error.detail, list) and error.detail else error.detail
             raise ValidationError(str(detail))
         create_task_data["extra_info"]["template_version"] = template.version
-        create_task_data["tenant_id"] = ensure_space_tenant(request, template.space_id)
-        client = TaskComponentClient(space_id=space_id)
+        create_task_data["tenant_id"] = task_tenant_id
+        client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
         result = client.create_task(create_task_data)
         if not result["result"]:
             return Response(exception=True, data=result["data"])
 
         task_data = result["data"]
+        task_extra_info = {
+            "task_id": task_data["id"],
+            "task_name": task_data["name"],
+            "template_id": task_data["template_id"],
+            "parameters": task_data["parameters"],
+            "trigger_source": TaskTriggerMethod.manual.name,
+        }
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            task_extra_info.update({"space_id": int(space_id), "tenant_id": task_tenant_id})
         event_broadcast_signal.send(
             sender=WebhookEventType.TASK_CREATE.value,
-            scopes=[(WebhookScopeType.SPACE.value, str(space_id))],
-            extra_info={
-                "task_id": task_data["id"],
-                "task_name": task_data["name"],
-                "template_id": task_data["template_id"],
-                "parameters": task_data["parameters"],
-                "trigger_source": TaskTriggerMethod.manual.name,
-            },
+            scopes=build_task_event_scopes(
+                int(space_id), task_tenant_id, template_id=task_data.get("template_id"), template=template
+            ),
+            extra_info=task_extra_info,
         )
 
         return Response(task_data)
@@ -304,22 +341,18 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
         is_full = ser.validated_data["is_full"]
         template_ids = ser.validated_data.get("template_ids") or []
 
-        # 删除关联资源（Webhook/标签/触发器/决策表探测）必须和模板删除使用同一空间范围。
-        # is_full=True 时强制以本空间当前有效模板集合为准，忽略调用方可能混入的异空间 template_ids；
-        # is_full=False 时混入异空间模板直接整体拒绝。
-        if is_full:
-            template_ids = list(
-                Template.objects.filter(space_id=space_id, is_deleted=False).values_list("id", flat=True)
-            )
-        else:
-            valid_ids = set(
-                Template.objects.filter(space_id=space_id, id__in=template_ids).values_list("id", flat=True)
-            )
-            if valid_ids != set(template_ids):
-                return Response(
-                    exception=True,
-                    data={"detail": "template does not belong to the specified space"},
-                )
+        # 固定通过校验的可写集合，后续清理不得重新展开整个空间。
+        ensure_space_management_permission(request, space_id)
+        tenant_id = resolve_internal_tenant_id(request)
+        template_scope = writable_templates(space_id, tenant_id)
+        if not is_full:
+            template_scope = template_scope.filter(id__in=template_ids)
+        valid_ids = set(template_scope.values_list("id", flat=True))
+        if not is_full and valid_ids != set(template_ids):
+            return Response(exception=True, data={"detail": "template does not belong to the specified space"})
+        template_ids = sorted(valid_ids)
+        if not template_ids:
+            return Response({"delete_num": 0})
 
         failed_data = {}
         decision_templates = list(
@@ -373,23 +406,24 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
             return Response(exception=True, data=failed_data)
 
         with transaction.atomic():
-            if is_full:
-                to_delete_qs = Template.objects.filter(space_id=space_id, is_deleted=False)
-                to_delete_ids = list(to_delete_qs.values_list("id", flat=True))
-                update_num = to_delete_qs.update(is_deleted=True)
-            else:
-                to_delete_ids = template_ids
-                update_num = Template.objects.filter(space_id=space_id, id__in=template_ids, is_deleted=False).update(
-                    is_deleted=True
-                )
+            to_delete_ids = template_ids
+            update_num = template_scope.filter(id__in=to_delete_ids).update(is_deleted=True)
+            if update_num != len(to_delete_ids):
+                raise PermissionDenied("流程归属或状态已变更，请刷新后重试")
 
             clear_result = clear_scope_webhooks([str(tid) for tid in to_delete_ids])
             if not clear_result["result"]:
                 message = clear_result["message"]
                 logger.error(message)
                 raise Exception(message)
-            trigger_ids = Trigger.objects.filter(template_id__in=to_delete_ids).values_list("id", flat=True)
-            Trigger.objects.batch_delete_by_ids(space_id=space_id, trigger_ids=list(trigger_ids), is_full=is_full)
+            trigger_ids = Trigger.objects.filter(space_id=space_id, template_id__in=to_delete_ids).values_list(
+                "id", flat=True
+            )
+            Trigger.objects.batch_delete_by_ids(
+                space_id=space_id,
+                trigger_ids=list(trigger_ids),
+                tenant_id=tenant_id,
+            )
             TemplateLabelRelation.objects.filter(template_id__in=to_delete_ids).delete()
 
         return Response({"delete_num": update_num})
@@ -412,6 +446,7 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
                 name,
                 desc,
                 copy_subprocess,
+                tenant_id=resolve_template_tenant_id(request, space_id),
             )
         except Template.DoesNotExist:
             err_msg = f"模版不存在, space_id={space_id}, template_id={template_id}"
@@ -473,6 +508,8 @@ class TemplateVersionViewSet(
             template_obj = Template.objects.get(id=instance.template_id)
         except Template.DoesNotExist:
             return Response(exception=True, data={"detail": "模板不存在"})
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(template_obj, resolve_internal_tenant_id(request))
 
         if SpaceConfig.get_config(space_id=template_obj.space_id, config_name=FlowVersioning.name) != "true":
             return Response(exception=True, data={"detail": "版本管理功能未开启，无法删除快照"})
@@ -498,6 +535,8 @@ class TemplateVersionViewSet(
             template = Template.objects.get(id=template_id)
         except Template.DoesNotExist:
             return Response(exception=True, data={"detail": "模板不存在"})
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(template, resolve_internal_tenant_id(request))
 
         # detail=False 不会触发 has_object_permission，需手动校验目标模板的编辑权限
         self.check_object_permissions(request, template)
@@ -566,6 +605,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(instance, resolve_internal_tenant_id(request))
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
@@ -578,6 +619,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     @action(detail=True, methods=["post"], url_path="update_labels")
     def update_labels(self, request, *args, **kwargs):
         template = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(template, resolve_internal_tenant_id(request))
         ser = TemplateUpdateLabelSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         label_ids = ser.validated_data["label_ids"]
@@ -669,6 +712,11 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         template = self.get_object()
         serializer = PreviewTaskTreeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if (
+            settings.ENABLE_MULTI_TENANT_MODE
+            and serializer.validated_data.get("is_draft")
+        ):
+            ensure_template_writable(template, resolve_internal_tenant_id(request))
 
         try:
             appoint_node_ids = serializer.validated_data["appoint_node_ids"]
@@ -725,6 +773,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     @action(methods=["POST"], detail=True, url_path="create_mock_task")
     def create_mock_task(self, request, *args, **kwargs):
         template = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(template, resolve_internal_tenant_id(request))
         ser = CreateMockTaskWithPipelineTreeSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
 
@@ -767,13 +817,14 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
                 username=request.user.username,
                 scope_type=template.scope_type,
                 scope_id=template.scope_value,
+                tenant_id=ensure_space_tenant(request, template.space_id),
             )
         except drf_serializers.ValidationError as error:
             detail = error.detail[0] if isinstance(error.detail, list) and error.detail else error.detail
             raise ValidationError(str(detail))
         create_task_data["tenant_id"] = ensure_space_tenant(request, template.space_id)
 
-        client = TaskComponentClient(space_id=template.space_id)
+        client = TaskComponentClient(space_id=template.space_id, tenant_id=resolve_internal_tenant_id(request))
         result = client.create_task(create_task_data)
         if not result["result"]:
             raise APIResponseError(result["message"])
@@ -799,6 +850,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     @action(methods=["GET"], detail=True, url_path="get_draft_template")
     def get_draft_template(self, request, *args, **kwargs):
         template_obj = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(template_obj, resolve_internal_tenant_id(request))
         if SpaceConfig.get_config(space_id=template_obj.space_id, config_name=FlowVersioning.name) != "true":
             return Response(exception=True, data={"message": "当前空间未开启版本管理, 无法获取草稿"})
 
@@ -843,6 +896,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     @action(methods=["POST"], detail=True, url_path="release_template")
     def release_template(self, request, *args, **kwargs):
         instance = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(instance, resolve_internal_tenant_id(request))
         if SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) != "true":
             return Response(exception=True, data={"detail": "当前空间未开启版本管理，无法发布模板"})
         ser = TemplateReleaseSerializer(data=request.data)
@@ -873,14 +928,22 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
             extra_info={"version": new_version},
         )
 
+        release_extra_info = {
+            "template_id": instance.id,
+            "version": new_version,
+            "username": request.user.username,
+        }
+        release_tenant_id = instance.tenant_id or resolve_template_tenant_id(request, instance.space_id)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            release_extra_info.update(
+                {"space_id": instance.space_id, "tenant_id": release_tenant_id}
+            )
         event_broadcast_signal.send(
             sender=WebhookEventType.TEMPLATE_RELEASE.value,
-            scopes=[(WebhookScopeType.SPACE.value, str(instance.space_id))],
-            extra_info={
-                "template_id": instance.id,
-                "version": new_version,
-                "username": request.user.username,
-            },
+            scopes=build_template_event_scopes(
+                instance.space_id, release_tenant_id, instance.id, template=instance
+            ),
+            extra_info=release_extra_info,
         )
 
         return Response(data=self.get_serializer(instance).data)
@@ -888,6 +951,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     @action(methods=["POST"], detail=True, url_path="rollback_template")
     def rollback_template(self, request, *args, **kwargs):
         instance = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(instance, resolve_internal_tenant_id(request))
         if SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) != "true":
             return Response(exception=True, data={"detail": "当前空间未开启版本管理，无法回滚模板"})
         version = request.data.get("version")
@@ -918,6 +983,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     @action(methods=["POST"], detail=True, url_path="auto_save_template")
     def auto_save_template(self, request, *args, **kwargs):
         template = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            ensure_template_writable(template, resolve_internal_tenant_id(request))
         if SpaceConfig.get_config(space_id=template.space_id, config_name=FlowVersioning.name) != "true":
             return Response(exception=True, data={"detail": "当前空间未开启版本管理，无法自动保存模板"})
         pipeline_tree = request.data.get("pipeline_tree")
@@ -1017,23 +1084,65 @@ class TemplateInternalViewSet(TenantScopeMixin, BKFLOWCommonMixin, mixins.Retrie
 
     @action(methods=["GET"], detail=True)
     def get_template_data(self, request, *args, **kwargs):
-        version = request.query_params.get("version")
         template = self.get_object()
-        # 模板仅存在草稿版本、没有正式版本时返回空，避免基于未发布的草稿创建任务
-        if not template.has_published_version():
-            logger.warning("[get_template_data] 模板(%s)没有正式版本，无法获取数据", template.id)
+        version = request.query_params.get("version")
+        published_snapshot = get_valid_published_snapshot(template, version)
+        if published_snapshot is None:
+            logger.warning("[get_template_data] 模板(%s)没有有效正式版本，无法获取数据", template.id)
             return Response({})
+        read_tenant_id = None
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            read_tenant_id = self._verify_internal_template_tenant(request, template)
+        pipeline_tree = deepcopy(published_snapshot.data)
+        validate_template_references(
+            template.space_id, pipeline_tree, tenant_id=read_tenant_id or template.tenant_id
+        )
         subproc_data = self.get_serializer(template).data
         # 去除子流程中未被引用的变量
-        pipeline_tree = template.get_pipeline_tree_by_version(version)
-        pre_pipeline_tree = deepcopy(pipeline_tree)
-        PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(pre_pipeline_tree)
+        PipelineTemplateWebPreviewer.preview_pipeline_tree_exclude_task_nodes(pipeline_tree)
         flow_version_config = (
             SpaceConfig.get_config(space_id=template.space_id, config_name=FlowVersioning.name) == "true"
         )
-        pre_pipeline_tree = replace_subprocess_version(pre_pipeline_tree, flow_version_config)
-        subproc_data["pipeline_tree"] = pre_pipeline_tree
+        pipeline_tree = replace_subprocess_version(pipeline_tree, flow_version_config)
+        subproc_data["pipeline_tree"] = pipeline_tree
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            space = get_space_or_none(template.space_id)
+            subproc_data["space_tenant_mode"] = getattr(space, "tenant_mode", None) or "single"
+            subproc_data["space_tenant_id"] = getattr(space, "tenant_id", None)
+            subproc_data.setdefault("tenant_id", template.tenant_id)
+            if is_shared_system_template(template) and read_tenant_id and read_tenant_id != template.tenant_id:
+                subproc_data.pop("notify_config", None)
+                subproc_data.pop("extra_info", None)
+                subproc_data["triggers"] = []
+                subproc_data["webhook_configs"] = []
+                subproc_data["enable_webhook"] = False
         return Response(subproc_data)
+
+    @staticmethod
+    def _verify_internal_template_tenant(request, template):
+        """校验内部模板读取的租户，global 必须带可读该模板的请求租户。"""
+        from rest_framework.exceptions import PermissionDenied
+
+        query_tenant = request.query_params.get("tenant_id")
+        space = get_space_or_none(template.space_id)
+        if space is None:
+            raise PermissionDenied("模板空间不存在或归属异常")
+        if getattr(space, "tenant_mode", None) == "global":
+            if not query_tenant:
+                raise PermissionDenied("全租户空间内部模板读取缺少租户 ID")
+            if not is_template_readable(template, query_tenant):
+                raise PermissionDenied("模板不存在或不属于当前租户")
+            return query_tenant
+        if not query_tenant:
+            # 单租户沿用旧内部调用协议，仅能读取空间归属一致的本空间模板。
+            if template.tenant_id is None:
+                return space.tenant_id
+            if template.tenant_id != space.tenant_id:
+                raise PermissionDenied("模板不存在或不属于当前租户")
+            return template.tenant_id
+        if not is_template_readable(template, query_tenant):
+            raise PermissionDenied("模板不存在或不属于当前租户")
+        return query_tenant
 
     @action(methods=["POST"], detail=False)
     def prepare_task_extra_info(self, request, *args, **kwargs):
@@ -1047,6 +1156,7 @@ class TemplateInternalViewSet(TenantScopeMixin, BKFLOWCommonMixin, mixins.Retrie
             username=validated.get("username"),
             scope_type=validated.get("scope_type"),
             scope_id=validated.get("scope_id"),
+            tenant_id=validated.get("tenant_id"),
         )
         return Response({"extra_info": extra_info})
 
@@ -1164,6 +1274,6 @@ class TemplateMockTaskViewSet(TenantScopeMixin, mixins.ListModelMixin, GenericVi
         ser = TemplateRelatedResourceSerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
         space_id, template_id = ser.validated_data["space_id"], ser.validated_data["template_id"]
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
         result = client.task_list(data={"template_id": template_id, "space_id": space_id, "create_method": "MOCK"})
         return Response(result)
