@@ -16,7 +16,7 @@ from pipeline.exceptions import PipelineException
 from pipeline.parser.utils import replace_all_id
 
 from bkflow.ai_decision.graph import CODE, ROUTES, bindings, compile_tree, fold
-from bkflow.ai_decision.inference import parse, request_text, result_for
+from bkflow.ai_decision.inference import available, parse, request_text, result_for
 from bkflow.pipeline_validate.validators.general import SchemaValidator
 from bkflow.pipeline_web.parser.format import format_web_data_to_pipeline
 from bkflow.task.decision import prepare_mock, project_states, retry_target
@@ -73,6 +73,23 @@ def test_invalid(invalid):
         raw["flows"]["last"]["target"] = "d"
     with pytest.raises(PipelineException):
         compile_tree(raw)
+
+
+def test_decision_requires_llm_credentials(settings):
+    """插件管理和 BKFlow 的凭证不能开启决策直调。"""
+    settings.AI_DECISION_SPACES = ["1"]
+    settings.PLUGIN_CATALOG_AI_APP_CODE = "catalog"
+    settings.PLUGIN_CATALOG_AI_APP_SECRET = "catalog-secret"
+    settings.PLUGIN_CATALOG_AI_USERNAME = "catalog-user"
+    settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com"
+    settings.BKFLOW_AI_APP_CODE = ""
+    settings.BKFLOW_AI_APP_SECRET = ""
+    assert not available(1)
+    settings.BKFLOW_AI_APP_CODE = "test-agent"
+    assert not available(1)
+    settings.BKFLOW_AI_APP_SECRET = "test-secret"
+    assert available(1)
+    assert not available(2)
 
 
 def test_response_and_mock():
@@ -200,7 +217,7 @@ def test_instance_and_delivery(_stats):
     from bkflow.task.decision import enqueue, execute_attempt, poll
     from bkflow.task.models import DecisionAttempt, TaskInstance
 
-    task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=canvas())
+    task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=canvas(), executor="runner")
     node, route, _ = next(bindings(task.execution_data))
     assert task.extra_info[ROUTES] == {node: route}
     clone = task.clone("tester")
@@ -219,6 +236,7 @@ def test_instance_and_delivery(_stats):
         execute_attempt(pk)
         execute_attempt(pk)
         call.assert_called_once()
+        assert call.call_args.kwargs == {"username": "runner"}
     assert poll(pk, node).status == "finished"
     assert not DecisionAttempt.objects.get(pk=pk).payload
 

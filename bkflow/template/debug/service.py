@@ -1289,7 +1289,7 @@ class DebugService:
                 self._release_lock(ctx, status="idle")
         return self._step_run_real(ctx, ns, operator, values)
 
-    def _evaluate_decision(self, node_id, values, mode, mock):
+    def _evaluate_decision(self, node_id, values, mode, mock, operator):
         from bkflow.ai_decision.graph import bindings, compile_tree
         from bkflow.ai_decision.inference import infer, result_for
 
@@ -1301,7 +1301,7 @@ class DebugService:
                 output = result_for(spec, mock.get("selected_branch"))
             else:
                 context = {k[2:-1]: values[k] if k in values else values[k[2:-1]] for k in spec["context"]}
-                output = infer(self.space_id, spec, context)
+                output = infer(self.space_id, spec, context, username=operator)
             result = evaluate_gateway(tree, route, {gate["decision_var"]: output.pop("route_key")})
         except Exception as error:
             raise GatewayEvaluationError("AI 决策失败，请检查分支连线、调试变量和模型配置") from error
@@ -1331,7 +1331,7 @@ class DebugService:
                     for alias in self._acts_outputs().get(ns.node_id, {}).values():
                         ctx.global_vars.pop(alias, None)
                     ctx.save(update_fields=["global_vars"])
-                    result = self._evaluate_decision(ns.node_id, values, mode, mock)
+                    result = self._evaluate_decision(ns.node_id, values, mode, mock, operator)
                     if mode == "mock":
                         ns.mock_result = "success"
                         ns.mock_outputs = result["decision"]

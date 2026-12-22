@@ -581,9 +581,10 @@ def test_decision_step(mode, expected, mocker, settings):
     tree = canvas()
     ValidatorHandler.validate(tree, ValidateType.TEMPLATE)
     settings.AI_DECISION_SPACES = ["10"]
-    settings.PLUGIN_CATALOG_AI_APP_CODE = "testing"
-    settings.PLUGIN_CATALOG_AI_APP_SECRET = "testing"
-    settings.PLUGIN_CATALOG_AI_USERNAME = "tester"
+    settings.BKFLOW_AI_APP_CODE = "test-agent"
+    settings.BKFLOW_AI_APP_SECRET = "test-secret"
+    settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com"
+    settings.PLUGIN_CATALOG_AI_USERNAME = ""
     chat = mocker.patch(
         "bkflow.ai_decision.inference.AiLlmClient.chat_llm",
         return_value={"text": '{"outcome":"selected","selected_branch":"deploy","reason":"相关发布","evidence":["alarm"]}'},
@@ -610,6 +611,7 @@ def test_decision_step(mode, expected, mocker, settings):
         chat.assert_not_called()
     else:
         chat.assert_called_once()
+        assert chat.call_args.kwargs == {"username": "admin"}
         assert "excluded" not in chat.call_args[0][0]
 
 

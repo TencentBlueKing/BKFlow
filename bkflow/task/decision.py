@@ -87,7 +87,7 @@ def execute_attempt(pk):
             raise ValueError("执行已结束")
         route = entry.task.extra_info[ROUTES][entry.node_id]
         spec = entry.task.execution_data["gateways"][route][CODE]
-        result = infer(entry.task.space_id, spec, json.loads(entry.payload))
+        result = infer(entry.task.space_id, spec, json.loads(entry.payload), username=entry.task.executor)
     except Exception:
         error = "AI 分析失败，请检查空间配置、输入或模型响应"
     if not current.exists() or not active.exists():
