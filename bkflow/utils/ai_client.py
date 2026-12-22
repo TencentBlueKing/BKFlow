@@ -12,7 +12,6 @@ import uuid
 
 import requests
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 
 from bkflow.utils.api_client import ApigwClientMixin
 from bkflow.utils.ssl import resolve_outbound_ssl_verify
@@ -26,24 +25,16 @@ class AiResponseError(Exception):
     """网关返回业务错误或无效响应。"""
 
 
-def _app_credentials(*, llm=False):
-    """LLM 直调只使用智能体凭证，智能体对话只使用 BKFlow 凭证。"""
-    if llm:
-        return settings.BKFLOW_AI_APP_CODE, settings.BKFLOW_AI_APP_SECRET
-    try:
-        return settings.APP_CODE, settings.SECRET_KEY
-    except ImproperlyConfigured:
-        # Django 在读取空 SECRET_KEY 时直接抛出配置异常。
-        return "", ""
+def _app_credentials():
+    """对话和直调均使用智能体应用的网关凭证。"""
+    return settings.BKFLOW_AI_APP_CODE, settings.BKFLOW_AI_APP_SECRET
 
 
-def build_ai_headers(username, *, llm=False):
-    """按调用方式选择应用身份，用户来自已认证的请求或任务上下文。"""
-    app_code, app_secret = _app_credentials(llm=llm)
+def build_ai_headers(username):
+    """应用身份来自智能体，用户来自已认证的请求或任务上下文。"""
+    app_code, app_secret = _app_credentials()
     if not app_code or not app_secret:
-        if llm:
-            raise AiNotConfigured("LLM 直调需同时配置 BKFLOW_AI_APP_CODE 和 BKFLOW_AI_APP_SECRET")
-        raise AiNotConfigured("BKFlow 应用凭证未配置")
+        raise AiNotConfigured("需同时配置 BKFLOW_AI_APP_CODE 和 BKFLOW_AI_APP_SECRET")
     if not isinstance(username, str) or not username.strip():
         raise ValueError("调用 AIDev 需要提供 username")
     return ApigwClientMixin.gen_default_apigw_header(app_code, app_secret, headers={"X-BKAIDEV-USER": username})
@@ -122,13 +113,13 @@ class AiAgentClient:
     @staticmethod
     def is_configured():
         """仅检查本地配置，实际访问权限由网关和目标智能体校验。"""
-        return bool(all(_app_credentials()) and settings.BKFLOW_AI_AGENT_APP_CODE and settings.BKFLOW_AI_APIGW_URL_TMPL)
+        return all(_app_credentials()) and bool(settings.BKFLOW_AI_APIGW_URL_TMPL)
 
     @classmethod
     def build_url(cls):
-        agent_app_code = settings.BKFLOW_AI_AGENT_APP_CODE
+        agent_app_code = settings.BKFLOW_AI_APP_CODE
         if not agent_app_code:
-            raise AiNotConfigured("未配置目标智能体应用 BKFLOW_AI_AGENT_APP_CODE")
+            raise AiNotConfigured("未配置目标智能体应用 BKFLOW_AI_APP_CODE")
         return _gateway_url(f"bp-{agent_app_code}", cls.CHAT_COMPLETION_PATH)
 
     @staticmethod
@@ -175,7 +166,7 @@ class AiLlmClient:
     @staticmethod
     def is_configured():
         """检查模型网关地址及智能体应用凭证，模型权限由 AIDev 校验。"""
-        return all(_app_credentials(llm=True)) and bool(settings.BKFLOW_AI_LLM_URL or settings.BKFLOW_AI_APIGW_URL_TMPL)
+        return all(_app_credentials()) and bool(settings.BKFLOW_AI_LLM_URL or settings.BKFLOW_AI_APIGW_URL_TMPL)
 
     @classmethod
     def build_url(cls):
@@ -194,7 +185,7 @@ class AiLlmClient:
         """发起独立推理，返回模型文本，业务输出校验由调用方负责。"""
         raw = _post(
             cls.build_url(),
-            build_ai_headers(username, llm=True),
+            build_ai_headers(username),
             cls.build_payload(prompt),
             timeout or cls.DEFAULT_TIMEOUT,
         )
