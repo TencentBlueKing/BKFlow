@@ -13,7 +13,7 @@ import uuid
 from django.conf import settings
 
 from bkflow.ai_decision.graph import PRIVATE
-from bkflow.utils.ai_client import AiLlmClient
+from bkflow.plugin_catalog.services.ai_agent_client import AiLlmClient
 
 
 def available(space_id):

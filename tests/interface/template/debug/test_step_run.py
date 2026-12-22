@@ -585,7 +585,7 @@ def test_decision_step(mode, expected, mocker, settings):
     settings.PLUGIN_CATALOG_AI_APP_SECRET = "testing"
     settings.PLUGIN_CATALOG_AI_USERNAME = "tester"
     chat = mocker.patch(
-        "bkflow.utils.ai_client.AiLlmClient.chat_llm",
+        "bkflow.ai_decision.inference.AiLlmClient.chat_llm",
         return_value={"text": '{"outcome":"selected","selected_branch":"deploy","reason":"相关发布","evidence":["alarm"]}'},
     )
     svc = DebugService(template_id=1, space_id=10, pipeline_tree=tree)
