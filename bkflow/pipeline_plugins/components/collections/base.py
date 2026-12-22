@@ -423,6 +423,7 @@ class LoopBaseService(BKFlowBaseService):
                     "username": parent_task.creator,
                     "scope_type": parent_task.scope_type,
                     "scope_id": parent_task.scope_value,
+                    "tenant_id": parent_task.tenant_id,
                 }
             )
             if not prepare_result.get("result"):

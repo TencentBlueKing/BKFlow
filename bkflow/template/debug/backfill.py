@@ -33,6 +33,19 @@ def _read_history(method, *args, **kwargs):
     return data
 
 
+def _context_tenant_id(context):
+    """调试任务沿用模板租户；多租户下仅使用已核实的模板归属。"""
+    from django.conf import settings
+
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return None
+    return (
+        Template.objects.filter(id=context["template_id"], space_id=context["space_id"], is_deleted=False)
+        .values_list("tenant_id", flat=True)
+        .first()
+    )
+
+
 def read_debug_task(client, task_id, context):
     """核实任务归属及生命周期，供快照回填和输入修复共用。"""
     detail = _read_history(client.get_task_detail, task_id)
@@ -163,7 +176,7 @@ def build_legacy_snapshot(context, states):
     if context["last_run_type"] == "global" and context["last_task_id"]:
         task_ids.add(context["last_task_id"])
     try:
-        client = TaskComponentClient(space_id=context["space_id"])
+        client = TaskComponentClient(space_id=context["space_id"], tenant_id=_context_tenant_id(context))
     except Exception as exc:
         raise HistoryUnavailable("engine_client_unavailable") from exc
     tasks = {task_id: HistoricalTask(client, task_id, context) for task_id in sorted(task_ids)}

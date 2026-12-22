@@ -40,6 +40,7 @@ from bkflow.space.configs import (
     UniformAPIConfigHandler,
 )
 from bkflow.utils.api_client import HttpRequestResult
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 from .utils import check_resource_token
 
@@ -106,7 +107,7 @@ def _build_structured_meta_error(request_result):
     return None
 
 
-def _get_request_scope(space_id: int, template_id: int = None, task_id: int = None):
+def _get_request_scope(space_id: int, template_id: int = None, task_id: int = None, tenant_id: str = None):
     from bkflow.contrib.api.collections.task import TaskComponentClient
     from bkflow.template.models import Template
 
@@ -117,7 +118,7 @@ def _get_request_scope(space_id: int, template_id: int = None, task_id: int = No
 
         scope_type, scope_value = template.scope_type, template.scope_value
     else:
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, tenant_id=tenant_id)
         result = client.get_task_detail(task_id=task_id)
         if not result.get("result", False):
             raise ValidationError(f"对应 space_id: {space_id} task_id: {task_id} 不存在")
@@ -131,6 +132,7 @@ def _get_api_credential(
     template_id: int = None,
     task_id: int = None,
     request_scope=None,
+    tenant_id: str = None,
 ) -> dict:
     """获取API凭证.
 
@@ -142,10 +144,16 @@ def _get_api_credential(
     """
     from bkflow.space.models import Credential, SpaceConfig
 
+    from bkflow.space.credential.resolver import is_space_credential_allowed
+
+    if not is_space_credential_allowed(space_id, tenant_id):
+        raise ValidationError("空间凭证仅限所属租户使用")
+
     scope_type, scope_value = request_scope or _get_request_scope(
         space_id=space_id,
         template_id=template_id,
         task_id=task_id,
+        tenant_id=tenant_id,
     )
     scope = f"{scope_type}_{scope_value}" if scope_type and scope_value else "default"
 
@@ -248,12 +256,14 @@ def _request_remote_uniform_api_data(
     task_id=None,
     request_scope=None,
     extra_headers=None,
+    tenant_id=None,
 ):
     client = UniformAPIClient()
     credential_kwargs = {
         "space_id": space_id,
         "template_id": template_id,
         "task_id": task_id,
+        "tenant_id": tenant_id,
     }
     if request_scope is not None:
         credential_kwargs["request_scope"] = request_scope
@@ -303,7 +313,13 @@ def _dispatch_catalog_sync(space_id, source_key):
 
 
 def _get_space_uniform_api_list_info(
-    space_id: int, request_data: dict, config_key: str, username: str, template_id: int = None, task_id: int = None
+    space_id: int,
+    request_data: dict,
+    config_key: str,
+    username: str,
+    template_id: int = None,
+    task_id: int = None,
+    tenant_id: str = None,
 ):
     from bkflow.space.models import SpaceConfig
 
@@ -331,10 +347,13 @@ def _get_space_uniform_api_list_info(
             extra_headers=api_entry.headers,
             template_id=template_id,
             task_id=task_id,
+            tenant_id=tenant_id,
         )
         return _attach_source_key(response_data, config_key, source_key)
 
-    request_scope = _get_request_scope(space_id=space_id, template_id=template_id, task_id=task_id)
+    request_scope = _get_request_scope(
+        space_id=space_id, template_id=template_id, task_id=task_id, tenant_id=tenant_id
+    )
     plugin_source = _extract_plugin_source(url)
 
     if OpenPluginCatalogService.is_catalog_initialized(
@@ -365,6 +384,7 @@ def _get_space_uniform_api_list_info(
         template_id=template_id,
         task_id=task_id,
         request_scope=request_scope,
+        tenant_id=tenant_id,
     )
     _dispatch_catalog_sync(space_id=space_id, source_key=source_key)
     return _attach_source_key(response_data, config_key, source_key)
@@ -390,6 +410,7 @@ def get_space_uniform_api_category_list(request, space_id):
         username,
         template_id=data.get("template_id"),
         task_id=data.get("task_id"),
+        tenant_id=resolve_internal_tenant_id(request),
     )
 
 
@@ -413,6 +434,7 @@ def get_space_uniform_api_list(request, space_id):
         username,
         template_id=data.get("template_id"),
         task_id=data.get("task_id"),
+        tenant_id=resolve_internal_tenant_id(request),
     )
 
 
@@ -445,6 +467,7 @@ def get_space_uniform_api_meta(requests, space_id):
         space_id=space_id,
         template_id=data.get("template_id"),
         task_id=data.get("task_id"),
+        tenant_id=resolve_internal_tenant_id(requests),
     )
     uniform_api_config = SpaceConfig.get_config(space_id=space_id, config_name=UniformApiConfig.name)
     if not uniform_api_config:

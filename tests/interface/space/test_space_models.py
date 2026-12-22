@@ -38,31 +38,41 @@ class TestSpace:
 
 @pytest.mark.django_db
 class TestSpaceManager:
-    def test_is_app_code_reach_limit(self):
-        """Test SpaceManager.is_app_code_reach_limit"""
-        app_code = "test_app_limit"
-        # Create spaces up to limit
-        for i in range(10):
-            Space.objects.create(
-                name=f"Space {i}",
-                app_code=app_code,
-                platform_url="http://example.com",
-            )
+    def test_is_app_code_reach_limit_boundary(self, monkeypatch):
+        """上限为 N 时，N-1 个允许新增，达到或超过 N 个拒绝。"""
+        from bkflow.space.models import SpaceManager
 
-        # Should not reach limit with 10 spaces (assuming limit is higher)
+        monkeypatch.setattr(SpaceManager, "MAX_SPACE_NUM_PER_APP", 2)
+        app_code = "test_app_limit"
         assert Space.objects.is_app_code_reach_limit(app_code) is False
 
-        # Create many more spaces
-        for i in range(10, 100):
-            Space.objects.create(
-                name=f"Space {i}",
-                app_code=app_code,
-                platform_url="http://example.com",
-            )
+        Space.objects.create(name="Limit Space 1", app_code=app_code, platform_url="http://example.com")
+        assert Space.objects.is_app_code_reach_limit(app_code) is False
 
-        # Now should reach limit
-        result = Space.objects.is_app_code_reach_limit(app_code)
-        assert isinstance(result, bool)
+        Space.objects.create(name="Limit Space 2", app_code=app_code, platform_url="http://example.com")
+        assert Space.objects.is_app_code_reach_limit(app_code) is True
+
+        Space.objects.create(name="Limit Space 3", app_code=app_code, platform_url="http://example.com")
+        assert Space.objects.is_app_code_reach_limit(app_code) is True
+
+    def test_is_app_code_reach_limit_counts_soft_deleted_and_all_tenants(self, monkeypatch):
+        """配额按最终 app_code 合计，软删除行与不同租户共用同一上限。"""
+        from bkflow.space.models import SpaceManager
+
+        monkeypatch.setattr(SpaceManager, "MAX_SPACE_NUM_PER_APP", 2)
+        app_code = "test_app_limit_mixed"
+        Space.objects.create(
+            name="Mixed Space 1", app_code=app_code, tenant_id="test", platform_url="http://example.com"
+        )
+        Space.objects.create(
+            name="Mixed Space 2",
+            app_code=app_code,
+            tenant_id="system",
+            platform_url="http://example.com",
+            is_deleted=True,
+        )
+        assert Space.objects.is_app_code_reach_limit(app_code) is True
+        assert Space.objects.is_app_code_reach_limit("other_app_limit") is False
 
 
 @pytest.mark.django_db

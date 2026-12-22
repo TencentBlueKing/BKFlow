@@ -53,6 +53,7 @@ from bkflow.space.models import SpaceConfig
 from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.mixins import BKFLOWCommonMixin
 from bkflow.utils.permissions import AdminPermission
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.views import ReadOnlyViewSet
 
 logger = logging.getLogger("root")
@@ -77,6 +78,7 @@ class PluginDetailView(TenantScopeMixin, APIView):
             operator=request.user.username,
             scope_type=data["scope_type"],
             scope_value=data["scope_value"],
+            tenant_id=resolve_internal_tenant_id(request),
         )
         detail = service.get_detail(
             plugin_type=data["plugin_type"],
@@ -154,11 +156,13 @@ class UniformPluginViewSet(TenantScopeMixin, ViewSet):
         serializer = UniformPluginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         plugin_data = {}
+        query_data = dict(serializer.validated_data)
+        query_data["tenant_id"] = resolve_internal_tenant_id(request)
         for plugin_type in PluginType:
             if plugin_type.value not in serializer.validated_data:
                 continue
             try:
-                dispatcher = PluginQueryDispatcher(plugin_type=plugin_type.value, data=serializer.validated_data)
+                dispatcher = PluginQueryDispatcher(plugin_type=plugin_type.value, data=query_data)
                 plugin_detail = dispatcher.instance.get_plugin_detail()
                 plugin_data[plugin_type.value] = plugin_detail
             except Exception as e:

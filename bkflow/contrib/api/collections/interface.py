@@ -75,11 +75,14 @@ class InterfaceModuleClient(BaseComponentClient):
             data=data,
         )
 
-    def get_variable(self, space_id):
+    def get_variable(self, space_id, tenant_id=None):
+        data = {"space_id": space_id}
+        if tenant_id is not None:
+            data["tenant_id"] = tenant_id
         return self._request(
             method="get",
             url=self._get_interface_url("api/variable/internal/get_variable/"),
-            data={"space_id": space_id},
+            data=data,
         )
 
     def validate_open_plugins_for_start(self, data):

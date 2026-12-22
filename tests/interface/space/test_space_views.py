@@ -14,6 +14,7 @@ from bkflow.constants import WebhookScopeType
 from bkflow.plugin.models import OpenPluginCatalogIndex, SpaceOpenPluginAvailability
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
+    FlowVersioning,
     SuperusersConfig,
     UniformApiConfig,
 )
@@ -1881,3 +1882,51 @@ class TestSpaceOpenPluginAdminActions:
         }
         assert availability_map["open_plugin_001"] is False
         assert availability_map["open_plugin_002"] is False
+
+
+@pytest.mark.django_db
+class TestSpaceCreateViaWeb:
+    def setup_method(self):
+        self.factory = APIRequestFactory()
+        self.superuser, _ = User.objects.get_or_create(
+            username="quota_admin", defaults={"is_superuser": True, "is_staff": True}
+        )
+
+    def test_web_create_writes_server_side_fields(self):
+        """Web 创建由服务端写入来源、创建人、模式与默认配置。"""
+        view = SpaceViewSet.as_view({"post": "create"})
+        data = {"name": "web_create_fields", "app_code": "web_fields_app", "platform_url": "http://example.com"}
+        request = self.factory.post("/spaces/", data, format="json")
+        force_authenticate(request, user=self.superuser)
+
+        response = view(request)
+
+        assert response.status_code == status.HTTP_201_CREATED
+        space = Space.objects.get(name="web_create_fields")
+        assert space.create_type == SpaceCreateType.WEB.value
+        assert space.creator == self.superuser.username
+        assert space.updated_by == self.superuser.username
+        assert space.tenant_mode == "single"
+        assert SpaceConfig.get_config(space.id, SuperusersConfig.name) == [self.superuser.username]
+        assert SpaceConfig.get_config(space.id, FlowVersioning.name) == "true"
+
+    def test_web_create_rejects_when_quota_reached(self, monkeypatch):
+        """Web 创建同样在达到上限时拒绝，且不写入空间与默认配置。"""
+        from bkflow.space.models import SpaceManager
+
+        monkeypatch.setattr(SpaceManager, "MAX_SPACE_NUM_PER_APP", 1)
+        app_code = "web_quota_app"
+        Space.objects.create(name="web_quota_first", app_code=app_code, platform_url="http://example.com")
+        space_count = Space.objects.count()
+        config_count = SpaceConfig.objects.count()
+        view = SpaceViewSet.as_view({"post": "create"})
+        data = {"name": "web_quota_second", "app_code": app_code, "platform_url": "http://example.com"}
+        request = self.factory.post("/spaces/", data, format="json")
+        force_authenticate(request, user=self.superuser)
+
+        response = view(request)
+
+        assert response.status_code != status.HTTP_201_CREATED
+        assert Space.objects.count() == space_count
+        assert SpaceConfig.objects.count() == config_count
+        assert not Space.objects.filter(name="web_quota_second").exists()

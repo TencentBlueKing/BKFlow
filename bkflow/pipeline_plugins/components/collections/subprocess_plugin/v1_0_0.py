@@ -34,7 +34,7 @@ class SubprocessPluginService(LoopBaseService):
     __need_schedule__ = True
     runtime = BambooDjangoRuntime()
 
-    def _get_subprocess_template(self, data, space_id=None):
+    def _get_subprocess_template(self, data, space_id=None, tenant_id=None):
         """获取子流程模板数据"""
         subprocess_data = data.get_one_of_inputs("subprocess") or {}
         subprocess = Subprocess(**subprocess_data)
@@ -47,10 +47,11 @@ class SubprocessPluginService(LoopBaseService):
         interface_client = InterfaceModuleClient()
         query = {"version": version}
         if settings.ENABLE_MULTI_TENANT_MODE:
-            if not space_id:
-                data.set_outputs("ex_data", "子流程缺少父任务空间")
+            if not space_id or not tenant_id:
+                data.set_outputs("ex_data", "子流程缺少父任务空间或租户")
                 return None, None
             query["space_id"] = space_id
+            query["tenant_id"] = tenant_id
         template = interface_client.get_template_data(template_id=template_id, data=query)
 
         # 检查API调用是否成功
@@ -91,7 +92,9 @@ class SubprocessPluginService(LoopBaseService):
             data.set_outputs("ex_data", f"parent task {parent_task_id} not found")
             return False
 
-        template, subprocess = self._get_subprocess_template(data, space_id=parent_task.space_id)
+        template, subprocess = self._get_subprocess_template(
+            data, space_id=parent_task.space_id, tenant_id=parent_task.tenant_id
+        )
         if not template:
             return False
 
@@ -120,7 +123,7 @@ class SubprocessPluginService(LoopBaseService):
                 parent_task,
                 TaskTriggerMethod.subprocess.name,
                 template_id=subprocess.template_id,
-                notify_config=template["data"]["notify_config"],
+                notify_config=template["data"].get("notify_config"),
             )
         except ValidationError as e:
             data.set_outputs("ex_data", f"子任务创建失败: {e}")
@@ -132,6 +135,9 @@ class SubprocessPluginService(LoopBaseService):
         interface_client.broadcast_task_events(
             data={
                 "space_id": task_instance.space_id,
+                "tenant_id": task_instance.tenant_id if settings.ENABLE_MULTI_TENANT_MODE else None,
+                "template_id": task_instance.template_id,
+                "task_id": task_instance.id,
                 "event": WebhookEventType.TASK_CREATE.value,
                 "extra_info": {
                     "task_id": task_instance.id,

@@ -454,6 +454,11 @@ ENABLE_MULTI_TENANT_MODE = (
     os.getenv("BKPAAS_MULTI_TENANT_MODE", os.getenv("ENABLE_MULTI_TENANT_MODE", "false")).lower() == "true"
 )
 
+# 允许新建全租户空间：默认关闭，只限制新建，与旧 single 票据迁移兼容窗口相互独立
+ENABLE_GLOBAL_TENANT_SPACE_CREATE = _env_bool("BKAPP_ENABLE_GLOBAL_TENANT_SPACE_CREATE", False)
+# 旧 single 票据迁移兼容窗口：仅升级已有 single 数据的部署显式开启，全新安装默认关闭
+ENABLE_LEGACY_SINGLE_TOKEN_COMPAT = _env_bool("BKAPP_ENABLE_LEGACY_SINGLE_TOKEN_COMPAT", False)
+
 # 系统默认管理员用户名（支持随机化）
 BK_ADMIN_USERNAME = os.getenv("BKPAAS_ADMIN_USERNAME", "bk_admin")
 

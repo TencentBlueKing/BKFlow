@@ -33,7 +33,6 @@ from bkflow.constants import (
     TemplateOperationType,
     ValidateType,
     WebhookEventType,
-    WebhookScopeType,
 )
 from bkflow.exceptions import ValidationError
 from bkflow.label.models import Label, TemplateLabelRelation
@@ -57,6 +56,12 @@ from bkflow.template.models import (
     Trigger,
 )
 from bkflow.template.serializers.trigger import TriggerSerializer
+from bkflow.template.tenant import (
+    get_template_read_pipeline_tree,
+    is_shared_system_template,
+    resolve_template_tenant_id,
+    validate_template_references,
+)
 from bkflow.template.utils import (
     send_callback,
     validate_pipeline_tree_gateway_expression,
@@ -68,6 +73,7 @@ from bkflow.utils.pipeline import (
 from bkflow.utils.version import bump_custom
 from bkflow.utils.webhook import (
     apply_webhook_configs,
+    build_template_event_scopes,
     clear_scope_webhooks,
     get_webhook_configs,
 )
@@ -78,6 +84,12 @@ logger = logging.getLogger("root")
 class BaseTemplateSerializer(serializers.ModelSerializer):
     create_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S%z")
     update_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S%z")
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            data["tenant_id"] = instance.tenant_id
+        return data
 
     class Meta:
         model = Template
@@ -139,7 +151,9 @@ class TemplateSerializer(serializers.ModelSerializer):
         return triggers
 
     @staticmethod
-    def _build_open_plugin_extra_info(space_id, pipeline_tree, extra_info, username, scope_type, scope_id):
+    def _build_open_plugin_extra_info(
+        space_id, pipeline_tree, extra_info, username, scope_type, scope_id, tenant_id=None
+    ):
         """写入开放插件引用快照和 schema 快照。"""
         reference_snapshot = OpenPluginSnapshotService.build_reference_snapshot(
             space_id=space_id, pipeline_tree=pipeline_tree
@@ -151,6 +165,7 @@ class TemplateSerializer(serializers.ModelSerializer):
                 username=username,
                 scope_type=scope_type,
                 scope_id=scope_id,
+                tenant_id=tenant_id,
             )
         except ValueError as e:
             raise serializers.ValidationError(str(e))
@@ -194,6 +209,12 @@ class TemplateSerializer(serializers.ModelSerializer):
 
         if space_id:
             OpenPluginSnapshotService.validate_pipeline_tree(space_id=space_id, pipeline_tree=pipeline_tree)
+        reference_tenant_id = (
+            resolve_template_tenant_id(self.context.get("request"), space_id)
+            if settings.ENABLE_MULTI_TENANT_MODE and space_id
+            else None
+        )
+        validate_template_references(space_id, pipeline_tree, tenant_id=reference_tenant_id)
 
         return pipeline_tree
 
@@ -204,6 +225,7 @@ class TemplateSerializer(serializers.ModelSerializer):
         space_id = validated_data.get("space_id") or self.initial_data.get("space_id")
         if space_id is not None:
             validated_data["space_id"] = space_id
+        validated_data["tenant_id"] = resolve_template_tenant_id(self.context.get("request"), space_id)
         validated_data["extra_info"] = self._build_open_plugin_extra_info(
             space_id=space_id,
             pipeline_tree=pipeline_tree,
@@ -211,6 +233,7 @@ class TemplateSerializer(serializers.ModelSerializer):
             username=username,
             scope_type=validated_data.get("scope_type") or self.initial_data.get("scope_type"),
             scope_id=validated_data.get("scope_value") or self.initial_data.get("scope_value"),
+            tenant_id=validated_data["tenant_id"],
         )
         if SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
             snapshot = TemplateSnapshot.create_unpublished_snapshot(pipeline_tree, username, draft=True)
@@ -227,10 +250,16 @@ class TemplateSerializer(serializers.ModelSerializer):
         snapshot.template_id = template.id
         snapshot.save(update_fields=["template_id"])
 
+        create_extra_info = {"template_id": template.id}
+        create_tenant_id = template.tenant_id or validated_data.get("tenant_id")
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            create_extra_info.update(
+                {"space_id": template.space_id, "tenant_id": create_tenant_id}
+            )
         event_broadcast_signal.send(
             sender=WebhookEventType.TEMPLATE_CREATE.value,
-            scopes=[(WebhookScopeType.SPACE.value, str(template.space_id))],
-            extra_info={"template_id": template.id},
+            scopes=build_template_event_scopes(template.space_id, create_tenant_id, template.id, template=template),
+            extra_info=create_extra_info,
         )
         return template
 
@@ -274,6 +303,7 @@ class TemplateSerializer(serializers.ModelSerializer):
             username=username,
             scope_type=validated_data.get("scope_type", instance.scope_type),
             scope_id=validated_data.get("scope_value", instance.scope_value),
+            tenant_id=resolve_template_tenant_id(self.context.get("request"), instance.space_id),
         )
         if SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) == "true":
             draft_desc = f"基于v{instance.version}" if instance.version else None
@@ -330,10 +360,20 @@ class TemplateSerializer(serializers.ModelSerializer):
             clear_scope_webhooks([str(instance.id)])
 
         send_callback(instance.space_id, "template", instance.build_callback_data(operate_type="update"))
+        update_extra_info = {"template_id": instance.id}
+        update_tenant_id = instance.tenant_id or resolve_template_tenant_id(
+            self.context.get("request"), instance.space_id
+        )
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            update_extra_info.update(
+                {"space_id": instance.space_id, "tenant_id": update_tenant_id}
+            )
         event_broadcast_signal.send(
             sender=WebhookEventType.TEMPLATE_UPDATE.value,
-            scopes=[(WebhookScopeType.SPACE.value, str(instance.space_id))],
-            extra_info={"template_id": instance.id},
+            scopes=build_template_event_scopes(
+                instance.space_id, update_tenant_id, instance.id, template=instance
+            ),
+            extra_info=update_extra_info,
         )
         return instance
 
@@ -347,15 +387,42 @@ class TemplateSerializer(serializers.ModelSerializer):
             instance.space_id,
             username,
             [("SCOPE", f"{instance.scope_type}_{instance.scope_value}"), ("TEMPLATE", instance.id)],
+            request=self.context.get("request"),
         )
         return list({grant.permission_type for grant in permissions})
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        triggers = Trigger.objects.filter(template_id=instance.id, is_deleted=False)
-        data["triggers"] = TriggerSerializer(triggers, many=True).data
+        request = self.context.get("request")
+        tenant_id = None
+        if settings.ENABLE_MULTI_TENANT_MODE and request is not None:
+            try:
+                from bkflow.utils.tenant import resolve_internal_tenant_id
+
+                tenant_id = resolve_internal_tenant_id(request)
+            except Exception:
+                tenant_id = None
+        shared_readonly = (
+            settings.ENABLE_MULTI_TENANT_MODE
+            and tenant_id is not None
+            and is_shared_system_template(instance)
+            and instance.tenant_id != tenant_id
+        )
+        if shared_readonly:
+            pre_pipeline_tree = get_template_read_pipeline_tree(instance, tenant_id)
+            data["triggers"] = []
+            data["webhook_configs"] = []
+            data["enable_webhook"] = False
+            data.pop("extra_info", None)
+            data.pop("notify_config", None)
+        else:
+            triggers = Trigger.objects.filter(template_id=instance.id, is_deleted=False)
+            data["triggers"] = TriggerSerializer(triggers, many=True).data
+            pre_pipeline_tree = instance.pipeline_tree
+            webhook_configs = get_webhook_configs(scope_code=str(instance.id))
+            data["webhook_configs"] = webhook_configs
+            data["enable_webhook"] = True if webhook_configs else False
         data["auth"] = self.get_current_user_auth(instance)
-        pre_pipeline_tree = instance.pipeline_tree
         flow_version_config = (
             SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) == "true"
         )
@@ -365,9 +432,6 @@ class TemplateSerializer(serializers.ModelSerializer):
         pre_pipeline_tree = replace_subprocess_version(pre_pipeline_tree, flow_version_config)
 
         data["pipeline_tree"] = pre_pipeline_tree
-        webhook_configs = get_webhook_configs(scope_code=str(instance.id))
-        data["webhook_configs"] = webhook_configs
-        data["enable_webhook"] = True if webhook_configs else False
         templates_labels = TemplateLabelRelation.objects.fetch_labels(instance.id)
         data["labels"] = templates_labels
         return data
@@ -375,7 +439,7 @@ class TemplateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Template
         fields = "__all__"
-        read_only_fields = ("id", "space_id", "snapshot_id")
+        read_only_fields = ("id", "space_id", "snapshot_id", "tenant_id")
 
 
 class DrawPipelineSerializer(serializers.Serializer):
@@ -535,3 +599,4 @@ class TemplatePrepareExtraInfoSerializer(serializers.Serializer):
     username = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text=_("操作人"))
     scope_type = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text=_("作用域类型"))
     scope_id = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text=_("作用域ID"))
+    tenant_id = serializers.CharField(required=False, allow_blank=True, allow_null=True, help_text=_("任务租户"))

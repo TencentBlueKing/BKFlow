@@ -24,6 +24,7 @@ from rest_framework import permissions
 
 from bkflow.space.configs import SuperusersConfig
 from bkflow.space.models import Space, SpaceConfig
+from bkflow.space.tenant import is_effective_space_admin
 from bkflow.template.models import Template, TemplateSnapshot
 
 logger = logging.getLogger("root")
@@ -54,9 +55,12 @@ class SpaceSuperuserPermission(permissions.BasePermission):
             return True
 
         if view.basename == "space":
-            superusers = SpaceConfig.objects.filter(name=SuperusersConfig.name).values_list("json_value", flat=True)
-            superusers = list(itertools.chain(*superusers))
-            return request.user.username in superusers
+            if not settings.ENABLE_MULTI_TENANT_MODE:
+                superusers = SpaceConfig.objects.filter(name=SuperusersConfig.name).values_list("json_value", flat=True)
+                superusers = list(itertools.chain(*superusers))
+                return request.user.username in superusers
+            space_ids = SpaceConfig.objects.get_space_ids_of_superuser(request.user.username)
+            return any(is_effective_space_admin(request, space_id) for space_id in space_ids)
 
         if view.action in self.obj_actions:
             # 在 has_object_permission 中校验
@@ -74,8 +78,7 @@ class SpaceSuperuserPermission(permissions.BasePermission):
             logger.info(f"校验空间id不唯一: {candidate_space_ids}")
             return False
         space_id = candidate_space_ids.pop()
-        space_superusers = SpaceConfig.get_config(space_id, SuperusersConfig.name)
-        is_space_superuser = request.user.username in space_superusers
+        is_space_superuser = is_effective_space_admin(request, space_id)
         setattr(request, "is_space_superuser", is_space_superuser)
         return is_space_superuser
 
@@ -92,7 +95,6 @@ class SpaceSuperuserPermission(permissions.BasePermission):
                 return False
         else:
             space_id = obj.space_id
-        space_superusers = SpaceConfig.get_config(space_id, SuperusersConfig.name)
-        is_space_superuser = request.user.username in space_superusers
+        is_space_superuser = is_effective_space_admin(request, space_id)
         setattr(request, "is_space_superuser", is_space_superuser)
         return is_space_superuser

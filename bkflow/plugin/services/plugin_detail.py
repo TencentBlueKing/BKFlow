@@ -156,12 +156,13 @@ class PluginDetailService:
         "uniform_api": "_get_uniform_api_detail",
     }
 
-    def __init__(self, space_id, template_id, operator, scope_type="", scope_value=""):
+    def __init__(self, space_id, template_id, operator, scope_type="", scope_value="", tenant_id=None):
         self.space_id = str(space_id)
         self.template_id = str(template_id)
         self.operator = operator
         self.scope_type = scope_type
         self.scope_value = scope_value
+        self.tenant_id_override = tenant_id
 
     def get_detail(self, plugin_type, plugin_code, plugin_version, source_key=""):
         """获取指定插件的详情。"""
@@ -231,8 +232,10 @@ class PluginDetailService:
 
     def _get_remote_plugin_detail(self, plugin_code, plugin_version, source_key):
         """构建空间已授权远程插件的原生表单详情。"""
-        tenant_id = get_plugin_tenant_id(self.space_id)
-        if tenant_id and not BKPlugin.objects.for_space(self.space_id).filter(code=plugin_code).exists():
+        tenant_id = get_plugin_tenant_id(self.space_id, tenant_id=self.tenant_id_override)
+        if tenant_id and not BKPlugin.objects.for_space(self.space_id, tenant_id=self.tenant_id_override).filter(
+            code=plugin_code
+        ).exists():
             raise PermissionDenied("插件不存在或不属于当前租户")
         authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(self.space_id))
         if plugin_code not in authorized_codes:
@@ -295,6 +298,7 @@ class PluginDetailService:
             username=self.operator,
             scope_type=self.scope_type,
             scope_id=self.scope_value,
+            tenant_id=self.tenant_id_override,
         )
         try:
             api_item = schema_service._get_single_by_type(
@@ -316,6 +320,7 @@ class PluginDetailService:
         credential = _get_api_credential(
             space_id=self.space_id,
             template_id=self.template_id,
+            tenant_id=self.tenant_id_override,
         )
         client = UniformAPIClient()
         headers = client.gen_default_apigw_header(

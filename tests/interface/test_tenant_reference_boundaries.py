@@ -150,7 +150,10 @@ def test_apigw_save_checks_converted_subprocess_reference(templates, enabled, se
     ]["component"]
     serializer = serializer_class(
         data={"name": "nested", "pipeline_tree": tree},
-        context={"space_id": own.space_id, "request": SimpleNamespace(user=SimpleNamespace(username="admin"))},
+        context={
+            "space_id": own.space_id,
+            "request": SimpleNamespace(user=SimpleNamespace(username="admin", tenant_id="a")),
+        },
     )
     with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
         assert serializer.is_valid() is False, serializer.errors

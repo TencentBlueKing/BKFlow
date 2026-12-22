@@ -85,6 +85,7 @@ class PluginInternalViewSet(TenantScopeMixin, SimpleGenericViewSet):
                     username=username,
                     scope_type=scope_type,
                     scope_id=scope_id,
+                    tenant_id=data.get("tenant_id"),
                 )
             else:
                 merged = OpenPluginSnapshotService.prepare_task_extra_info(
@@ -94,6 +95,7 @@ class PluginInternalViewSet(TenantScopeMixin, SimpleGenericViewSet):
                     username=username,
                     scope_type=scope_type,
                     scope_id=scope_id,
+                    tenant_id=data.get("tenant_id"),
                 )
                 changed = merged != dict(snapshot_extra)
         except ValueError as e:
