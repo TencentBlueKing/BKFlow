@@ -25,6 +25,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from webhook.signals import event_broadcast_signal
 
+from bkflow.ai_decision.inference import available as ai_decision_available
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import (
     MAX_LEN_OF_TEMPLATE_NAME,
@@ -405,11 +406,7 @@ class TemplateSerializer(serializers.ModelSerializer):
             pre_pipeline_tree = build_default_pipeline_tree("empty")
         pre_pipeline_tree = replace_subprocess_version(pre_pipeline_tree, flow_version_config)
 
-        from bkflow.ai_decision.graph import decisions
-        from bkflow.ai_decision.inference import available
-
-        if decisions(pre_pipeline_tree):
-            data["ai_decision_available"] = available(instance.space_id)
+        data["ai_decision_available"] = ai_decision_available()
         data["pipeline_tree"] = pre_pipeline_tree
         webhook_configs = get_webhook_configs(scope_code=str(instance.id))
         data["webhook_configs"] = webhook_configs

@@ -25,14 +25,14 @@ from bkflow.task.models import DecisionAttempt, TaskInstance, TaskMockData
 
 
 def check_ready(task, routes):
-    if available(task.space_id):
+    if available():
         return
     mocked = set()
     if task.create_method in ("DEBUG", "MOCK"):
         data = TaskMockData.objects.filter(taskflow_id=task.id).first()
         if data:
             mocked.update(data.data.get("nodes", []))
-    check(set(routes) <= mocked, "当前空间未启用内置 AI 决策，请使用模拟分支")
+    check(set(routes) <= mocked, "平台尚未配置 AI 决策，请使用模拟分支")
 
 
 def enqueue(task_id, node_id, values):
@@ -87,9 +87,9 @@ def execute_attempt(pk):
             raise ValueError("执行已结束")
         route = entry.task.extra_info[ROUTES][entry.node_id]
         spec = entry.task.execution_data["gateways"][route][CODE]
-        result = infer(entry.task.space_id, spec, json.loads(entry.payload), username=entry.task.executor)
+        result = infer(spec, json.loads(entry.payload), username=entry.task.executor)
     except Exception:
-        error = "AI 分析失败，请检查空间配置、输入或模型响应"
+        error = "AI 分析失败，请检查模型配置、输入或模型响应"
     if not current.exists() or not active.exists():
         result, error = {}, "本轮已失效"
     if entry.deadline <= timezone.now():
@@ -209,7 +209,7 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
             info.update(phase="inconsistent", error="已有执行结果，请核对决策状态")
             return
         info.update(phase="analysis_failed", error=record.get("error") or "AI 分析失败", version=step.get("version"))
-        if active and info["version"] and record.get("status") == "failed" and available(task.space_id):
+        if active and info["version"] and record.get("status") == "failed" and available():
             info["action"] = "redecide"
         return
     if plugin_state != "FINISHED":
@@ -318,8 +318,8 @@ def retry_target(task, node, params):
         raise ValueError("决策状态已变化，请刷新")
     if action == "retry_route":
         return mapping[node]
-    if not available(task.space_id):
-        raise ValueError("未启用内置智能体")
+    if not available():
+        raise ValueError("平台尚未配置 AI 决策")
     return node
 
 

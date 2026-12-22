@@ -586,8 +586,8 @@ class DebugService:
         return {"nodes": nodes, "outputs": outputs, "fail_nodes": fail_nodes, "errors": errors}
 
     def _require_agent(self):
-        if not available(self.space_id):
-            raise DebugStateError("当前空间未启用或平台尚未配置 BKFlow 智能体，请联系管理员。")
+        if not available():
+            raise DebugStateError("平台尚未配置 AI 决策，请联系管理员。")
 
     def global_run(self, inputs: dict, operator: str) -> dict:
         """全局调试：抢锁 -> 重置 -> 物化 -> 创建并启动 DEBUG 任务。"""
@@ -1301,7 +1301,7 @@ class DebugService:
                 output = result_for(spec, mock.get("selected_branch"))
             else:
                 context = {k[2:-1]: values[k] if k in values else values[k[2:-1]] for k in spec["context"]}
-                output = infer(self.space_id, spec, context, username=operator)
+                output = infer(spec, context, username=operator)
             result = evaluate_gateway(tree, route, {gate["decision_var"]: output.pop("route_key")})
         except Exception as error:
             raise GatewayEvaluationError("AI 决策失败，请检查分支连线、调试变量和模型配置") from error

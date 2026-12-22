@@ -580,9 +580,8 @@ def test_decision_step(mode, expected, mocker, settings):
 
     tree = canvas()
     ValidatorHandler.validate(tree, ValidateType.TEMPLATE)
-    settings.AI_DECISION_SPACES = ["10"]
-    settings.BKFLOW_AI_APP_CODE = "test-agent"
-    settings.BKFLOW_AI_APP_SECRET = "test-secret"
+    settings.BKFLOW_AI_APP_CODE = "test-agent" if mode == "real" else ""
+    settings.BKFLOW_AI_APP_SECRET = "test-secret" if mode == "real" else ""
     settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com"
     settings.PLUGIN_CATALOG_AI_USERNAME = ""
     chat = mocker.patch(
@@ -619,15 +618,16 @@ def test_decision_step(mode, expected, mocker, settings):
 def test_unconfigured_decision_preserves_debug_context(mocker, settings):
     from tests.decision_canvas import canvas
 
-    settings.AI_DECISION_SPACES = []
+    settings.BKFLOW_AI_APP_CODE = ""
+    settings.BKFLOW_AI_APP_SECRET = ""
     svc = DebugService(template_id=1, space_id=10, pipeline_tree=canvas())
     client = mocker.patch.object(svc, "_task_client")
     ctx = svc.sync_node_states()
     ctx.global_vars = {"saved": True}
     ctx.save()
-    with pytest.raises(DebugStateError, match="智能体"):
+    with pytest.raises(DebugStateError, match="尚未配置 AI 决策"):
         svc.step_run(node_id="d", operator="admin", mode="real", input_overrides={"alarm": "x"})
-    with pytest.raises(DebugStateError, match="智能体"):
+    with pytest.raises(DebugStateError, match="尚未配置 AI 决策"):
         svc.global_run(inputs={}, operator="admin")
     ctx.refresh_from_db()
     assert ctx.status == "idle" and ctx.global_vars == {"saved": True}

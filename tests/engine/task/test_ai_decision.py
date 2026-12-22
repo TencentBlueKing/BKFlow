@@ -77,19 +77,24 @@ def test_invalid(invalid):
 
 def test_decision_requires_llm_credentials(settings):
     """插件管理和 BKFlow 的凭证不能开启决策直调。"""
-    settings.AI_DECISION_SPACES = ["1"]
+    from bkflow.task.decision import check_ready
+
+    settings.BKFLOW_AI_LLM_URL = ""
     settings.PLUGIN_CATALOG_AI_APP_CODE = "catalog"
     settings.PLUGIN_CATALOG_AI_APP_SECRET = "catalog-secret"
     settings.PLUGIN_CATALOG_AI_USERNAME = "catalog-user"
     settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com"
     settings.BKFLOW_AI_APP_CODE = ""
     settings.BKFLOW_AI_APP_SECRET = ""
-    assert not available(1)
+    assert not available()
     settings.BKFLOW_AI_APP_CODE = "test-agent"
-    assert not available(1)
+    assert not available()
     settings.BKFLOW_AI_APP_SECRET = "test-secret"
-    assert available(1)
-    assert not available(2)
+    assert available()
+    for space_id in (1, 42):
+        check_ready(SimpleNamespace(space_id=space_id, create_method="API"), {"d": "route"})
+    settings.BKFLOW_AI_APIGW_URL_TMPL = ""
+    assert not available()
 
 
 def test_response_and_mock():
@@ -258,7 +263,8 @@ def test_mock_available_without_llm(_stats, settings):
     from bkflow.task.decision import check_ready
     from bkflow.task.models import TaskInstance, TaskMockData
 
-    settings.AI_DECISION_SPACES = []
+    settings.BKFLOW_AI_APP_CODE = ""
+    settings.BKFLOW_AI_APP_SECRET = ""
     mock = {"nodes": ["d"], "outputs": {"d": {"selected_branch": "review"}}}
     task = TaskInstance.objects.create_instance(
         space_id=1, pipeline_tree=canvas(), create_method="DEBUG", mock_data=mock

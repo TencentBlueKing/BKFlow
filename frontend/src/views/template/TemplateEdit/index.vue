@@ -652,7 +652,6 @@
         if (isNeedRefresh) {
           this.onRefreshVersionList(draftInfo);
         }
-        this.decisionAvailable = !!draftTplData.data.ai_decision_available;
         this.lastedPipelineTree = tools.deepClone(pipelineTree);
         this.compVersion = null;
         this.setPipelineTree(draftTplData.data.pipeline_tree);

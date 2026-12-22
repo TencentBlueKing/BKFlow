@@ -49,7 +49,7 @@
             :type="available ? 'info' : 'warning'"
             :title="available
               ? $t('执行单步将调用 BKFlow 智能体，仅预演分支，不执行下游节点。')
-              : $t('当前空间未启用或平台尚未配置 BKFlow 智能体，请联系管理员。')" />
+              : $t('平台尚未配置 AI 决策，请联系管理员。')" />
           <bk-button
             v-if="!available"
             text

@@ -54,7 +54,7 @@
                   {{ $t('BKFlow 内置智能体') }}
                   <span
                     v-if="savedGateway && !available"
-                    class="unavailable">{{ $t('未启用') }}</span>
+                    class="unavailable">{{ $t('未配置') }}</span>
                 </div>
               </div>
             </div>

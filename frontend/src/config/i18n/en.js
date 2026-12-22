@@ -81,7 +81,7 @@ const en = {
   请先添加决策分支: 'Add a decision branch first',
   '使用 BKFlow 内置智能体，仅发送所选依据。请勿输入密钥或敏感数据。': 'BKFlow sends only selected inputs to its built-in agent. Do not enter secrets or sensitive data.',
   决策目标: 'Decision goal',
-  '当前空间未启用或平台尚未配置 BKFlow 智能体，请联系管理员。': 'BKFlow Agent is disabled for this space or unconfigured. Contact your administrator.',
+  '平台尚未配置 AI 决策，请联系管理员。': 'AI Decision is not configured. Contact your administrator.',
   '选路预览（未执行下游）': 'Route preview (downstream nodes did not run)',
   未命中: 'Unmatched',
   正在同步决策结果: 'Synchronizing decision',

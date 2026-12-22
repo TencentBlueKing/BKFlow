@@ -10,14 +10,12 @@ to the current version of the project delivered to anyone in the future.
 import json
 import uuid
 
-from django.conf import settings
-
 from bkflow.ai_decision.graph import PRIVATE
 from bkflow.utils.ai_client import AiLlmClient
 
 
-def available(space_id):
-    return str(space_id) in settings.AI_DECISION_SPACES and AiLlmClient.is_configured()
+def available():
+    return AiLlmClient.is_configured()
 
 
 def request_text(spec, values):
@@ -82,8 +80,8 @@ def parse(spec, text):
     return result_for(spec, key, reason, evidence)
 
 
-def infer(space_id, spec, values, *, username):
+def infer(spec, values, *, username):
     """使用任务执行人或单步调试人身份直调模型网关。"""
-    if not available(space_id):
-        raise ValueError("当前空间未启用内置 AI 决策")
+    if not available():
+        raise ValueError("平台尚未配置 AI 决策所需的模型网关或应用凭证")
     return parse(spec, AiLlmClient.chat_llm(request_text(spec, values), username=username)["text"])
