@@ -29,6 +29,7 @@ from bkflow.interface.task.engine_compat import (
     enrich_task_list_result_template_names,
 )
 from bkflow.label.models import Label
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -65,6 +66,10 @@ def get_task_list(request, space_id):
     if label_ids:
         data["label"] = ",".join([str(label_id) for label_id in label_ids])
 
-    client = TaskComponentClient(space_id=space_id)
+    client_kwargs = {"space_id": space_id}
+    tenant_id = resolve_internal_tenant_id(request)
+    if tenant_id:
+        client_kwargs["tenant_id"] = tenant_id
+    client = TaskComponentClient(**client_kwargs)
     result = enrich_task_list_result_labels(client.task_list(data=data))
     return enrich_task_list_result_template_names(result, space_id)

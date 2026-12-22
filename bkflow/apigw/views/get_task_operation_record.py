@@ -24,6 +24,7 @@ from django.views.decorators.http import require_GET
 
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -34,6 +35,6 @@ from bkflow.contrib.api.collections.task import TaskComponentClient
 @return_json_response
 def get_task_operation_record(request, space_id, task_id):
     node_id = request.GET.get("node_id")
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     result = client.get_task_operation_record(task_id, data={"node_id": node_id})
     return result

@@ -21,9 +21,11 @@ import json
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
+from rest_framework.exceptions import PermissionDenied
 
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.task import CreateMockTaskWithTemplateIdSerializer
@@ -33,6 +35,8 @@ from bkflow.exceptions import ValidationError
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
 from bkflow.space.models import Space
 from bkflow.template.models import Template, TemplateSnapshot
+from bkflow.template.tenant import get_task_notify_config, is_template_writable
+from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id, resolve_task_tenant_id
 
 
 @login_exempt
@@ -45,6 +49,7 @@ def create_mock_task(request, space_id):
     data = json.loads(request.body)
     ser = CreateMockTaskWithTemplateIdSerializer(data=data)
     ser.is_valid(raise_exception=True)
+    ensure_operator_identity(request, ser.validated_data["creator"], space_id)
     try:
         template = Template.objects.get(id=ser.data["template_id"], space_id=space_id, is_deleted=False)
     except Template.DoesNotExist:
@@ -53,6 +58,9 @@ def create_mock_task(request, space_id):
                 space_id=space_id, template_id=ser.data["template_id"]
             )
         )
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        if not is_template_writable(template, resolve_internal_tenant_id(request)):
+            raise PermissionDenied(_("模板不存在或不属于当前租户"))
 
     # 优先使用草稿版本的 pipeline_tree，如果没有草稿版本则使用最新发布版本
     draft_snapshot = (
@@ -96,12 +104,11 @@ def create_mock_task(request, space_id):
             "trigger_method": TaskTriggerMethod.api.name,
         }
     )
-    DEFAULT_NOTIFY_CONFIG = {
-        "notify_type": {"fail": [], "success": []},
-        "notify_receivers": {"more_receiver": "", "receiver_group": []},
-    }
+    create_task_data["trigger_method"] = TaskTriggerMethod.api.name
+    space = Space.objects.get(id=space_id)
+    create_task_data["tenant_id"] = resolve_task_tenant_id(request, space)
     create_task_data.setdefault("extra_info", {}).update(
-        {"notify_config": template.notify_config or DEFAULT_NOTIFY_CONFIG}
+        {"notify_config": get_task_notify_config(template, create_task_data["tenant_id"])}
     )
 
     # 将credentials放入extra_info的custom_context中，以便通过TaskContext和parent_data.inputs获取
@@ -117,7 +124,6 @@ def create_mock_task(request, space_id):
         create_task_data.setdefault("extra_info", {}).setdefault("custom_context", {})[
             "custom_span_attributes"
         ] = custom_span_attributes
-    create_task_data["tenant_id"] = Space.objects.get(id=space_id).tenant_id
 
     create_task_data["extra_info"] = OpenPluginSnapshotService.prepare_task_extra_info(
         space_id=int(space_id),
@@ -126,8 +132,9 @@ def create_mock_task(request, space_id):
         username=request.user.username,
         scope_type=template.scope_type,
         scope_id=template.scope_value,
+        tenant_id=create_task_data.get("tenant_id"),
     )
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     result = client.create_task(create_task_data)
     return result

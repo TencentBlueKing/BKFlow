@@ -21,6 +21,7 @@ import json
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from webhook.signals import event_broadcast_signal
@@ -30,8 +31,9 @@ from bkflow.apigw.serializers.task import (
     OperateTaskSerializer,
     UpdateTaskLabelsSerializer,
 )
-from bkflow.constants import OPERATE_EVENT_MAP, WebhookScopeType
+from bkflow.constants import OPERATE_EVENT_MAP
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
 
 
@@ -45,18 +47,37 @@ def operate_task(request, space_id, task_id, operation):
     data = json.loads(request.body)
     ser = OperateTaskSerializer(data=data)
     ser.is_valid(raise_exception=True)
+    ensure_operator_identity(request, ser.validated_data["operator"], space_id)
     with start_trace(
         "operate_task_interface", True, space_id=space_id, task_id=task_id, call_from=CallFrom.APIGW.value
     ):
         append_attributes({"operation": operation})
-        client = TaskComponentClient(space_id=space_id)
+        tenant_id = resolve_internal_tenant_id(request)
+        client = TaskComponentClient(space_id=space_id, tenant_id=tenant_id)
+        attribution_data = {}
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            attribution = client.resolve_task_attribution(task_id, space_id=space_id, tenant_id=tenant_id)
+            if isinstance(attribution, dict) and isinstance(attribution.get("data"), dict):
+                attribution_data = attribution["data"]
         result = client.operate_task(task_id, operation, data=ser.data)
 
         if operation in ["pause", "resume", "revoke"]:
+            extra_info = {"task_id": task_id, "operation": operation, "username": request.user.username}
+            template_id = None
+            event_tenant_id = tenant_id
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                template_id = attribution_data.get("template_id")
+                event_tenant_id = attribution_data.get("tenant_id") or tenant_id
+                extra_info["space_id"] = int(space_id)
+                extra_info["tenant_id"] = event_tenant_id
+                if template_id is not None:
+                    extra_info["template_id"] = template_id
+            from bkflow.utils.webhook import build_task_event_scopes
+
             event_broadcast_signal.send(
                 sender=OPERATE_EVENT_MAP[operation],
-                scopes=[(WebhookScopeType.SPACE.value, str(space_id))],
-                extra_info={"task_id": task_id, "operation": operation, "username": request.user.username},
+                scopes=build_task_event_scopes(int(space_id), event_tenant_id, template_id=template_id),
+                extra_info=extra_info,
             )
         return result
 
@@ -72,5 +93,5 @@ def update_task_labels(request, space_id, task_id):
     ser = UpdateTaskLabelsSerializer(data=data, context={"space_id": int(space_id)})
     ser.is_valid(raise_exception=True)
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     return client.update_labels(task_id, data={**ser.data, "space_id": space_id})

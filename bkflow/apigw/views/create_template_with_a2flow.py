@@ -40,10 +40,12 @@ from bkflow.pipeline_web.drawing_new.drawing import draw_pipeline
 from bkflow.space.configs import FlowVersioning
 from bkflow.space.models import SpaceConfig
 from bkflow.template.models import Template, TemplateSnapshot
+from bkflow.template.tenant import resolve_template_tenant_id
 from bkflow.utils import err_code
 from bkflow.utils.a2flow import A2FlowConverter
 from bkflow.utils.canvas import OperateType
 from bkflow.utils.pipeline import replace_pipeline_tree_node_ids
+from bkflow.utils.tenant import ensure_operator_identity
 
 logger = logging.getLogger("root")
 
@@ -173,12 +175,14 @@ def create_template_with_a2flow(request, space_id):
 
     with transaction.atomic():
         username = validated_data.pop("creator", "") or request.user.username
+        ensure_operator_identity(request, username, space_id)
         template_data = {
             "name": name,
             "desc": desc,
             "space_id": space_id,
             "creator": username,
             "updated_by": username,
+            "tenant_id": resolve_template_tenant_id(request, space_id),
         }
 
         scope_type = validated_data.pop("scope_type", None)

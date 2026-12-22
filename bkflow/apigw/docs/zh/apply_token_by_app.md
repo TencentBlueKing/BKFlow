@@ -1,5 +1,7 @@
 ### 资源描述
 
+仅支持 single 空间。global 空间尚未接入可信用户目录，暂不支持应用代申请，请由本人使用 apply_token。
+
 调用应用为指定用户申请 BKFLOW-TOKEN。请求路径为 `POST /space/{space_id}/apply_token_by_app/`。网关校验应用身份及该接口的调用权限，BKFlow 校验应用与目标空间的绑定。调用应用应先确认目标用户有权访问对应资源并执行所申请的操作。
 
 ### 输入通用参数说明
