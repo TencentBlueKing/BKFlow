@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
+from django.conf import settings
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
@@ -54,6 +55,13 @@ def _validate_template_label_ids(label_ids, space_id):
 
     if not Label.objects.check_label_ids(label_ids):
         raise serializers.ValidationError(_("标签不存在，请检查 label_ids"))
+
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        invalid_space_labels = Label.objects.filter(id__in=label_ids).exclude(
+            Q(space_id=-1) | Q(space_id=int(space_id))
+        )
+        if invalid_space_labels.exists():
+            raise serializers.ValidationError(_("标签不存在或不属于当前空间"))
 
     invalid_scope_label_ids = list(
         Label.objects.filter(id__in=label_ids)
@@ -96,6 +104,10 @@ class CreateTemplateSerializer(serializers.Serializer):
         # 将 bind_app_code 映射到 bk_app_code 字段（models 中的字段名）
         if "bind_app_code" in attrs:
             attrs["bk_app_code"] = attrs.pop("bind_app_code")
+            if settings.ENABLE_MULTI_TENANT_MODE and attrs["bk_app_code"]:
+                space = Space.objects.get(pk=self.context["space_id"], is_deleted=False)
+                if space.tenant_mode == "global" and attrs["bk_app_code"] != space.app_code:
+                    raise serializers.ValidationError({"bind_app_code": _("仅允许绑定空间所属应用")})
 
         scope_type = attrs.get("scope_type")
         scope_value = attrs.get("scope_value")
@@ -116,6 +128,12 @@ class CreateTemplateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     _("只能复制同一个空间下的模板, space_id={space_id}").format(space_id=template.space_id)
                 )
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                from bkflow.template.tenant import get_readable_template, resolve_template_tenant_id
+
+                tenant_id = resolve_template_tenant_id(self.context.get("request"), space_id)
+                if get_readable_template(space_id, source_template_id, tenant_id) is None:
+                    raise serializers.ValidationError(_("源模板不存在或不属于当前可达范围"))
 
         pipeline_tree = attrs.get("pipeline_tree")
         validate_config = SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true"
@@ -133,7 +151,13 @@ class CreateTemplateSerializer(serializers.Serializer):
             raise serializers.ValidationError(_("网关用户和creator都为空，请检查"))
 
         if pipeline_tree:
-            validate_template_references(self.context.get("space_id"), pipeline_tree)
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                from bkflow.template.tenant import resolve_template_tenant_id
+
+                tenant_id = resolve_template_tenant_id(self.context.get("request"), space_id)
+            else:
+                tenant_id = None
+            validate_template_references(space_id, pipeline_tree, tenant_id=tenant_id)
         _validate_template_label_ids(attrs.get("label_ids") or [], self.context.get("space_id"))
 
         return attrs

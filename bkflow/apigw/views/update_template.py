@@ -50,9 +50,11 @@ from bkflow.template.models import (
     Trigger,
 )
 from bkflow.template.serializers.trigger import TriggerSerializer
+from bkflow.template.tenant import ensure_template_writable
 from bkflow.utils import err_code
 from bkflow.utils.canvas import OperateType
 from bkflow.utils.pipeline import replace_pipeline_tree_node_ids
+from bkflow.utils.tenant import ensure_operator_identity
 from bkflow.utils.version import bump_custom
 from bkflow.utils.webhook import apply_webhook_configs, clear_scope_webhooks
 
@@ -88,11 +90,15 @@ def update_template(request, space_id, template_id):
         label_ids = list(set(label_ids))
 
     validated_data_dict["updated_by"] = validated_data_dict.pop("operator", None) or request.user.username
+    ensure_operator_identity(request, validated_data_dict["updated_by"], space_id)
     with transaction.atomic():
         try:
             template = Template.objects.get(id=template_id, space_id=space_id, is_deleted=False)
         except Template.DoesNotExist:
             raise UpdateTemplateException(_(f"模板不存在，template_id:{template_id}"))
+        from bkflow.utils.tenant import resolve_internal_tenant_id
+
+        ensure_template_writable(template, resolve_internal_tenant_id(request))
 
         # 添加更新记录
         TemplateOperationRecord.objects.create(
@@ -234,6 +240,9 @@ def update_template_labels(request, space_id, template_id):
             template = Template.objects.get(id=template_id, space_id=space_id, is_deleted=False)
         except Template.DoesNotExist:
             raise UpdateTemplateException(_(f"模板不存在，template_id:{template_id}"))
+        from bkflow.utils.tenant import resolve_internal_tenant_id
+
+        ensure_template_writable(template, resolve_internal_tenant_id(request))
         TemplateLabelRelation.objects.set_labels(template.id, label_ids)
 
     return {"result": True, "data": label_ids, "code": err_code.SUCCESS.code}

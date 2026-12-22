@@ -12,6 +12,7 @@ from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.label.models import Label, TemplateLabelRelation
 from bkflow.template.models import Template
 from bkflow.utils import err_code
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
@@ -36,7 +37,7 @@ def get_label_ref_count(request, space_id):
 
     all_query_label_ids = list(set(label_ids + [cid for ids in label_child_map.values() for cid in ids]))
 
-    client = TaskComponentClient(space_id=int(space_id))
+    client = TaskComponentClient(space_id=int(space_id), tenant_id=resolve_internal_tenant_id(request))
     task_result = client.get_task_label_ref_count(int(space_id), ",".join(all_query_label_ids), scope_type, scope_value)
     if not task_result.get("result"):
         return task_result

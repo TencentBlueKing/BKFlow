@@ -31,7 +31,9 @@ from bkflow.space.configs import FlowVersioning
 from bkflow.space.models import SpaceConfig
 from bkflow.template.models import Template, TemplateOperationRecord, TemplateSnapshot
 from bkflow.template.serializers.template import TemplateRollbackSerializer
+from bkflow.template.tenant import ensure_template_writable
 from bkflow.utils import err_code
+from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id
 
 logger = logging.getLogger("root")
 
@@ -43,6 +45,7 @@ logger = logging.getLogger("root")
 @check_jwt_and_space
 @return_json_response
 def rollback_template(request, space_id, template_id):
+    ensure_operator_identity(request, request.user.username, space_id)
     try:
         data = json.loads(request.body)
     except json.JSONDecodeError as e:
@@ -53,6 +56,7 @@ def rollback_template(request, space_id, template_id):
         instance = Template.objects.get(id=template_id, space_id=space_id)
     except Template.DoesNotExist:
         return JsonResponse({"result": False, "message": "Template not found", "code": err_code.VALIDATION_ERROR.code})
+    ensure_template_writable(instance, resolve_internal_tenant_id(request))
 
     if SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) != "true":
         return JsonResponse({"result": False, "message": "当前空间未开启版本管理，无法回滚模板", "code": err_code.VALIDATION_ERROR.code})

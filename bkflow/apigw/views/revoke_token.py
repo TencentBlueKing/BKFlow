@@ -28,6 +28,7 @@ from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.token import ApiGwTokenRevokeSerializer
 from bkflow.permission.services import revoke_tokens
 from bkflow.utils import err_code
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 logger = logging.getLogger("root")
 
@@ -55,7 +56,7 @@ def revoke_token(request, space_id):
 
     filter_kwargs = ser.validated_data
 
-    revoke_num = revoke_tokens(space_id, filter_kwargs)
+    revoke_num = revoke_tokens(space_id, filter_kwargs, tenant_id=resolve_internal_tenant_id(request))
 
     logger.info("[revoke tokens] params: %s, revoke numbers: %s", filter_kwargs, revoke_num)
 
