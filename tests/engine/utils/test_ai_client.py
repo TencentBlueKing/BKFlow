@@ -26,9 +26,8 @@ def ai_settings(settings):
     """按测试用例设置接入参数，避免使用本机凭证。"""
     settings.APP_CODE = "bkflow"
     settings.SECRET_KEY = "test-secret"
-    settings.BKFLOW_AI_APP_CODE = "llm-agent"
-    settings.BKFLOW_AI_APP_SECRET = "llm-secret"
-    settings.BKFLOW_AI_AGENT_APP_CODE = "target-agent"
+    settings.BKFLOW_AI_APP_CODE = "test-agent"
+    settings.BKFLOW_AI_APP_SECRET = "agent-secret"
     settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com/"
     settings.BKFLOW_AI_LLM_URL = ""
     settings.BKFLOW_AI_LLM_MODEL = "test-model"
@@ -47,16 +46,13 @@ def post():
         yield mock
 
 
-@pytest.mark.parametrize("field", ["APP_CODE", "SECRET_KEY"])
-def test_missing_bkflow_credentials(ai_settings, post, field):
-    """BKFlow 凭证缺失只影响智能体对话，LLM 直调仍可用。"""
-    setattr(ai_settings, field, "")
-    assert not AiAgentClient.is_configured()
-    with pytest.raises(AiNotConfigured, match="应用凭证"):
-        AiAgentClient.chat("hello", username="tester")
-    post.assert_not_called()
-    assert AiLlmClient.is_configured()
-    AiLlmClient.chat_llm("hello", username="tester")
+@pytest.mark.parametrize("client, call", [(AiAgentClient, AiAgentClient.chat), (AiLlmClient, AiLlmClient.chat_llm)])
+def test_no_bkflow_credentials_required(ai_settings, post, client, call):
+    """两种调用都不依赖 BKFlow 自身凭证。"""
+    ai_settings.APP_CODE = ""
+    ai_settings.SECRET_KEY = ""
+    assert client.is_configured()
+    call("hello", username="tester")
     post.assert_called_once()
 
 
@@ -84,61 +80,44 @@ def test_common_request(ai_settings, post, call):
     assert post.call_args.kwargs["headers"]["X-BKAIDEV-USER"] == "other-user"
 
 
-def test_llm_credentials_are_isolated(ai_settings, post):
-    """独立凭证只用于模型网关，不改变智能体路由、调用身份和用户。"""
+def test_shared_agent_credentials(ai_settings, post):
+    """两种协议使用同一套智能体凭证，分别透传实际调用用户。"""
     AiLlmClient.chat_llm("hello", username="alice")
     AiAgentClient.chat("hello", username="bob")
     llm, agent = post.call_args_list
     assert llm.args[0].startswith("https://bkaidev.example.com/")
-    assert agent.args[0].startswith("https://bp-target-agent.example.com/")
-    assert json.loads(llm.kwargs["headers"]["X-Bkapi-Authorization"]) == {
-        "bk_app_code": "llm-agent",
-        "bk_app_secret": "llm-secret",
-    }
-    assert json.loads(agent.kwargs["headers"]["X-Bkapi-Authorization"]) == {
-        "bk_app_code": "bkflow",
-        "bk_app_secret": "test-secret",
-    }
+    assert agent.args[0].startswith("https://bp-test-agent.example.com/")
+    for request in (llm, agent):
+        assert json.loads(request.kwargs["headers"]["X-Bkapi-Authorization"]) == {
+            "bk_app_code": "test-agent",
+            "bk_app_secret": "agent-secret",
+        }
     assert llm.kwargs["headers"]["X-BKAIDEV-USER"] == "alice"
     assert agent.kwargs["headers"]["X-BKAIDEV-USER"] == "bob"
 
 
-@pytest.mark.parametrize("app_code, app_secret", [("", ""), ("llm-agent", ""), ("", "llm-secret")])
-def test_incomplete_llm_credentials(ai_settings, post, app_code, app_secret):
-    """即使 BKFlow 凭证完整，缺少任意一项智能体凭证也应在直调前报错。"""
+@pytest.mark.parametrize("app_code, app_secret", [("", ""), ("test-agent", ""), ("", "agent-secret")])
+@pytest.mark.parametrize("client, call", [(AiAgentClient, AiAgentClient.chat), (AiLlmClient, AiLlmClient.chat_llm)])
+def test_incomplete_agent_credentials(ai_settings, post, app_code, app_secret, client, call):
+    """缺少智能体凭证时不发出请求，也不回退到 BKFlow 身份。"""
     ai_settings.BKFLOW_AI_APP_CODE = app_code
     ai_settings.BKFLOW_AI_APP_SECRET = app_secret
-    assert not AiLlmClient.is_configured()
-    with pytest.raises(AiNotConfigured, match="BKFLOW_AI_APP_CODE.*BKFLOW_AI_APP_SECRET"):
-        AiLlmClient.chat_llm("hello", username="alice")
+    assert not client.is_configured()
+    with pytest.raises(AiNotConfigured, match="BKFLOW_AI_APP_CODE|BKFLOW_AI_APP_SECRET"):
+        call("hello", username="alice")
     post.assert_not_called()
-    assert AiAgentClient.is_configured()
-    AiAgentClient.chat("hello", username="bob")
-    post.assert_called_once()
 
 
-def test_agent_target_is_independent(ai_settings, post):
-    """切换目标只改变网关地址，不改变认证凭证。"""
-    assert AiAgentClient.is_configured()
+def test_agent_route_follows_credentials(ai_settings, post):
+    """切换应用时对话路由与鉴权身份同步变更。"""
+    ai_settings.BKFLOW_AI_APP_CODE = "another-agent"
+    ai_settings.BKFLOW_AI_APP_SECRET = "another-secret"
     AiAgentClient.chat("hello", username="tester")
-    ai_settings.BKFLOW_AI_AGENT_APP_CODE = "another-agent"
-    AiAgentClient.chat("hello", username="tester")
-    first, second = post.call_args_list
-    assert first.args[0].startswith("https://bp-target-agent.example.com/")
-    assert second.args[0].startswith("https://bp-another-agent.example.com/")
-    assert first.kwargs["headers"] == second.kwargs["headers"]
-
-
-def test_llm_does_not_require_agent_route(ai_settings, post):
-    """目标未配置时拒绝猜测智能体地址，LLM 仍可独立使用。"""
-    ai_settings.BKFLOW_AI_AGENT_APP_CODE = ""
-    assert not AiAgentClient.is_configured()
-    assert AiLlmClient.is_configured()
-    with pytest.raises(AiNotConfigured, match="BKFLOW_AI_AGENT_APP_CODE"):
-        AiAgentClient.chat("hello", username="tester")
-    post.assert_not_called()
-    AiLlmClient.chat_llm("hello", username="tester")
-    post.assert_called_once()
+    assert post.call_args.args[0].startswith("https://bp-another-agent.example.com/")
+    assert json.loads(post.call_args.kwargs["headers"]["X-Bkapi-Authorization"]) == {
+        "bk_app_code": "another-agent",
+        "bk_app_secret": "another-secret",
+    }
 
 
 def test_agent_conversation(ai_settings, post):
@@ -146,7 +125,7 @@ def test_agent_conversation(ai_settings, post):
     reply = {"result": True, "data": {"threadId": "server", "choices": [{"delta": {"content": "你好"}}]}}
     post.return_value._content = json.dumps(reply, ensure_ascii=False).encode()
     first = AiAgentClient.chat("第一轮", username="tester")
-    assert post.call_args.args[0] == "https://bp-target-agent.example.com/prod/bk_plugin/openapi/agent/chat_completion/"
+    assert post.call_args.args[0] == "https://bp-test-agent.example.com/prod/bk_plugin/openapi/agent/chat_completion/"
     assert post.call_args.kwargs["timeout"] == 120
     assert first["text"] == "你好"
     assert first["thread_id"] and first["thread_id"] != "server"
