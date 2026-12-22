@@ -1,8 +1,8 @@
 ### Tenant access constraints
 
-When multi-tenancy is enabled, an all-tenant application must specify the request tenant through `X-Bk-Tenant-Id`. A single-tenant application may omit this header and use the authenticated application tenant in the JWT; any explicit header must match it. The request tenant must match the tenant of the resource's space. An all-tenant application must create separate spaces for each tenant. Existing application-to-space/template bindings still apply. If the JWT contains an authenticated user, that user's tenant must also match. Missing or mismatched tenant information causes the request to be rejected.
+With multi-tenancy enabled, a global application selects the request tenant with `X-Bk-Tenant-Id`. A single-tenant application defaults to its verified tenant. An explicit header and any authenticated user must match the request tenant.
 
-Application-authenticated endpoints do not require an additional user identity. SDK user-authenticated endpoints still require an authenticated user; platform administrators and space administrators cannot cross tenant boundaries. Disabling multi-tenancy preserves single-tenant behavior.
+The default mode is single. Global creation requires both multi-tenancy and the creation flag, a verified global application selecting system, a verified active system user and a matching app_code. Omit config.superusers.
 
 ### Resource description
 
@@ -25,9 +25,11 @@ When multi-tenancy is enabled, a verified `tenant_id` is required. When disabled
 |  platform_url   |  string   |  Yes   | Space platform service URL                                                           |
 |  desc |  string   |  No   | Space description                                                               |
 |  app_code   |  string   |  Yes   | The app_code bound to the space. Only this application can access and operate resources in the space. Currently, this must be the app_code of the requesting application. |
-| tenant_id | string | Conditionally required | Tenant ID, up to 32 characters; required when multi-tenancy is enabled and must match the application's request tenant |
-| tenant_mode | string | No | Fixed to `single` (the default). All-tenant spaces are currently unsupported. |
+| tenant_id | string | Conditionally required | Tenant ID, up to 32 characters; required when multi-tenancy is enabled and must match the application's request tenant; must be `system` when `tenant_mode` is `global` |
+| tenant_mode | string | No | `single` (the default) for a single-tenant space; `global` for an all-tenant space, available only when multi-tenancy is enabled, `tenant_id` is `system`, the all-tenant space creation switch is on and identity verification is complete. Currently disabled by default. A `global` request must not include `superusers` in `config`. |
 |  config   |  dict   |  No  | Configuration supplied when creating the space                                                      |
+
+Space quota: the maximum number of spaces per application is controlled by deployment setting `BKAPP_MAX_SPACE_NUM_PER_APP` (default 100) and checked before creation. When the limit is reached or exceeded, an `app_code` validation error is returned with the actual limit; no space or initial configuration is written.
 
 
 ### Configuration details
