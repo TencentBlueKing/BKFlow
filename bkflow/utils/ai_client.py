@@ -27,8 +27,8 @@ class AiResponseError(Exception):
 
 
 def _app_credentials(*, llm=False):
-    """LLM 独立凭证成对使用，配置不完整时保留缺项供调用方校验。"""
-    if llm and (settings.BKFLOW_AI_APP_CODE or settings.BKFLOW_AI_APP_SECRET):
+    """LLM 直调只使用智能体凭证，智能体对话只使用 BKFlow 凭证。"""
+    if llm:
         return settings.BKFLOW_AI_APP_CODE, settings.BKFLOW_AI_APP_SECRET
     try:
         return settings.APP_CODE, settings.SECRET_KEY
@@ -42,7 +42,7 @@ def build_ai_headers(username, *, llm=False):
     app_code, app_secret = _app_credentials(llm=llm)
     if not app_code or not app_secret:
         if llm:
-            raise AiNotConfigured("LLM 应用凭证不完整，请成对配置 BKFLOW_AI_APP_CODE 和 BKFLOW_AI_APP_SECRET 或复用 BKFlow 凭证")
+            raise AiNotConfigured("LLM 直调需同时配置 BKFLOW_AI_APP_CODE 和 BKFLOW_AI_APP_SECRET")
         raise AiNotConfigured("BKFlow 应用凭证未配置")
     if not isinstance(username, str) or not username.strip():
         raise ValueError("调用 AIDev 需要提供 username")
@@ -174,7 +174,7 @@ class AiLlmClient:
 
     @staticmethod
     def is_configured():
-        """检查模型网关地址及所选应用凭证，模型权限由 AIDev 校验。"""
+        """检查模型网关地址及智能体应用凭证，模型权限由 AIDev 校验。"""
         return all(_app_credentials(llm=True)) and bool(settings.BKFLOW_AI_LLM_URL or settings.BKFLOW_AI_APIGW_URL_TMPL)
 
     @classmethod

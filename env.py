@@ -128,7 +128,7 @@ BK_APIGW_NAME = (os.getenv("BK_APIGW_NAME") or os.getenv("BKPAAS_APP_ID", "")).r
 # 用于校验网关地址是否合法，形如^(?P<api_name>[\w-]+)\.xxx.com
 BK_APIGW_NETLOC_PATTERN = os.getenv("BK_APIGW_NETLOC_PATTERN")
 
-# 仅 LLM 直调可使用独立的智能体凭证。两项均未设置时复用 BKFlow 身份。
+# LLM 直调必须同时配置有模型访问权限的智能体应用编码和密钥。
 BKFLOW_AI_APP_CODE = os.getenv("BKFLOW_AI_APP_CODE", "").strip()
 BKFLOW_AI_APP_SECRET = os.getenv("BKFLOW_AI_APP_SECRET", "").strip()
 # 智能体对话使用 BKFlow 身份，目标应用仅决定路由。
