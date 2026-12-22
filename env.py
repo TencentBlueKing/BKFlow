@@ -128,6 +128,14 @@ BK_APIGW_NAME = (os.getenv("BK_APIGW_NAME") or os.getenv("BKPAAS_APP_ID", "")).r
 # 用于校验网关地址是否合法，形如^(?P<api_name>[\w-]+)\.xxx.com
 BK_APIGW_NETLOC_PATTERN = os.getenv("BK_APIGW_NETLOC_PATTERN")
 
+# BKFlow AI 公共调用配置，未设置凭证时不启用。默认使用部署环境的网关模板。
+BKFLOW_AI_APP_CODE = os.getenv("BKFLOW_AI_APP_CODE", "")
+BKFLOW_AI_APP_SECRET = os.getenv("BKFLOW_AI_APP_SECRET", "")
+BKFLOW_AI_USERNAME = os.getenv("BKFLOW_AI_USERNAME", "")
+BKFLOW_AI_APIGW_URL_TMPL = os.getenv("BKFLOW_AI_APIGW_URL_TMPL") or BK_APIGW_URL_TMPL
+BKFLOW_AI_LLM_URL = os.getenv("BKFLOW_AI_LLM_URL", "")
+BKFLOW_AI_LLM_MODEL = os.getenv("BKFLOW_AI_LLM_MODEL") or "aidev-chat-fast"
+
 BK_ITSM_API_ENTRY = os.getenv("BK_ITSM_API_ENTRY")
 
 # CALLBACK 回调入口，处理走网关回调的场景
