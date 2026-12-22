@@ -26,23 +26,27 @@ class AiResponseError(Exception):
     """网关返回业务错误或无效响应。"""
 
 
-def _has_app_credentials():
+def _app_credentials(*, llm=False):
+    """LLM 独立凭证成对使用，配置不完整时保留缺项供调用方校验。"""
+    if llm and (settings.BKFLOW_AI_APP_CODE or settings.BKFLOW_AI_APP_SECRET):
+        return settings.BKFLOW_AI_APP_CODE, settings.BKFLOW_AI_APP_SECRET
     try:
-        return bool(settings.APP_CODE and settings.SECRET_KEY)
+        return settings.APP_CODE, settings.SECRET_KEY
     except ImproperlyConfigured:
         # Django 在读取空 SECRET_KEY 时直接抛出配置异常。
-        return False
+        return "", ""
 
 
-def build_ai_headers(username):
-    """网关认证使用 BKFlow 身份。调用方从已认证的请求或任务上下文提供实际用户。"""
-    if not _has_app_credentials():
+def build_ai_headers(username, *, llm=False):
+    """按调用方式选择应用身份，用户来自已认证的请求或任务上下文。"""
+    app_code, app_secret = _app_credentials(llm=llm)
+    if not app_code or not app_secret:
+        if llm:
+            raise AiNotConfigured("LLM 应用凭证不完整，请成对配置 BKFLOW_AI_APP_CODE 和 BKFLOW_AI_APP_SECRET 或复用 BKFlow 凭证")
         raise AiNotConfigured("BKFlow 应用凭证未配置")
     if not isinstance(username, str) or not username.strip():
         raise ValueError("调用 AIDev 需要提供 username")
-    return ApigwClientMixin.gen_default_apigw_header(
-        settings.APP_CODE, settings.SECRET_KEY, headers={"X-BKAIDEV-USER": username}
-    )
+    return ApigwClientMixin.gen_default_apigw_header(app_code, app_secret, headers={"X-BKAIDEV-USER": username})
 
 
 def _gateway_url(api_name, path):
@@ -52,11 +56,11 @@ def _gateway_url(api_name, path):
     return template.format(api_name=api_name).rstrip("/") + path
 
 
-def _post(url, username, payload, timeout):
+def _post(url, headers, payload, timeout):
     # 禁止跨地址重定向转发认证头，不记录请求、响应正文和会话标识。
     response = requests.post(
         url,
-        headers=build_ai_headers(username),
+        headers=headers,
         json=payload,
         timeout=timeout,
         verify=resolve_outbound_ssl_verify(),
@@ -118,7 +122,7 @@ class AiAgentClient:
     @staticmethod
     def is_configured():
         """仅检查本地配置，实际访问权限由网关和目标智能体校验。"""
-        return bool(_has_app_credentials() and settings.BKFLOW_AI_AGENT_APP_CODE and settings.BKFLOW_AI_APIGW_URL_TMPL)
+        return bool(all(_app_credentials()) and settings.BKFLOW_AI_AGENT_APP_CODE and settings.BKFLOW_AI_APIGW_URL_TMPL)
 
     @classmethod
     def build_url(cls):
@@ -140,7 +144,7 @@ class AiAgentClient:
         session_id = thread_id or uuid.uuid4().hex
         raw = _post(
             cls.build_url(),
-            username,
+            build_ai_headers(username),
             cls.build_payload(prompt, session_id),
             timeout or cls.DEFAULT_TIMEOUT,
         )
@@ -170,8 +174,8 @@ class AiLlmClient:
 
     @staticmethod
     def is_configured():
-        """单轮调用无需配置智能体应用，模型权限由 AIDev 校验。"""
-        return bool(_has_app_credentials() and (settings.BKFLOW_AI_LLM_URL or settings.BKFLOW_AI_APIGW_URL_TMPL))
+        """检查模型网关地址及所选应用凭证，模型权限由 AIDev 校验。"""
+        return all(_app_credentials(llm=True)) and bool(settings.BKFLOW_AI_LLM_URL or settings.BKFLOW_AI_APIGW_URL_TMPL)
 
     @classmethod
     def build_url(cls):
@@ -188,7 +192,12 @@ class AiLlmClient:
     @classmethod
     def chat_llm(cls, prompt, *, username, timeout=None):
         """发起独立推理，返回模型文本，业务输出校验由调用方负责。"""
-        raw = _post(cls.build_url(), username, cls.build_payload(prompt), timeout or cls.DEFAULT_TIMEOUT)
+        raw = _post(
+            cls.build_url(),
+            build_ai_headers(username, llm=True),
+            cls.build_payload(prompt),
+            timeout or cls.DEFAULT_TIMEOUT,
+        )
         return {"text": cls.parse_response_text(raw)}
 
     @classmethod

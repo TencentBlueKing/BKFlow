@@ -26,6 +26,8 @@ def ai_settings(settings):
     """按测试用例设置接入参数，避免使用本机凭证。"""
     settings.APP_CODE = "bkflow"
     settings.SECRET_KEY = "test-secret"
+    settings.BKFLOW_AI_APP_CODE = ""
+    settings.BKFLOW_AI_APP_SECRET = ""
     settings.BKFLOW_AI_AGENT_APP_CODE = "target-agent"
     settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com/"
     settings.BKFLOW_AI_LLM_URL = ""
@@ -48,7 +50,7 @@ def post():
 @pytest.mark.parametrize("call", [AiAgentClient.chat, AiLlmClient.chat_llm])
 @pytest.mark.parametrize("field", ["APP_CODE", "SECRET_KEY"])
 def test_missing_credentials(ai_settings, post, field, call):
-    """任意凭证缺失时两种协议都应在请求前报错。"""
+    """默认复用 BKFlow 凭证，缺失时两种协议都应在请求前报错。"""
     setattr(ai_settings, field, "")
     assert not AiAgentClient.is_configured()
     assert not AiLlmClient.is_configured()
@@ -83,6 +85,52 @@ def test_common_request(ai_settings, post, call):
     call("hello", username="other-user")
     assert post.call_args.kwargs["verify"] is False
     assert post.call_args.kwargs["headers"]["X-BKAIDEV-USER"] == "other-user"
+
+
+def test_llm_credentials_are_isolated(ai_settings, post):
+    """独立凭证只用于模型网关，不改变智能体路由、调用身份和用户。"""
+    ai_settings.BKFLOW_AI_APP_CODE = "llm-agent"
+    ai_settings.BKFLOW_AI_APP_SECRET = "llm-secret"
+    AiLlmClient.chat_llm("hello", username="alice")
+    AiAgentClient.chat("hello", username="bob")
+    llm, agent = post.call_args_list
+    assert llm.args[0].startswith("https://bkaidev.example.com/")
+    assert agent.args[0].startswith("https://bp-target-agent.example.com/")
+    assert json.loads(llm.kwargs["headers"]["X-Bkapi-Authorization"]) == {
+        "bk_app_code": "llm-agent",
+        "bk_app_secret": "llm-secret",
+    }
+    assert json.loads(agent.kwargs["headers"]["X-Bkapi-Authorization"]) == {
+        "bk_app_code": "bkflow",
+        "bk_app_secret": "test-secret",
+    }
+    assert llm.kwargs["headers"]["X-BKAIDEV-USER"] == "alice"
+    assert agent.kwargs["headers"]["X-BKAIDEV-USER"] == "bob"
+
+
+@pytest.mark.parametrize("field", ["BKFLOW_AI_APP_CODE", "BKFLOW_AI_APP_SECRET"])
+def test_incomplete_llm_credentials(ai_settings, post, field):
+    """只配置一项时拒绝直调，不拼接或回退到 BKFlow 凭证。"""
+    setattr(ai_settings, field, "partial")
+    assert not AiLlmClient.is_configured()
+    with pytest.raises(AiNotConfigured, match="BKFLOW_AI_APP_CODE.*BKFLOW_AI_APP_SECRET"):
+        AiLlmClient.chat_llm("hello", username="alice")
+    post.assert_not_called()
+    assert AiAgentClient.is_configured()
+    AiAgentClient.chat("hello", username="bob")
+    post.assert_called_once()
+
+
+def test_llm_credentials_without_bkflow_identity(ai_settings, post):
+    """配置独立凭证后，模型直调无需读取 BKFlow 密钥或目标智能体。"""
+    ai_settings.BKFLOW_AI_APP_CODE = "llm-agent"
+    ai_settings.BKFLOW_AI_APP_SECRET = "llm-secret"
+    ai_settings.BKFLOW_AI_AGENT_APP_CODE = ""
+    ai_settings.SECRET_KEY = ""
+    assert AiLlmClient.is_configured()
+    assert not AiAgentClient.is_configured()
+    AiLlmClient.chat_llm("hello", username="alice")
+    post.assert_called_once()
 
 
 def test_agent_target_is_independent(ai_settings, post):
