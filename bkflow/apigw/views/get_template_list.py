@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.db.models import Subquery
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
@@ -28,7 +29,9 @@ from bkflow.apigw.serializers.template import TemplateListFilterSerializer
 from bkflow.apigw.utils import paginate_list_data
 from bkflow.label.models import Label, TemplateLabelRelation
 from bkflow.template.models import Template, Trigger
+from bkflow.template.tenant import public_template_fields
 from bkflow.utils import err_code
+from bkflow.utils.tenant import get_apigw_request_tenant_id
 
 
 @login_exempt
@@ -78,6 +81,11 @@ def get_template_list(request, space_id):
         filter_kwargs[key] = value
 
     template_queryset = Template.objects.filter(space_id=space_id, is_deleted=False, **filter_kwargs).order_by(order_by)
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        from bkflow.space.tenant import scope_queryset
+
+        tenant_id = get_apigw_request_tenant_id(request)
+        template_queryset = scope_queryset(request, template_queryset, tenant_id=tenant_id)
     # 当同时传入 id 与 label 时，两个 id__in 条件通过链式 filter 求交集，
     # 避免后者覆盖前者导致 label 筛选失效
     if label_template_ids is not None:
@@ -87,12 +95,16 @@ def get_template_list(request, space_id):
 
     data = []
 
-    has_trigger_template_ids = set(Trigger.objects.all().values_list("template_id", flat=True))
     template_ids = [template.id for template in templates]
+    has_trigger_template_ids = set(
+        Trigger.objects.filter(template_id__in=template_ids, space_id=space_id).values_list("template_id", flat=True)
+    )
     templates_labels = TemplateLabelRelation.objects.fetch_objects_labels(template_ids)
     for template in templates:
         json_data = template.to_json(with_pipeline_tree=False)
-        if template.id in has_trigger_template_ids:
+        if settings.ENABLE_MULTI_TENANT_MODE and template.tenant_id == "system" and tenant_id != "system":
+            json_data = public_template_fields(json_data)
+        elif template.id in has_trigger_template_ids:
             json_data["has_interval_trigger"] = True
         else:
             json_data["has_interval_trigger"] = False

@@ -22,6 +22,7 @@ import logging
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
@@ -38,10 +39,12 @@ from bkflow.space.configs import FlowVersioning, GatewayExpressionConfig
 from bkflow.space.models import SpaceConfig
 from bkflow.space.utils import build_default_pipeline_tree_with_space_id
 from bkflow.template.models import Template, TemplateSnapshot
+from bkflow.template.tenant import get_template_read_pipeline_tree, resolve_template_tenant_id
 from bkflow.template.utils import validate_pipeline_tree_gateway_expression
 from bkflow.utils import err_code
 from bkflow.utils.canvas import OperateType
 from bkflow.utils.pipeline import replace_pipeline_tree_node_ids
+from bkflow.utils.tenant import ensure_operator_identity
 from bkflow.utils.webhook import apply_webhook_configs
 
 logger = logging.getLogger("root")
@@ -82,7 +85,14 @@ def create_template(request, space_id):
     if source_template_id:
         # 在序列化器中已经判断了存在，所以不需要处理异常
         source_template = Template.objects.get(id=source_template_id)
-        pipeline_tree = copy.deepcopy(source_template.pipeline_tree)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            from bkflow.utils.tenant import resolve_internal_tenant_id
+
+            pipeline_tree = copy.deepcopy(
+                get_template_read_pipeline_tree(source_template, resolve_internal_tenant_id(request))
+            )
+        else:
+            pipeline_tree = copy.deepcopy(source_template.pipeline_tree)
         if not pipeline_tree:
             raise CreateTemplateException("流程不存在快照数据")
         replace_pipeline_tree_node_ids(pipeline_tree, OperateType.CREATE_TEMPLATE.value)
@@ -100,6 +110,7 @@ def create_template(request, space_id):
     # 涉及到两张表的创建，需要那个开启事物，确保两张表全部都创建成功
     with transaction.atomic():
         username = validate_data.pop("creator", "") or request.user.username
+        ensure_operator_identity(request, username, space_id)
         if SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
             if auto_release:
                 snapshot = TemplateSnapshot.create_snapshot(pipeline_tree, username, "1.0.0")
@@ -108,7 +119,12 @@ def create_template(request, space_id):
         else:
             snapshot = TemplateSnapshot.create_snapshot(pipeline_tree, username, "1.0.0")
         template = Template.objects.create(
-            **validate_data, snapshot_id=snapshot.id, space_id=space_id, updated_by=username, creator=username
+            **validate_data,
+            snapshot_id=snapshot.id,
+            space_id=space_id,
+            updated_by=username,
+            creator=username,
+            tenant_id=resolve_template_tenant_id(request, space_id),
         )
         snapshot.template_id = template.id
         snapshot.save(update_fields=["template_id"])

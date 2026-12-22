@@ -21,6 +21,7 @@ import base64
 import binascii
 import json
 
+from django.conf import settings
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from pipeline.exceptions import PipelineException
@@ -42,6 +43,13 @@ def _validate_task_label_ids(label_ids, space_id):
 
     if not Label.objects.check_label_ids(label_ids):
         raise serializers.ValidationError(_("标签不存在，请检查 label_ids"))
+
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        invalid_space_labels = Label.objects.filter(id__in=label_ids).exclude(
+            Q(space_id=-1) | Q(space_id=int(space_id))
+        )
+        if invalid_space_labels.exists():
+            raise serializers.ValidationError(_("标签不存在或不属于当前空间"))
 
     invalid_scope_label_ids = list(
         Label.objects.filter(id__in=label_ids)

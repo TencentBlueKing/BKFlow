@@ -24,6 +24,7 @@ from django.views.decorators.http import require_POST
 
 from bkflow.apigw.decorators import check_task_bk_app_code, return_json_response
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
 
 
@@ -48,6 +49,6 @@ def operate_task_by_app(request, task_id, operation):
         "operate_task_interface", True, space_id=space_id, task_id=task_id, call_from=CallFrom.APIGW.value
     ):
         append_attributes({"operation": operation})
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
         result = client.operate_task(task_id, operation, data={"operator": operator})
         return result

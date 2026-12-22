@@ -30,6 +30,7 @@ from bkflow.constants import TaskTriggerMethod
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
 from bkflow.space.models import Space
+from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id, resolve_task_tenant_id
 
 
 @login_exempt
@@ -42,10 +43,12 @@ def create_task_without_template(request, space_id):
     data = json.loads(request.body)
     ser = CreateTaskWithoutTemplateSerializer(data=data)
     ser.is_valid(raise_exception=True)
+    ensure_operator_identity(request, ser.validated_data["creator"], space_id)
 
     create_task_data = dict(ser.validated_data)
     create_task_data["space_id"] = space_id
-    create_task_data["tenant_id"] = Space.objects.get(id=space_id).tenant_id
+    space = Space.objects.get(id=space_id)
+    create_task_data["tenant_id"] = resolve_task_tenant_id(request, space)
     create_task_data["trigger_method"] = TaskTriggerMethod.api.name
     DEFAULT_NOTIFY_CONFIG = {
         "notify_type": {"fail": [], "success": []},
@@ -75,8 +78,9 @@ def create_task_without_template(request, space_id):
         username=request.user.username,
         scope_type=create_task_data.get("scope_type"),
         scope_id=create_task_data.get("scope_value"),
+        tenant_id=create_task_data.get("tenant_id"),
     )
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     result = client.create_task(create_task_data)
     return result
