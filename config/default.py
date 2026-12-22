@@ -260,6 +260,13 @@ if env.BKPAAS_ENGINE_REGION != "ieod" and _apigw_netloc_pattern:
     _apigw_netloc_pattern = _apigw_netloc_pattern.format(hostname=re.escape(env.BKPAAS_DOMAIN))
 BK_APIGW_NETLOC_PATTERN = _apigw_netloc_pattern
 
+# Interface 和 Engine 共用的 AI 接入配置
+BKFLOW_AI_APP_CODE = env.BKFLOW_AI_APP_CODE
+BKFLOW_AI_APP_SECRET = env.BKFLOW_AI_APP_SECRET
+BKFLOW_AI_APIGW_URL_TMPL = env.BKFLOW_AI_APIGW_URL_TMPL
+BKFLOW_AI_LLM_URL = env.BKFLOW_AI_LLM_URL
+BKFLOW_AI_LLM_MODEL = env.BKFLOW_AI_LLM_MODEL
+
 # 第三方插件
 PAASV3_APIGW_API_HOST = env.BK_APIGW_URL_TMPL.format(
     api_name="paasv3" if env.BKPAAS_ENGINE_REGION == "ieod" else "bkpaas3"
