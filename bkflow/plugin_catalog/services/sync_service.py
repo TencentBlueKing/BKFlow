@@ -27,7 +27,6 @@ from django.utils import timezone
 
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.exceptions import APIRequestError, APIResponseError
-from bkflow.plugin.services.open_plugin_catalog import OpenPluginCatalogService
 from bkflow.plugin_catalog.cache import FILTER_OPTIONS_CACHE
 from bkflow.plugin_catalog.constants import (
     SYNC_METADATA_FIELD_LABELS,
@@ -42,11 +41,13 @@ from bkflow.plugin_catalog.models import (
     SpacePluginCatalogEntry,
     SourceSyncState,
 )
+from bkflow.plugin_catalog.services.api_source_collector import ApiSourceCollector
 from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.plugin_catalog.services.strategy_service import AdmissionStrategyService
 from bkflow.space.configs import PluginCatalogMigrationConfig, UniformApiConfig
 from bkflow.space.models import SpaceConfig
+from bkflow.utils.admin import get_admin_username
 
 logger = logging.getLogger(__name__)
 state_logger = logging.getLogger("root")
@@ -190,6 +191,93 @@ class PluginSyncService:
 
         return {"created": created, "invalidated": invalidated}
 
+
+    @classmethod
+    def _collect_api_sources(cls, space_id, source_key=None, username=None):
+        """采集空间各来源当前的 api 插件清单（**插件目录管理专用**）。
+
+        - 本方法负责插件目录管理需要的「按分类聚合拉取 + 按来源隔离失败 + 登记采集代次 +
+          返回插件元信息」，供统一插件目录（`SpacePluginCatalogEntry`）写入；
+        - 来源枚举 / 拉取 / 刷新缓存表都走插件目录自己的 `ApiSourceCollector`，不依赖
+          开放插件目录老链路（`OpenPluginCatalogService`）的实现，两边互不影响。
+
+        :return: {
+            "sources": {source_key: {plugin_id: (name, description, version_info)}},
+            "failures": {source_key: (error_type, error_message)},
+            "generations": {source_key: collect_generation},
+        }
+        """
+        if username is None:
+            username = get_admin_username()
+
+        collector = ApiSourceCollector(space_id=space_id, username=username)
+        source_plugins = {}
+        failures = {}
+        generations = {}
+        for api_key, api_entry in collector.list_sources(source_key=source_key).items():
+            current_source_key = collector.resolve_source_key(api_key, api_entry)
+            generation = cls.begin_collect(space_id, current_source_key)
+            generations[current_source_key] = generation
+            try:
+                api_list = collector.fetch_api_list(api_entry)
+            except Exception as exc:  # noqa: BLE001 按来源隔离，一个来源失败不影响其它来源
+                error_type = cls.classify_error(exc)
+                cls.mark_failure(space_id, current_source_key, str(exc), error_type=error_type)
+                logger.exception(
+                    "[插件目录] API 插件来源采集失败: space_id=%s, source_key=%s, error_type=%s",
+                    space_id,
+                    current_source_key,
+                    error_type,
+                )
+                failures[current_source_key] = (error_type, str(exc))
+                continue
+            plugins_by_id = source_plugins.setdefault(current_source_key, {})
+            plugins_by_id.update({api_item["id"]: api_item for api_item in api_list})
+            # 刷新开放插件目录缓存表（只收录 V4 协议插件），与统一插件目录互不影响
+            collector.refresh_catalog_index(current_source_key, list(plugins_by_id.values()))
+
+        return {
+            "sources": {
+                src: {
+                    plugin_id: (
+                        api_item.get("name") or "",
+                        api_item.get("description") or "",
+                        cls._extract_version_info(api_item),
+                    )
+                    for plugin_id, api_item in plugins_by_id.items()
+                }
+                for src, plugins_by_id in source_plugins.items()
+            },
+            "failures": failures,
+            "generations": generations,
+        }
+
+    @staticmethod
+    def _extract_version_info(api_item):
+        """从来源侧列表项里抽取版本信息。
+
+        V4 协议给出完整版本集合（`versions` / `default_version` / `latest_version`）；
+        V2/V3 协议没有版本集合，只给单个 `version`——归一成「仅当前版本」（单元素数组），
+        让目录条目对两类协议都有统一的版本口径。
+
+        来源侧完全没给版本信息时返回 None，表示"本次没有版本信息"，由调用方决定是否刷新。
+        """
+        versions = list(api_item.get("versions") or [])
+        default_version = api_item.get("default_version") or ""
+        latest_version = api_item.get("latest_version") or ""
+        single_version = api_item.get("version") or ""
+        if not versions and single_version:
+            versions = [single_version]
+            default_version = default_version or single_version
+            latest_version = latest_version or single_version
+        if not versions:
+            return None
+        return {
+            "versions": versions,
+            "default_version": default_version,
+            "latest_version": latest_version,
+        }
+
     @classmethod
     def sync_api(cls, space_id, username=None, source_keys=None, ai_collector=None):
         """
@@ -197,16 +285,16 @@ class PluginSyncService:
 
         `source_keys` 只处理指定来源（**快速重试**时用）
 
-        1. 调用 `OpenPluginCatalogService.sync_space_plugins_with_meta` **一次**请求完成两件事：
-           1).刷新 `OpenPluginCatalogIndex`（只服务画布"缓存优先"展示路径、只收录 V4 协议插件，
-           与下面的统一目录同步逻辑完全独立，互不影响），
-           2).同时返回每个已配置来源的**完整**插件元信息（name + description，V2/V3/V4 都有）
+        1. 调用本类的 `_collect_api_sources` 完成两件事：
+           1).刷新 `OpenPluginCatalogIndex`
+           2).同时返回每个已配置来源的**完整**插件元信息（name + description，V2/V3/V4 都有）。
+
         2. 若某来源的配置已被整体删除（不再出现在返回结果里），但本空间此前已经为该来源
            生成过 `SpacePluginCatalogEntry` 记录，强制按"空集合"处理，级联将其下全部插件
            标记为失效
         """
         try:
-            collect_result = OpenPluginCatalogService.sync_space_plugins_with_meta(
+            collect_result = cls._collect_api_sources(
                 space_id=space_id,
                 source_key=source_keys[0] if source_keys and len(source_keys) == 1 else None,
                 username=username,
