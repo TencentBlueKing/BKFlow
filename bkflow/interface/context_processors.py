@@ -75,6 +75,7 @@ def bkflow_settings(request):
         "BKPAAS_USER_URL": settings.BKPAAS_USER_URL,
         "BK_IAM_SAAS_HOST": settings.BKPAAS_IAM_URL,
         "ENABLE_MULTI_TENANT_MODE": settings.ENABLE_MULTI_TENANT_MODE,
+        "ENABLE_GLOBAL_TENANT_SPACE_CREATE": settings.ENABLE_GLOBAL_TENANT_SPACE_CREATE,
         "TIMEZONE": time_zone,
         "DEPLOYMENT_TIMEZONE": settings.TIME_ZONE,
     }

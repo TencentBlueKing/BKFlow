@@ -41,8 +41,13 @@ export default {
       }
       const params = {
         ...data,
-        ...(window.ENABLE_MULTI_TENANT_MODE === true ? { tenant_id: window.TENANT_ID } : {}),
+        ...(window.ENABLE_MULTI_TENANT_MODE === true && !data.id ? { tenant_id: window.TENANT_ID } : {}),
       };
+      if (data.id) {
+        if (params.tenant_mode === 'global') delete params.app_code;
+        delete params.tenant_id;
+        delete params.tenant_mode;
+      }
       return axios[method](url, params).then(response => response.data);
     },
   },

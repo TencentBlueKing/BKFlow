@@ -12,6 +12,7 @@ class TestTemplateStatisticsCollector(TestCase):
         mock = MagicMock()
         mock.id = template_id
         mock.space_id = 100
+        mock.tenant_id = "test"
         mock.scope_type = "project"
         mock.scope_value = "proj_1"
         mock.name = "test_template"
