@@ -233,8 +233,6 @@ class PluginSyncService:
                 continue
             plugins_by_id = source_plugins.setdefault(current_source_key, {})
             plugins_by_id.update({api_item["id"]: api_item for api_item in api_list})
-            # 刷新开放插件目录缓存表（只收录 V4 协议插件），与统一插件目录互不影响
-            collector.refresh_catalog_index(current_source_key, list(plugins_by_id.values()))
 
         return {
             "sources": {
@@ -285,9 +283,8 @@ class PluginSyncService:
 
         `source_keys` 只处理指定来源（**快速重试**时用）
 
-        1. 调用本类的 `_collect_api_sources` 完成两件事：
-           1).刷新 `OpenPluginCatalogIndex`
-           2).同时返回每个已配置来源的**完整**插件元信息（name + description，V2/V3/V4 都有）。
+        1. 调用本类的 `_collect_api_sources`
+            同时返回每个已配置来源的**完整**插件元信息（name + description，V2/V3/V4 都有）。
 
         2. 若某来源的配置已被整体删除（不再出现在返回结果里），但本空间此前已经为该来源
            生成过 `SpacePluginCatalogEntry` 记录，强制按"空集合"处理，级联将其下全部插件
