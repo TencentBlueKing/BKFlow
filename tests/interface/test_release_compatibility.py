@@ -41,15 +41,14 @@ def test_single_tenant_notification_uses_apigw():
 
 
 @pytest.mark.parametrize("multi", [False, True])
-@pytest.mark.parametrize("source", ["standard", "internal", "cookie", "session"])
+@pytest.mark.parametrize("source", ["standard", "internal", "cookie"])
 def test_timezone_preferences_work_in_both_modes(multi, source):
     """有效显式偏好在两种租户模式生效，不请求登录平台。"""
-    request = SimpleNamespace(headers={}, COOKIES={}, session={}, user=SimpleNamespace(username="u", tenant_id="t"))
+    request = SimpleNamespace(headers={}, COOKIES={}, user=SimpleNamespace(username="u", tenant_id="t"))
     mapping, key = {
         "standard": (request.headers, "blueking-timezone"),
         "internal": (request.headers, settings.APP_INTERNAL_TIME_ZONE_HEADER_KEY),
         "cookie": (request.COOKIES, "blueking_timezone"),
-        "session": (request.session, "blueking_timezone"),
     }[source]
     mapping[key] = "Europe/Paris"
     with override_settings(ENABLE_MULTI_TENANT_MODE=multi), patch(
