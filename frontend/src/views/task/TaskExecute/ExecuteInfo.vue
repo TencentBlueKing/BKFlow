@@ -516,7 +516,7 @@
         }
         return (this.realTimeState.state === 'RUNNING' && !this.isSubProcessNode) || this.isShowRetryBtn || this.isShowSkipBtn;
       },
-            isShowSubflowCanvas() {
+      isShowSubflowCanvas() {
         const subflowParent = this.nodeDetailConfig?.subflowNode?.parent;
         const isSubChildren = subflowParent !== null && subflowParent?.component?.code === 'subprocess_plugin';
         const isSubprocessNode = this.nodeDetailConfig.component_code === 'subprocess_plugin';

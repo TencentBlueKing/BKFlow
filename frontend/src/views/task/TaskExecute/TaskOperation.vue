@@ -499,12 +499,6 @@
       isBreadcrumbShow() {
         return this.completePipelineData.location.some(item => item.type === 'subflow');
       },
-      useCanvasEditor() {
-        if (this.isIframe) {
-            return this.$route.query.useCanvasEditor === 'true';
-        }
-        return false;
-      },
       canvasData() {
         const { line, location } = { ... tools.deepClone(this.instanceFlow) };
         const { activities } = tools.deepClone(this.pipelineData);
@@ -918,7 +912,6 @@
        * 标记任务节点的生命周期
        */
       markNodesPhase() {
-        if (this.useCanvasEditor) return;
         Object.keys(this.pipelineData.activities).forEach((id) => {
           const node = this.pipelineData.activities[id];
           if (node.type === 'ServiceActivity') {
@@ -1242,7 +1235,7 @@
         this.timer = setTimeout(() => {
           this.loadTaskStatus();
         }, time);
-        !this.useCanvasEditor && this.canvasMode === 'stage' && this.$refs.processCanvas.setRefreshTaskStageCanvasData();
+        this.canvasMode === 'stage' && this.$refs.processCanvas.setRefreshTaskStageCanvasData();
       },
       cancelTaskStatusTimer() {
         if (this.timer) {
@@ -1257,7 +1250,6 @@
       },
       // 更新节点状态
       updateNodeInfo() {
-        if (this.useCanvasEditor) return;
         const nodes = this.instanceStatus.children;
         const allActivities = Object.assign({}, this.pipelineData.activities);
         Object.keys(this.pipelineData.activities || {}).forEach((key) => {
@@ -2045,7 +2037,6 @@
         }
       },
       updateNodeActived(id, isActived) {
-        if (this.useCanvasEditor) return;
         this.$refs.processCanvas.onUpdateNodeInfo(id, { isActived });
       },
       // 查看参数、修改参数 （侧滑面板 标题 点击遮罩关闭）
