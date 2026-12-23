@@ -24,7 +24,7 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.models import ComponentModel
 from rest_framework.exceptions import NotFound, PermissionDenied
 
-from bkflow.bk_plugin.models import AuthStatus, BKPlugin, BKPluginAuthorization
+from bkflow.bk_plugin.models import BKPlugin, BKPluginAuthorization
 from bkflow.exceptions import APIResponseError
 from bkflow.pipeline_plugins.query.uniform_api.uniform_api import _get_api_credential
 from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
@@ -126,20 +126,14 @@ class BluekingPluginHandler:
         plugins = BKPlugin.objects.for_space(self.data["space_id"]).filter(code__in=plugin_codes)
         if not plugins.exists():
             raise NotFound(_("Plugin {} not found.").format(plugin_codes))
-        authorized_plugins = BKPluginAuthorization.objects.filter(
-            code__in=plugin_codes, status=AuthStatus.authorized.value
-        )
-        authorized_dict = {plugin.code: plugin.white_list for plugin in authorized_plugins}
+        authorized_codes = None
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+            authorized_codes = BKPluginAuthorization.objects.get_authorized_codes_for_space(
+                self.data["space_id"], candidate_codes=plugin_codes
+            )
         results = {}
         for plugin in plugins:
-            # 检查插件是否被授权
-            if plugin.code not in authorized_dict:
-                raise PermissionDenied(
-                    _("Plugin {} is not authorized for space {}").format(plugin.code, self.data["space_id"])
-                )
-            white_list = authorized_dict.get(plugin.code)
-            # white_list 可能是 * 或对应的 space_id
-            if "*" not in white_list and str(self.data["space_id"]) not in white_list:
+            if authorized_codes is not None and plugin.code not in authorized_codes:
                 raise PermissionDenied(
                     _("Plugin {} is not authorized for space {}").format(plugin.code, self.data["space_id"])
                 )

@@ -237,16 +237,19 @@ class PluginSchemaService:
 
     def _list_remote_plugins(self, keyword=None):
         plugins = BKPlugin.objects.for_space(self.space_id)
-        authorized = BKPluginAuthorization.objects.filter(status=AuthStatus.authorized.value)
-        auth_map = {a.code: a.white_list for a in authorized}
+        auth_map = None
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+            authorized = BKPluginAuthorization.objects.filter(status=AuthStatus.authorized.value)
+            auth_map = {a.code: a.white_list for a in authorized}
 
         results = []
         for plugin in plugins:
-            white_list = auth_map.get(plugin.code)
-            if white_list is None:
-                continue
-            if ALL_SPACE not in white_list and str(self.space_id) not in white_list:
-                continue
+            if auth_map is not None:
+                white_list = auth_map.get(plugin.code)
+                if white_list is None:
+                    continue
+                if ALL_SPACE not in white_list and str(self.space_id) not in white_list:
+                    continue
 
             info = {
                 "code": plugin.code,

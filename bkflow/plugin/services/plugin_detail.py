@@ -234,9 +234,10 @@ class PluginDetailService:
         tenant_id = get_plugin_tenant_id(self.space_id)
         if tenant_id and not BKPlugin.objects.for_space(self.space_id).filter(code=plugin_code).exists():
             raise PermissionDenied("插件不存在或不属于当前租户")
-        authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(self.space_id))
-        if plugin_code not in authorized_codes:
-            raise PermissionDenied("插件未授权给当前空间")
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+            authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(self.space_id))
+            if plugin_code not in authorized_codes:
+                raise PermissionDenied("插件未授权给当前空间")
 
         try:
             client = PluginServiceApiClient(plugin_code, **({"tenant_id": tenant_id} if tenant_id else {}))

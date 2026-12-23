@@ -26,11 +26,48 @@ from django.utils.timezone import localtime
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
-import env
 from bkflow.constants import ALL_SPACE, WHITE_LIST
 from bkflow.exceptions import PluginUnAuthorization
 
 logger = logging.getLogger("root")
+
+
+def extract_remote_plugin_codes(pipeline_tree):
+    """递归提取流程树（含嵌套子流程）中所有蓝鲸远程插件（remote_plugin）的 plugin_code。"""
+    if not isinstance(pipeline_tree, dict):
+        return []
+    codes = []
+    seen = set()
+    trees = [pipeline_tree]
+    while trees:
+        tree = trees.pop()
+        if not isinstance(tree, dict):
+            continue
+        activities = tree.get("activities")
+        if not isinstance(activities, dict):
+            continue
+        for node in activities.values():
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "ServiceActivity":
+                component = node.get("component")
+                if isinstance(component, dict) and component.get("code") == "remote_plugin":
+                    plugin_code_field = None
+                    data = component.get("data")
+                    if isinstance(data, dict) and "plugin_code" in data:
+                        plugin_code_field = data.get("plugin_code")
+                    else:
+                        inputs = component.get("inputs")
+                        if isinstance(inputs, dict) and "plugin_code" in inputs:
+                            plugin_code_field = inputs.get("plugin_code")
+                    code = plugin_code_field.get("value") if isinstance(plugin_code_field, dict) else plugin_code_field
+                    if isinstance(code, str) and code and code not in seen:
+                        seen.add(code)
+                        codes.append(code)
+            nested_pipeline = node.get("pipeline")
+            if isinstance(nested_pipeline, dict):
+                trees.append(nested_pipeline)
+    return codes
 
 
 class BKPluginManager(models.Manager):
@@ -193,34 +230,75 @@ def get_default_list_config():
 
 
 class BKPluginAuthorizationManager(models.Manager):
-    def get_codes_by_space_id(self, space_id: str):
+    @staticmethod
+    def is_authorization_enabled():
+        """统一读取蓝鲸插件二次授权开关，支持 settings 覆盖。"""
+        return bool(getattr(settings, "ENABLE_BK_PLUGIN_AUTHORIZATION", False))
+
+    def get_codes_by_space_id(self, space_id):
         """
         根据空间ID获取已被授权的插件code
         """
-        authorized_dict = self.filter(status=AuthStatus.authorized)
+        space_id_str = str(space_id)
+        authorized_dict = self.filter(status=AuthStatus.authorized.value)
         result_codes = []
         for obj in authorized_dict:
             white_list = obj.white_list
-            if ALL_SPACE in white_list or space_id in white_list:
+            if ALL_SPACE in white_list or space_id_str in white_list:
                 result_codes.append(obj.code)
         return result_codes
 
-    # 批量检查插件授权状态
-    def batch_check_authorization(self, exist_code_list, space_id: str):
-        if not env.ENABLE_BK_PLUGIN_AUTHORIZATION:
-            return
-        authorized_codes = set(self.filter(code__in=exist_code_list).values_list("code", flat=True)) & set(
-            self.get_codes_by_space_id(space_id)
-        )
+    def get_authorized_codes_for_space(self, space_id, candidate_codes=None):
+        """
+        获取指定空间下已授权的插件 code 集合。
+        :param space_id: 空间 ID
+        :param candidate_codes: 可选候选插件 code 集合，传入时仅过滤候选集以减少全表扫描
+        :return: 开启授权时返回已授权 code 集合；关闭授权时，若传入 candidate_codes 返回其集合，否则返回 None
+        """
+        if not self.is_authorization_enabled():
+            return set(candidate_codes) if candidate_codes is not None else None
+        space_id_str = str(space_id)
+        queryset = self.filter(status=AuthStatus.authorized.value)
+        if candidate_codes is not None:
+            if not candidate_codes:
+                return set()
+            queryset = queryset.filter(code__in=candidate_codes)
+        return {obj.code for obj in queryset if ALL_SPACE in obj.white_list or space_id_str in obj.white_list}
 
-        unauthorized_plugins = list(set(exist_code_list) - authorized_codes)
+    def is_authorized_for_space(self, code: str, space_id) -> bool:
+        """检查单个蓝鲸插件是否已授权给指定空间。"""
+        if not self.is_authorization_enabled():
+            return True
+        auth = self.filter(code=code, status=AuthStatus.authorized.value).first()
+        if not auth:
+            return False
+        white_list = auth.white_list
+        return ALL_SPACE in white_list or str(space_id) in white_list
+
+    # 批量检查插件授权状态
+    def batch_check_authorization(self, exist_code_list, space_id):
+        if not self.is_authorization_enabled() or not exist_code_list:
+            return
+        unique_codes = list(dict.fromkeys(exist_code_list))
+        authorized_codes = self.get_authorized_codes_for_space(space_id, candidate_codes=unique_codes)
+
+        unauthorized_plugins = [code for code in unique_codes if code not in authorized_codes]
         if unauthorized_plugins:
-            logger.exception(f"流程中存在未授权插件：{unauthorized_plugins}")
+            logger.warning(f"流程中存在未授权插件：{unauthorized_plugins}")
             raise PluginUnAuthorization(f"流程中存在未授权插件：{unauthorized_plugins}")
+
+    def check_pipeline_tree_authorization(self, pipeline_tree, space_id):
+        """校验流程树（含嵌套子流程）中引用的蓝鲸插件是否已授权给指定空间。"""
+        if not self.is_authorization_enabled() or not pipeline_tree:
+            return
+        exist_code_list = extract_remote_plugin_codes(pipeline_tree)
+        if not exist_code_list:
+            return
+        self.batch_check_authorization(exist_code_list, str(space_id))
 
 
 class BKPluginAuthorization(models.Model):
-    """ "
+    """
     蓝鲸插件的授权记录
     """
 
@@ -229,7 +307,7 @@ class BKPluginAuthorization(models.Model):
         (AuthStatus.unauthorized, _("未授权")),
     )
 
-    code = models.CharField(_("插件code"), db_index=True, max_length=100)
+    code = models.CharField(_("插件code"), unique=True, max_length=100)
     status = models.IntegerField(_("授权状态"), choices=AUTH_STATUS_CHOICES, default=AuthStatus.unauthorized.value)
     status_update_time = models.DateTimeField(_("最近一次授权操作时间"), null=True, blank=True)
     config = models.JSONField(_("授权配置，如使用范围等"), default=get_default_config)
@@ -243,7 +321,12 @@ class BKPluginAuthorization(models.Model):
 
     @property
     def white_list(self):
-        return self.config[WHITE_LIST]
+        if not isinstance(self.config, dict):
+            return []
+        raw_white_list = self.config.get(WHITE_LIST, [])
+        if not isinstance(raw_white_list, list):
+            return []
+        return [str(item["id"]) if isinstance(item, dict) and "id" in item else str(item) for item in raw_white_list]
 
     def to_json(self):
         return {

@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from rest_framework import permissions
 
 from bkflow.bk_plugin.models import BKPlugin
@@ -23,8 +24,19 @@ from bkflow.bk_plugin.models import BKPlugin
 
 # 是否有插件的管理员权限
 class BKPluginManagerPermission(permissions.BasePermission):
+    def has_permission(self, request, view):
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return False
+        queryset = view.get_queryset() if hasattr(view, "get_queryset") else BKPlugin.objects.all()
+        return BKPlugin.objects.filter_by_manager(queryset, user.username).exists()
+
     def has_object_permission(self, request, view, obj):
-        plugin = BKPlugin.objects.filter(code=obj.code).first()
-        if not plugin or not isinstance(plugin.managers, list) or request.user.username not in plugin.managers:
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return False
+        queryset = view.get_queryset() if hasattr(view, "get_queryset") else BKPlugin.objects.all()
+        plugin = queryset.filter(code=obj.code).first()
+        if not plugin or not isinstance(plugin.managers, list) or user.username not in plugin.managers:
             return False
         return True

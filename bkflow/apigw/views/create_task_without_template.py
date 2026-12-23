@@ -23,11 +23,14 @@ from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
+from rest_framework import serializers
 
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.task import CreateTaskWithoutTemplateSerializer
+from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import TaskTriggerMethod
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.exceptions import PluginUnAuthorization
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
 from bkflow.space.models import Space
 
@@ -42,6 +45,11 @@ def create_task_without_template(request, space_id):
     data = json.loads(request.body)
     ser = CreateTaskWithoutTemplateSerializer(data=data)
     ser.is_valid(raise_exception=True)
+
+    try:
+        BKPluginAuthorization.objects.check_pipeline_tree_authorization(ser.validated_data["pipeline_tree"], space_id)
+    except PluginUnAuthorization as e:
+        raise serializers.ValidationError(str(e))
 
     create_task_data = dict(ser.validated_data)
     create_task_data["space_id"] = space_id

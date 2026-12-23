@@ -35,7 +35,7 @@ from bkflow.constants import (
     WebhookEventType,
     WebhookScopeType,
 )
-from bkflow.exceptions import ValidationError
+from bkflow.exceptions import PluginUnAuthorization, ValidationError
 from bkflow.label.models import Label, TemplateLabelRelation
 from bkflow.permission.models import TEMPLATE_PERMISSION_TYPE
 from bkflow.permission.services import iter_user_grants
@@ -193,6 +193,10 @@ class TemplateSerializer(serializers.ModelSerializer):
             )
 
         if space_id:
+            try:
+                BKPluginAuthorization.objects.check_pipeline_tree_authorization(pipeline_tree, space_id)
+            except PluginUnAuthorization as e:
+                raise serializers.ValidationError(str(e))
             OpenPluginSnapshotService.validate_pipeline_tree(space_id=space_id, pipeline_tree=pipeline_tree)
 
         return pipeline_tree
@@ -254,17 +258,6 @@ class TemplateSerializer(serializers.ModelSerializer):
         # TODO: 需要校验哪些字段是不可以更新的
         pipeline_tree = validated_data.pop("pipeline_tree", None)
         template_labels = validated_data.pop("labels", None)
-        # 检查新建任务的流程中是否有未二次授权的蓝鲸插件
-        try:
-            exist_code_list = [
-                node["component"]["data"]["plugin_code"]["value"]
-                for node in pipeline_tree["activities"].values()
-                if node["type"] == "ServiceActivity" and node["component"].get("data", {}).get("plugin_code")
-            ]
-            BKPluginAuthorization.objects.batch_check_authorization(exist_code_list, str(instance.space_id))
-        except Exception as e:
-            logger.exception(f"TemplateSerializer update error, err = {e}")
-            raise serializers.ValidationError(detail={"msg": (f"更新失败,{e}")})
         pre_pipeline_tree = instance.pipeline_tree
         username = self.context["request"].user.username
         validated_data["extra_info"] = self._build_open_plugin_extra_info(

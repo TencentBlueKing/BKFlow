@@ -23,12 +23,13 @@ from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
+from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import (
     MAX_LEN_OF_TEMPLATE_NAME,
     USER_NAME_MAX_LENGTH,
     ValidateType,
 )
-from bkflow.exceptions import ValidationError
+from bkflow.exceptions import PluginUnAuthorization, ValidationError
 from bkflow.label.models import Label
 from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.space.configs import (
@@ -134,6 +135,11 @@ class CreateTemplateSerializer(serializers.Serializer):
 
         if pipeline_tree:
             validate_template_references(self.context.get("space_id"), pipeline_tree)
+            if space_id is not None:
+                try:
+                    BKPluginAuthorization.objects.check_pipeline_tree_authorization(pipeline_tree, space_id)
+                except PluginUnAuthorization as e:
+                    raise serializers.ValidationError(str(e))
         _validate_template_label_ids(attrs.get("label_ids") or [], self.context.get("space_id"))
 
         return attrs
@@ -232,6 +238,11 @@ class UpdateTemplateSerializer(serializers.Serializer):
 
         if pipeline_tree:
             validate_template_references(self.context.get("space_id"), pipeline_tree)
+            if space_id is not None:
+                try:
+                    BKPluginAuthorization.objects.check_pipeline_tree_authorization(pipeline_tree, space_id)
+                except PluginUnAuthorization as e:
+                    raise serializers.ValidationError(str(e))
 
         return attrs
 

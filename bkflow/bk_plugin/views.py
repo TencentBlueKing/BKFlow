@@ -29,7 +29,6 @@ from rest_framework import mixins
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-import env
 from bkflow.bk_plugin.models import (
     BKPlugin,
     BKPluginAuthorization,
@@ -73,7 +72,7 @@ class BKPluginFilterSet(FilterSet):
 
     @staticmethod
     def filter_by_space_id(queryset, name, value):
-        if env.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        if BKPluginAuthorization.objects.is_authorization_enabled():
             authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(value)
             queryset = queryset.filter(code__in=authorized_codes)
         return queryset
@@ -158,12 +157,12 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
                     }
                 ),
             }
-            space_ids = [space_id for space_id in authorization.config[WHITE_LIST]]
+            space_ids = authorization.white_list
             if space_ids == [ALL_SPACE]:
                 authorization.config = get_default_list_config()
             else:
                 space_infos = space_queryset.filter(id__in=space_ids).values("id", "name")
-                authorization.config[WHITE_LIST] = list(space_infos)
+                authorization.config = {WHITE_LIST: list(space_infos)}
             data["config"] = authorization.config
             result_data.append(data)
 
