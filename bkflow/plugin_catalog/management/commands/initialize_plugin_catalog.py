@@ -28,11 +28,13 @@ class Command(BaseCommand):
     python manage.py initialize_plugin_catalog --dry-run --all-spaces   # 先预览，不写库
     python manage.py initialize_plugin_catalog --all-spaces             # 正式执行
     python manage.py initialize_plugin_catalog --space-id 205
+    python manage.py initialize_plugin_catalog --space-id 205 --reset   # 清空该空间的插件管理数据
     """
     help = (
         "预览/执行空间插件目录的存量初始化迁移。"
         "单空间失败不影响其他空间；已 ready=True 的空间重跑直接跳过。"
         "加 --backfill-references 可只补写存量流程的插件引用记录（不改目录与就绪状态）。"
+        "加 --reset 可清空指定空间的插件管理数据（仅支持配合 --space-id 使用）。"
     )
 
     def add_arguments(self, parser):
@@ -45,6 +47,12 @@ class Command(BaseCommand):
         )
         parser.add_argument("--all-spaces", action="store_true", default=False, help="初始化全部空间")
         parser.add_argument("--dry-run", action="store_true", default=False, help="只打印将要生成的条数与分类分布，不写库")
+        parser.add_argument(
+            "--reset",
+            action="store_true",
+            default=False,
+            help="清空指定空间的插件管理数据（5 张 plugin_catalog 表 + 3 个空间配置项），仅支持配合 --space-id 使用",
+        )
         parser.add_argument(
             "--backfill-references",
             action="store_true",
@@ -60,6 +68,28 @@ class Command(BaseCommand):
         all_spaces = options["all_spaces"]
         dry_run = options["dry_run"]
         backfill = options["backfill_references"]
+        reset = options["reset"]
+
+        if reset:
+            if not space_ids or all_spaces:
+                raise CommandError("--reset 只能配合 --space-id 使用，不支持 --all-spaces")
+            if backfill:
+                raise CommandError("--reset 与 --backfill-references 不能同时指定")
+            space_ids = list(dict.fromkeys(space_ids))
+            mode = "dry-run-reset" if dry_run else "reset"
+            failed = 0
+            for sid in space_ids:
+                try:
+                    result = PluginMigrationService.reset_space(space_id=sid, dry_run=dry_run)
+                except Exception as exc:  # noqa: BLE001 单空间失败不影响其他空间继续执行
+                    failed += 1
+                    self.stderr.write(f"[{mode}] space_id={sid} FAILED: {exc}")
+                    continue
+                self.stdout.write(f"[{mode}] space_id={sid} OK result={result}")
+            self.stdout.write(f"initialize_plugin_catalog mode={mode} total={len(space_ids)} failed={failed}")
+            if failed:
+                raise CommandError(f"{failed} 个空间重置失败，详见上方 FAILED 行")
+            return
 
         if not space_ids and not all_spaces:
             raise CommandError("必须指定 --space-id 或 --all-spaces 之一")

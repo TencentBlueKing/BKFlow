@@ -75,39 +75,45 @@ class SourceGroupService:
         }
 
     @classmethod
-    def _api_group(cls, space_id):
+    def _load_api_entries(cls, space_id):
+        """读取空间统一 API 配置，返回 {api_key: api_entry}；无配置或解析失败返回空字典。"""
         uniform_api_config = SpaceConfig.get_config(space_id=space_id, config_name=UniformApiConfig.name)
-        children = []
-        if uniform_api_config:
-            try:
-                config = UniformAPIConfigHandler(uniform_api_config).handle()
-            except Exception:
-                logger.exception("跳过无法解析的统一 API 配置: space_id=%s", space_id)
-                config = None
+        if not uniform_api_config:
+            return {}
+        try:
+            config = UniformAPIConfigHandler(uniform_api_config).handle()
+        except Exception:
+            logger.exception("跳过无法解析的统一 API 配置: space_id=%s", space_id)
+            return {}
+        return dict(config.api.items())
 
-            if config is not None:
-                used_source_keys = set()
-                for api_key, api_entry in config.api.items():
-                    source_key = cls._effective_source_key(api_key, api_entry)
-                    display_name = getattr(api_entry, "display_name", None) or api_key
-                    # 兜底：source_key 在同一空间内本应唯一（UniformApiConfig.validate 已拦截），
-                    # 但历史脏数据可能绕过校验。
-                    if source_key in used_source_keys:
-                        logger.warning(
-                            "跳过重复 source_key 的 API 来源: space_id=%s, api_key=%s, source_key=%s",
-                            space_id,
-                            api_key,
-                            source_key,
-                        )
-                        continue
-                    used_source_keys.add(source_key)
-                    children.append(
-                        {
-                            "id": source_key,
-                            "name": display_name,
-                            "whole": False,
-                        }
-                    )
+    @classmethod
+    def to_legacy_source_key(cls, space_id, api_key):
+        """插件管理里的来源标识 `api_key` -> 老口径 `source_key`（`api_entry.source_key or api_key`）。
+
+        插件管理的数据、接口统一用 `api_key`；只有调用老逻辑（如 `PluginSchemaService.get_plugin_schema`，
+        只认老口径 `source_key`）前才需要转换。`api_key` 在空间内唯一，找不到配置时原样返回。
+        """
+        if not api_key:
+            return api_key
+        api_entry = cls._load_api_entries(space_id).get(api_key)
+        if api_entry is None:
+            return api_key
+        return getattr(api_entry, "source_key", None) or api_key
+
+    @classmethod
+    def _api_group(cls, space_id):
+        children = []
+        for api_key, api_entry in cls._load_api_entries(space_id).items():
+            # 插件目录管理统一以 api_key 作为来源标识（不再使用配置里的 source_key）
+            display_name = getattr(api_entry, "display_name", None) or api_key
+            children.append(
+                {
+                    "id": api_key,
+                    "name": display_name,
+                    "whole": False,
+                }
+            )
         return {
             "id": PluginType.API,
             "name": "API 插件",
@@ -115,11 +121,6 @@ class SourceGroupService:
             "whole": False,
             "children": children,
         }
-
-    @staticmethod
-    def _effective_source_key(api_key, api_entry):
-        source_key = getattr(api_entry, "source_key", None)
-        return source_key if isinstance(source_key, str) and source_key else api_key
 
     @staticmethod
     def display_source_key(plugin_type, source_key):

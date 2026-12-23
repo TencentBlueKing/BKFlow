@@ -24,18 +24,32 @@ from django.utils import timezone
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.plugin.models import OpenPluginCatalogIndex, SpaceOpenPluginAvailability
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
+from bkflow.plugin_catalog.cache import (
+    DIRECTORY_PATHS_CACHE,
+    FILTER_OPTIONS_CACHE,
+    SOURCE_DISPLAY_NAMES_CACHE,
+)
 from bkflow.plugin_catalog.constants import SNAPSHOT_NOTE, SYSTEM_OPERATOR
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
     PluginCatalogStatus,
+    PluginChangeRecord,
+    PluginDirectory,
     PluginType,
+    SourceSyncState,
     SpacePluginCatalogEntry,
+    TemplatePluginReference,
     TemplatePluginReferenceRole,
 )
 from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
-from bkflow.space.configs import PluginCatalogMigrationConfig, SpacePluginConfig
+from bkflow.space.configs import (
+    PluginAdmissionStrategyConfig,
+    PluginCatalogMigrationConfig,
+    PluginCatalogRevisionConfig,
+    SpacePluginConfig,
+)
 from bkflow.space.models import SpaceConfig
 from bkflow.template.models import Template, TemplateSnapshot
 
@@ -46,6 +60,59 @@ class PluginMigrationService:
     """
     存量空间插件目录初始化迁移：把迁移前的旧配置状态翻译成插件目录条目。
     """
+
+    # 插件管理相关的空间配置项：重置时一并删除，让空间回到「未做过插件管理」的初始状态
+    RESET_CONFIG_NAMES = (
+        PluginCatalogMigrationConfig.name,
+        PluginCatalogRevisionConfig.name,
+        PluginAdmissionStrategyConfig.name,
+    )
+
+    @classmethod
+    def reset_space(cls, space_id, dry_run=False):
+        """彻底清空指定空间的插件管理数据，恢复到「未做过插件管理」的初始状态。
+
+        清理范围：
+        - `plugin_catalog` 全部 5 张表（目录条目 / 目录树 / 来源同步状态 / 流程插件引用 / 插件变更记录）；
+        - `SpaceConfig` 中插件管理相关的 3 个配置项（迁移状态 / 目录版本号 / 新插件接入策略）。
+        """
+        table_models = (
+            ("SpacePluginCatalogEntry", SpacePluginCatalogEntry),
+            ("PluginDirectory", PluginDirectory),
+            ("SourceSyncState", SourceSyncState),
+            ("TemplatePluginReference", TemplatePluginReference),
+            ("PluginChangeRecord", PluginChangeRecord),
+        )
+        deleted_counts = {
+            name: model.objects.filter(space_id=space_id).count() for name, model in table_models
+        }
+        config_count = SpaceConfig.objects.filter(space_id=space_id, name__in=cls.RESET_CONFIG_NAMES).count()
+
+        if dry_run:
+            return {
+                "space_id": space_id,
+                "dry_run": True,
+                "tables": deleted_counts,
+                "space_configs": config_count,
+            }
+
+        with transaction.atomic():
+            for _, model in table_models:
+                # 走 queryset.delete() 做物理删除（CommonModel.delete() 是软删，不适用于重置）
+                model.objects.filter(space_id=space_id).delete()
+            SpaceConfig.objects.filter(space_id=space_id, name__in=cls.RESET_CONFIG_NAMES).delete()
+
+        # 进程内缓存可能还残留该空间的数据，统一失效
+        DIRECTORY_PATHS_CACHE.invalidate()
+        FILTER_OPTIONS_CACHE.invalidate()
+        SOURCE_DISPLAY_NAMES_CACHE.invalidate()
+
+        return {
+            "space_id": space_id,
+            "dry_run": False,
+            "deleted": deleted_counts,
+            "deleted_space_configs": config_count,
+        }
 
     @classmethod
     def get_status(cls, space_id):
@@ -152,6 +219,9 @@ class PluginMigrationService:
         builtin_seed = cls._seed_builtin(space_id)
         bk_plugin_seed = cls._seed_bk_plugin(space_id)
         api_seed = cls._seed_api(space_id)
+
+        # api插件初始化暂时不处理，都等后面定时同步再初始化
+        api_seed=[]
         seeds = builtin_seed + bk_plugin_seed + api_seed
 
         # 存量流程的插件引用同样属于初始化范围：目录条目 + 统一引用一起提交，

@@ -390,13 +390,18 @@ class PluginCanvasService:
         if not schema_type:
             raise ValidationError(f"不支持的插件类型: {plugin_type}")
 
+        source_key = identity.get("source_key") or None
+        if plugin_type == PluginType.API and source_key:
+            # 前端传来的是插件管理口径的 api_key，get_plugin_schema 只认老口径 source_key
+            source_key = SourceGroupService.to_legacy_source_key(space_id, source_key)
+
         service = PluginSchemaService(space_id=space_id)
         try:
             plugin_info = service.get_plugin_schema(
                 code=identity.get("plugin_code"),
                 version=identity.get("plugin_version") or None,
                 plugin_type=schema_type,
-                source_key=identity.get("source_key") or None,
+                source_key=source_key,
             )
         except ValueError as exc:
             raise ValidationError(str(exc))

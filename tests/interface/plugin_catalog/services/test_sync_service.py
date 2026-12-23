@@ -10,6 +10,7 @@ to the current version of the project delivered to anyone in the future.
 from unittest.mock import patch
 
 import pytest
+from django.utils import timezone
 
 from bkflow.plugin_catalog.models import (
     PluginCatalogStatus,
@@ -245,3 +246,35 @@ class TestSyncApi:
         assert stat["invalidated"] == 0
         entry.refresh_from_db()
         assert entry.status == PluginCatalogStatus.ENABLE
+
+    @patch.object(PluginSyncService, "_collect_api_sources")
+    def test_sync_api_marks_removed_source_and_clears_last_synced_at(self, mock_service):
+        """来源配置被删除后，保留 SourceSyncState 行但清空最近同步时间并写入标记。"""
+        removed_time = timezone.now() - timezone.timedelta(hours=1)
+        SourceSyncState.objects.create(
+            space_id=1,
+            source_key="removed_source",
+            collect_generation=3,
+            last_synced_at=removed_time,
+        )
+        SourceSyncState.objects.create(
+            space_id=1,
+            source_key="sops",
+            collect_generation=3,
+            last_synced_at=removed_time,
+        )
+        mock_service.return_value = {
+            "sources": {"sops": {"v4_plugin": ("V4 插件", "")}},
+            "failures": {},
+            "generations": {},
+        }
+
+        PluginSyncService.sync_api(space_id=1)
+
+        state = SourceSyncState.objects.get(space_id=1, source_key="removed_source")
+        assert state.last_synced_at is None
+        assert state.last_error == "来源配置已删除"
+        assert state.exhausted is False
+        active_state = SourceSyncState.objects.get(space_id=1, source_key="sops")
+        assert active_state.last_synced_at is not None
+        assert active_state.last_synced_at > removed_time

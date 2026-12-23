@@ -215,7 +215,8 @@ class PluginSyncService:
         failures = {}
         generations = {}
         for api_key, api_entry in collector.list_sources(source_key=source_key).items():
-            current_source_key = collector.resolve_source_key(api_key, api_entry)
+            # 插件目录管理统一以 api_key 作为来源标识（不再使用配置里的 source_key）
+            current_source_key = api_key
             generation = cls.begin_collect(space_id, current_source_key)
             generations[current_source_key] = generation
             try:
@@ -305,6 +306,8 @@ class PluginSyncService:
         generations = collect_result.get("generations") or {}
 
         configured_sources = set(plugins_by_source.keys())
+        # 本轮配置里的全部来源（含采集失败、以及代次过期被丢弃的来源）
+        configured_current_all_sources = set(plugins_by_source.keys()) | set(failures.keys()) | set(generations.keys())
         existing_sources = set(
             SpacePluginCatalogEntry.objects.filter(space_id=space_id, plugin_type=PluginType.API)
             .values_list("source_key", flat=True)
@@ -360,8 +363,23 @@ class PluginSyncService:
             )
             total_created += stat["created"]
             total_invalidated += stat["invalidated"]
-            # 采集成功：清零故障状态（只有新的成功证据才能让快速重试重新开启）
-            PluginSyncService.mark_success(space_id, source_key)
+            if source_key in configured_current_all_sources:
+                # 采集成功：清零故障状态（只有新的成功证据才能让快速重试重新开启）
+                PluginSyncService.mark_success(space_id, source_key)
+            else:
+                # 来源配置已被删除：不要刷新 last_synced_at，只留标记
+                PluginSyncService.mark_source_removed(space_id, source_key)
+
+        # 仅有状态行、已无目录条目的已删除来源：同样标记，避免残留"最近成功同步时间"
+        if source_keys is None:
+            processed = set(sources) | configured_current_all_sources
+            orphan_state_sources = (
+                SourceSyncState.objects.filter(space_id=space_id)
+                .exclude(source_key__in=processed)
+                .values_list("source_key", flat=True)
+            )
+            for source_key in orphan_state_sources:
+                PluginSyncService.mark_source_removed(space_id, source_key)
         return {"created": total_created, "invalidated": total_invalidated, "skipped": False}
 
     @classmethod
@@ -750,6 +768,20 @@ class PluginSyncService:
             last_error="",
             last_error_type="",
             last_synced_at=timezone.now(),
+        )
+
+    @classmethod
+    def mark_source_removed(cls, space_id, source_key):
+        """来源配置已被删除：保留历史行，但清空“最近成功同步时间”并写标记，
+        避免已删除来源在状态表里看起来仍在正常同步。
+        """
+        SourceSyncState.objects.filter(space_id=space_id, source_key=source_key or "").update(
+            retry_count=0,
+            next_retry_at=None,
+            exhausted=False,
+            last_error="来源配置已删除",
+            last_error_type="",
+            last_synced_at=None,
         )
 
     @classmethod
