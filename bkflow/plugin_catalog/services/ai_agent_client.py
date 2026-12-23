@@ -91,8 +91,8 @@ class AiAgentClient:
     # 智能体对话补全接口路径（挂在 `bp-{app_code}` 这个网关应用下）
     CHAT_COMPLETION_PATH = "/prod/bk_plugin/openapi/agent/chat_completion/"
 
-    # 单次调用的默认超时（秒）。智能体是同步等待结果的，内部可能串行多步推理，给足时间。
-    DEFAULT_TIMEOUT = 120
+    # 默认略小于网关的 300s，可通过 PLUGIN_CATALOG_AI_AGENT_TIMEOUT 调整。
+    DEFAULT_TIMEOUT = getattr(settings, "PLUGIN_CATALOG_AI_AGENT_TIMEOUT", 290)
 
     TEXT_EVENT_TYPE = "TEXT_MESSAGE_CONTENT"
 
