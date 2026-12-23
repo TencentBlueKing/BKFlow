@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+import concurrent.futures
 import logging
 
 from django.conf import settings
@@ -62,17 +63,8 @@ class ApiSourceCollector:
         return {
             api_key: api_entry
             for api_key, api_entry in sources.items()
-            if self.resolve_source_key(api_key, api_entry) == source_key
+            if api_key == source_key
         }
-
-    @staticmethod
-    def resolve_source_key(api_key, api_entry):
-        """计算来源的「执行来源 key」：显式配置了 source_key 就用它，否则用 api_key。"""
-        if isinstance(api_entry, dict):
-            source_key = api_entry.get("source_key")
-        else:
-            source_key = getattr(api_entry, "source_key", None)
-        return source_key if isinstance(source_key, str) and source_key else api_key
 
     def fetch_api_list(self, api_entry):
         """按分类聚合拉取某个来源的完整插件清单。
@@ -102,12 +94,37 @@ class ApiSourceCollector:
             )
             category_ids = category_ids[: self.API_SYNC_MAX_CATEGORIES]
 
+        # 凭证 / client 先在主线程准备好（会查库），线程里只发 HTTP 请求，避免线程内查库产生游离连接
+        try:
+            self._build_request_context(api_entry)
+        except Exception as exc:  # noqa: BLE001 预构建失败留给下面逐个分类请求时按原有逻辑处理
+            logger.warning(
+                "[插件目录] 预构建请求上下文失败，交由分类请求处理: space_id=%s, error=%s",
+                self.space_id,
+                exc,
+            )
+
+        max_workers = max(1, min(len(category_ids), getattr(settings, "PLUGIN_CATALOG_SYNC_CATEGORY_MAX_WORKERS")))
+        errors = {}
+        results = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_category = {
+                executor.submit(self._request_api_list, api_entry, category=category_id): category_id
+                for category_id in category_ids
+            }
+            for future in concurrent.futures.as_completed(future_to_category):
+                category_id = future_to_category[future]
+                try:
+                    results[category_id] = future.result()
+                except Exception as exc:  # noqa: BLE001 单个分类失败不影响其它分类
+                    errors[category_id] = exc
+
         plugins_by_id = {}
         first_error = None
+        # 按分类原始顺序合并，保证结果与串行拉取一致
         for category_id in category_ids:
-            try:
-                api_list = self._request_api_list(api_entry, category=category_id)
-            except Exception as exc:  # noqa: BLE001 单个分类失败不影响其它分类
+            if category_id in errors:
+                exc = errors[category_id]
                 logger.warning(
                     "[插件目录] 分类拉取失败，跳过该分类: space_id=%s, category=%s, error=%s",
                     self.space_id,
@@ -117,7 +134,7 @@ class ApiSourceCollector:
                 if first_error is None:
                     first_error = exc
                 continue
-            for api_item in api_list:
+            for api_item in results.get(category_id, []):
                 plugins_by_id.setdefault(api_item["id"], api_item)
 
         if first_error is not None and not plugins_by_id:
