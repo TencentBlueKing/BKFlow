@@ -88,7 +88,7 @@ export default {
       return axios.post('api/plugin_catalog/plugins/ai_classify/', data)
         .then(unwrap);
     },
-    // AI 智能分类
+    // AI 全局分类
     aiSmartClassify({}, data) {
       const { space_id: spaceId, ...body } = data;
       return axios.post('api/plugin_catalog/directories/ai_classify/', body, {

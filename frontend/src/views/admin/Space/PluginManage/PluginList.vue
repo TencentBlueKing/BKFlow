@@ -1467,12 +1467,12 @@ export default {
       return getCategoryPath(this.categories, categoryId);
     },
     // 快捷编辑所属分类
-    handleQuickChangeCategory(row, categoryId) {
+    handleQuickChangeCategory(row, categoryId, isAiRecommend = false) {
       const popRef = this.$refs[`categoryPop-${row.id}`];
       if (popRef && popRef[0]) {
         popRef[0].hideHandler();
       }
-      this.$emit('categoryChange', { row, categoryId });
+      this.$emit('categoryChange', { row, categoryId, isAiRecommend });
     },
     // 行内快捷分类 popover 展开钩子
     handleQuickPopShow(row) {
@@ -1486,7 +1486,7 @@ export default {
         this.quickAiLoadingIds.push(row.id);
         this.fetchAiRecommendIds([row.id]).then((ids) => {
           if (!ids) return;
-          this.handleQuickChangeCategory(row, ids[0] === '' ? '' : ids[0]);
+          this.handleQuickChangeCategory(row, ids[0] === '' ? '' : ids[0], true);
           // this.$bkMessage({ message: this.$t('AI 推荐已应用'), theme: 'success' });
         })
         .finally(() => {
@@ -1518,6 +1518,21 @@ export default {
         return null;
       }
     },
+    // AI 建议分类结果提示：展示目标目录名，并提示可手动调整
+    showAiSuggestionMessage(categoryId) {
+      let categoryName = this.$t('未分类插件');
+      if (categoryId && categoryId !== EDIT_UNCATEGORIZED) {
+        const option = this.editCategoryOptions.find(item => !item.special && String(item.id) === String(categoryId));
+        const pathName = option ? option.name : this.categoryPath(categoryId);
+        if (pathName && pathName !== '--') {
+          categoryName = pathName;
+        }
+      }
+      this.$bkMessage({
+        message: this.$t('已按 AI 建议分类至「{category}」，如需调整可手动修改', { category: categoryName }),
+        theme: 'success',
+      });
+    },
     // 批量移动
     handleBatchMoveCategory({ categoryId }) {
       const popRef = this.$refs.batchMovePopover;
@@ -1541,7 +1556,7 @@ export default {
         this.fetchAiRecommendIds([this.passRow.id]).then((ids) => {
           if (!ids) return;
           this.passCategory = ids[0];
-          this.$bkMessage({ message: this.$t('AI 推荐已应用'), theme: 'success' });
+          this.showAiSuggestionMessage(ids[0]);
         }).finally(() => {
           this.passAiLoading = false;
         });
@@ -1563,7 +1578,7 @@ export default {
           : (this.editCategoryOptions.find(item => !item.special && String(item.id) === ids[0]) || {}).id;
         if (target !== undefined) {
           this.editForm.category = target;
-          this.$bkMessage({ message: this.$t('AI 推荐已应用'), theme: 'success' });
+          this.showAiSuggestionMessage(target);
         }
       } finally {
         this.editAiLoading = false;

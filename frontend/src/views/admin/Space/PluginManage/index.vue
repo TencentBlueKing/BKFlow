@@ -254,7 +254,7 @@ export default {
       this.allPluginsSpaceId = '';
       await this.refreshPageData();
     },
-    async handleCategoryQuickChange({ row, categoryId }) {
+    async handleCategoryQuickChange({ row, categoryId, isAiRecommend = false }) {
       this.pageLoading = true;
       try {
         await this.updatePlugin({
@@ -268,8 +268,13 @@ export default {
           this.loadSummary({ silent: true }),
           this.reloadPluginListAsync(),
         ]);
+        const message = isAiRecommend
+          ? this.$t('已按 AI 建议分类至「{category}」，如需调整可手动修改', {
+            category: this.categoryNameMap[categoryId] || this.$t('未分类插件'),
+          })
+          : this.$t('目录修改成功');
         this.$bkMessage({
-          message: this.$t('目录修改成功'),
+          message,
           theme: 'success',
         });
       } catch (e) {
