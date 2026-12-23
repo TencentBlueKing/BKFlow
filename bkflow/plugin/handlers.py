@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -17,10 +16,11 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import concurrent.futures
 
 from django.conf import settings
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.models import ComponentModel
 from rest_framework.exceptions import NotFound, PermissionDenied
 
@@ -49,14 +49,14 @@ class UniformApiPluginHandler:
             app_code=credential["bk_app_code"], app_secret=credential["bk_app_secret"]
         )
 
-        # 使用并发请求插件信息
-        # TODO: 优化并发请求可能导致的 CPU 飙升 (缓存部分插件信息)
-        with concurrent.futures.ThreadPoolExecutor() as executor:
+        # 使用并发请求插件信息，限制线程数，避免高扇出请求耗尽线程。
+        plugins = self.data.get(PluginType.UNIFORM_API.value, []) or []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(plugins)))) as executor:
             future_to_plugin_code = {
                 executor.submit(
                     self.fetch_plugin_data, client, plugin["plugin_code"], plugin["meta_url"], header
                 ): plugin["plugin_code"]
-                for plugin in self.data.get(PluginType.UNIFORM_API.value, [])
+                for plugin in plugins
             }
 
             for future in concurrent.futures.as_completed(future_to_plugin_code):
@@ -123,7 +123,7 @@ class BluekingPluginHandler:
         plugin_codes = [plugin["plugin_code"] for plugin in self.data.get(PluginType.BLUEKING.value, [])]
         target_fields = self.data.get("target_fields", [])
 
-        plugins = BKPlugin.objects.filter(code__in=plugin_codes)
+        plugins = BKPlugin.objects.for_space(self.data["space_id"]).filter(code__in=plugin_codes)
         if not plugins.exists():
             raise NotFound(_("Plugin {} not found.").format(plugin_codes))
         authorized_plugins = BKPluginAuthorization.objects.filter(

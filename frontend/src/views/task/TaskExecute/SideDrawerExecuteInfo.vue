@@ -260,6 +260,7 @@
     resolveUniformApiPluginVersion,
     resolveV4OpenPluginVersion,
   } from '@/utils/uniformApi.js';
+  import { formatTaskPluginMetaError } from '@/utils/taskPluginError.js';
   import JumpLinkBKFlowOrExternal from '@/components/common/JumpLinkBKFlowOrExternal.vue';
   import SubStageCanvas from '../../../components/canvas/StageCanvas/SubStageCanvas.vue';
   // import { DEBUG_MOCK_PIPELINE_TREE } from './__debug_mock_pipeline_tree.js'; // DEBUG MOCK
@@ -1476,11 +1477,16 @@
       async getNodeConfig(type, version, pluginVersion, runtimeContext = {}) {
         this.pluginFormRequestId += 1;
         const requestId = this.pluginFormRequestId;
+        const requestNodeId = this.nodeDetailConfig && this.nodeDetailConfig.node_id;
         const canApply = () => !this.isDestroyed
-          && canApplyPluginDetailResult(requestId, this.pluginFormRequestId);
+          && canApplyPluginDetailResult(requestId, this.pluginFormRequestId)
+          && requestNodeId === (this.nodeDetailConfig && this.nodeDetailConfig.node_id);
         const component = this.nodeActivity && this.nodeActivity.component;
         const isV4 = this.pluginCode === 'uniform_api' && isV4OpenPlugin(component);
         if (isV4) {
+          const apiMeta = component.api_meta || {};
+          const pluginId = apiMeta.id || apiMeta.plugin_id || '';
+          const businessPluginVersion = resolveV4OpenPluginVersion(component) || pluginVersion || '';
           this.renderConfig = [];
           this.outputRenderConfig = [];
           this.outputs = [];
@@ -1499,6 +1505,15 @@
               nodeId: this.nodeDetailConfig.node_id,
               templateNodeId: this.nodeActivity && this.nodeActivity.template_node_id,
               isCurrent: canApply,
+              businessErrorFormatter: (response) => {
+                if (!canApply()) return null;
+                return formatTaskPluginMetaError(response, {
+                  pluginCode: pluginId,
+                  pluginName: apiMeta.name || '',
+                  pluginVersion: businessPluginVersion,
+                  t: i18n.t.bind(i18n),
+                });
+              },
               runtimeContext: {
                 inputs: runtimeContext.inputs || {},
                 outputs: runtimeContext.outputs || [],
@@ -1512,8 +1527,9 @@
             this.isRenderOutputForm = result.isRenderOutputForm;
           } catch (error) {
             if (!canApply()) return;
+            if (error && error.businessErrorHandled) return;
             const errorCode = error && error.code ? error.code : 'FORM_LOAD_FAILED';
-            const loadedVersion = resolveV4OpenPluginVersion(component) || pluginVersion || '--';
+            const loadedVersion = businessPluginVersion || '--';
             this.$bkMessage({
               message: `${errorCode}: ${loadedVersion}`,
               theme: 'error',
@@ -1535,6 +1551,9 @@
             if (this.pluginCode === 'uniform_api') {
               const { api_meta: apiMeta } = this.nodeActivity.component || {};
               if (!apiMeta) return;
+              const resolvedPluginVersion = resolveUniformApiPluginVersion(this.nodeActivity.component);
+              const pluginId = apiMeta.id || apiMeta.plugin_id || '';
+              const businessPluginVersion = apiMeta.plugin_version || '';
               // 先获取api插件配置，以获取正确的version
               const resp = await this.loadUniformApiMeta({
                 taskId: this.taskId,
@@ -1543,10 +1562,24 @@
                 ...this.scopeInfo,
                 meta_url_template: apiMeta.meta_url_template,
                 source_key: apiMeta.source_key,
-                version: resolveUniformApiPluginVersion(this.nodeActivity.component),
+                version: resolvedPluginVersion,
+                api_name: apiMeta.api_key,
+                structured_error: true,
+                businessErrorFormatter: (response) => {
+                  if (!canApply()) return null;
+                  return formatTaskPluginMetaError(response, {
+                    pluginCode: pluginId,
+                    pluginName: apiMeta.name || '',
+                    pluginVersion: businessPluginVersion,
+                    t: i18n.t.bind(i18n),
+                  });
+                },
               });
               if (!canApply()) return;
-              if (!resp.result) return;
+              if (!resp.result) {
+                this.loading = false;
+                return;
+              }
               // 如果meta API返回了version字段，使用它；否则使用默认值v2.0.0
               const apiVersion = resp.data.version || 'v2.0.0';
               // 使用meta API返回的version加载统一api基础配置
@@ -1587,7 +1620,7 @@
               if (forms.renderform) {
                 // 设置host
                 const { origin } = window.location;
-                const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`;
+                const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${this.thirdPartyNodeCode}/`;
                 $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl;
                 // 输入参数
                 const renderFrom = forms.renderform;
@@ -1885,8 +1918,8 @@
               this.historyInfo.unshift(...respData.histories);
             }
             // 获取记录详情
-            await this.onSelectExecuteRecord(this.historyInfo.length, this.historyInfo);
-            if (!isLoadCurrent()) return;
+            await this.onSelectExecuteRecord(this.historyInfo.length, this.historyInfo, requestId);
+            if (!this.isCurrentNodeDetailRequest(requestId)) return;
             const taskInfo = respData.outputsInfo.find(item => item.key === 'task_id') || {};
             this.currentSubflowTaskId = taskInfo.value || ''; // 子流程的任务id
             this.executeInfo.plugin_version = this.isThirdPartyNode ? respData.inputs.plugin_version : version;
@@ -1983,12 +2016,13 @@
         this.loadNodeInfo(true);
       },
       // 切换执行次数
-      async onSelectExecuteRecord(time, historyInfo) {
+      async onSelectExecuteRecord(time, historyInfo, parentRequestId = null) {
         this.currentExecuteTime = time;
         const record = historyInfo[time - 1];
         if (record) {
           if (!('isExpand' in record)) {
-            const requestId = this.startNodeDetailRequest();
+             // parentRequestId：初始化流程内部调用时传入，复用外层请求 id，避免递增计数作废外层请求导致 loading 无法关闭
+            const requestId = parentRequestId || this.startNodeDetailRequest();
             const filledRecord = await this.setFillRecordField(record, requestId);
             if (!filledRecord || !this.isCurrentNodeDetailRequest(requestId)) return;
             this.executeInfo = filledRecord;

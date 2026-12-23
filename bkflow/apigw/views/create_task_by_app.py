@@ -21,6 +21,7 @@ import json
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from webhook.signals import event_broadcast_signal
@@ -29,7 +30,9 @@ from bkflow.apigw.decorators import check_template_bk_app_code, return_json_resp
 from bkflow.apigw.serializers.task import CreateTaskByAppSerializer
 from bkflow.constants import TaskTriggerMethod, WebhookEventType, WebhookScopeType
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.exceptions import ValidationError
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
+from bkflow.space.models import Space
 from bkflow.utils.trace import CallFrom, trace_view
 
 
@@ -56,6 +59,10 @@ def create_task_by_app(request, template_id):
     template = request.template
     space_id = request.space_id
 
+    # 模板仅存在草稿版本、没有正式版本时不允许创建任务
+    if not template.has_published_version():
+        raise ValidationError(_("模版没有正式版本，不允许创建任务"))
+
     create_task_data = dict(ser.data)
     # 从网关认证的用户信息中获取创建者
     create_task_data["creator"] = request.user.username
@@ -71,6 +78,7 @@ def create_task_by_app(request, template_id):
     create_task_data.setdefault("extra_info", {}).update(
         {"notify_config": template.notify_config or DEFAULT_NOTIFY_CONFIG}
     )
+    create_task_data["extra_info"]["template_version"] = template.version
 
     # 将credentials放入extra_info的custom_context中，以便通过TaskContext和parent_data.inputs获取
     # custom_context用于统一管理自定义上下文数据
@@ -85,6 +93,7 @@ def create_task_by_app(request, template_id):
         create_task_data.setdefault("extra_info", {}).setdefault("custom_context", {})[
             "custom_span_attributes"
         ] = custom_span_attributes
+    create_task_data["tenant_id"] = Space.objects.get(id=space_id).tenant_id
 
     create_task_data["extra_info"] = OpenPluginSnapshotService.prepare_task_extra_info(
         space_id=int(space_id),

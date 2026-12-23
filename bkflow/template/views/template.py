@@ -22,10 +22,11 @@ from copy import deepcopy
 
 import django_filters
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.db import transaction
-from django.db.models import Subquery
+from django.db.models import Q, Subquery
 from django.utils.decorators import method_decorator
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from django_filters.rest_framework import CharFilter, DjangoFilterBackend, FilterSet
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import mixins
@@ -70,6 +71,7 @@ from bkflow.space.credential.scope_validator import filter_credentials_by_scope
 from bkflow.space.exceptions import SpaceConfigDefaultValueNotExists
 from bkflow.space.models import Credential, SpaceConfig
 from bkflow.space.permissions import SpaceSuperuserPermission
+from bkflow.space.tenant import TenantScopeMixin, ensure_space_tenant
 from bkflow.space.utils import build_default_pipeline_tree_with_space_id
 from bkflow.template.exceptions import AnalysisConstantsRefException
 from bkflow.template.models import (
@@ -111,7 +113,12 @@ from bkflow.template.serializers.template import (
 from bkflow.template.utils import analysis_pipeline_constants_ref
 from bkflow.utils.mixins import BKFLOWCommonMixin, BKFLOWNoMaxLimitPagination
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
-from bkflow.utils.pipeline import replace_subprocess_version
+from bkflow.utils.pipeline import (
+    build_default_pipeline_tree,
+    replace_subprocess_version,
+)
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
+from bkflow.utils.validate import OutboundCallbackValidator
 from bkflow.utils.version import bump_custom
 from bkflow.utils.views import AdminModelViewSet, SimpleGenericViewSet, UserModelViewSet
 from bkflow.utils.webhook import clear_scope_webhooks
@@ -163,11 +170,11 @@ class TemplateSnapshotFilterSet(FilterSet):
         }
 
 
-class AdminTemplateViewSet(AdminModelViewSet):
+class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
     queryset = Template.objects.filter(is_deleted=False).order_by("-id")
     serializer_class = AdminTemplateSerializer
     filter_backends = [DjangoFilterBackend]
-    filter_class = TemplateFilterSet
+    filterset_class = TemplateFilterSet
     pagination_class = BKFLOWNoMaxLimitPagination
     permission_classes = [AdminPermission | SpaceSuperuserPermission]
 
@@ -203,7 +210,7 @@ class AdminTemplateViewSet(AdminModelViewSet):
             label_ids = ser.validated_data.pop("label_ids", [])
             username = request.user.username
             if SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
-                snapshot = TemplateSnapshot.create_draft_snapshot(pipeline_tree, username)
+                snapshot = TemplateSnapshot.create_unpublished_snapshot(pipeline_tree, username, draft=True)
             else:
                 snapshot = TemplateSnapshot.create_snapshot(pipeline_tree, username, "1.0.0")
             template = Template.objects.create(
@@ -232,6 +239,9 @@ class AdminTemplateViewSet(AdminModelViewSet):
                     space_id=space_id, template_id=ser.data["template_id"]
                 )
             )
+        if not template.has_published_version():
+            return Response(exception=True, data={"message": _("模板没有正式版本，无法创建任务")})
+
         create_task_data = dict(ser.data)
         create_task_data["scope_type"] = template.scope_type
         create_task_data["scope_value"] = template.scope_value
@@ -263,6 +273,8 @@ class AdminTemplateViewSet(AdminModelViewSet):
         except drf_serializers.ValidationError as error:
             detail = error.detail[0] if isinstance(error.detail, list) and error.detail else error.detail
             raise ValidationError(str(detail))
+        create_task_data["extra_info"]["template_version"] = template.version
+        create_task_data["tenant_id"] = ensure_space_tenant(request, template.space_id)
         client = TaskComponentClient(space_id=space_id)
         result = client.create_task(create_task_data)
         if not result["result"]:
@@ -290,7 +302,24 @@ class AdminTemplateViewSet(AdminModelViewSet):
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
         is_full = ser.validated_data["is_full"]
-        template_ids = ser.validated_data["template_ids"]
+        template_ids = ser.validated_data.get("template_ids") or []
+
+        # 删除关联资源（Webhook/标签/触发器/决策表探测）必须和模板删除使用同一空间范围。
+        # is_full=True 时强制以本空间当前有效模板集合为准，忽略调用方可能混入的异空间 template_ids；
+        # is_full=False 时混入异空间模板直接整体拒绝。
+        if is_full:
+            template_ids = list(
+                Template.objects.filter(space_id=space_id, is_deleted=False).values_list("id", flat=True)
+            )
+        else:
+            valid_ids = set(
+                Template.objects.filter(space_id=space_id, id__in=template_ids).values_list("id", flat=True)
+            )
+            if valid_ids != set(template_ids):
+                return Response(
+                    exception=True,
+                    data={"detail": "template does not belong to the specified space"},
+                )
 
         failed_data = {}
         decision_templates = list(
@@ -359,11 +388,9 @@ class AdminTemplateViewSet(AdminModelViewSet):
                 message = clear_result["message"]
                 logger.error(message)
                 raise Exception(message)
-            trigger_ids = Trigger.objects.filter(template_id__in=ser.validated_data["template_ids"]).values_list(
-                "id", flat=True
-            )
+            trigger_ids = Trigger.objects.filter(template_id__in=to_delete_ids).values_list("id", flat=True)
             Trigger.objects.batch_delete_by_ids(space_id=space_id, trigger_ids=list(trigger_ids), is_full=is_full)
-            TemplateLabelRelation.objects.filter(template_id__in=template_ids).delete()
+            TemplateLabelRelation.objects.filter(template_id__in=to_delete_ids).delete()
 
         return Response({"delete_num": update_num})
 
@@ -397,6 +424,7 @@ class AdminTemplateViewSet(AdminModelViewSet):
 
 
 class TemplateVersionViewSet(
+    TenantScopeMixin,
     SimpleGenericViewSet,
     mixins.RetrieveModelMixin,
     mixins.ListModelMixin,
@@ -407,14 +435,31 @@ class TemplateVersionViewSet(
     filterset_class = TemplateSnapshotFilterSet
     pagination_class = BKFLOWNoMaxLimitPagination
     MOCK_ABOVE_ACTIONS = []
+    EDIT_ABOVE_ACTIONS = ["delete_snapshot", "clear_draft_snapshot"]
     permission_classes = [
         AdminPermission | SpaceSuperuserPermission | TemplatePermission | TemplateMockPermission | ScopePermission
     ]
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        template = Template.objects.filter(id=instance.template_id).first()
+        if template is None:
+            return Response(exception=True, data={"detail": "模板不存在"})
+        space_id = template.space_id
+        data = TemplateSnapshotSerializer(instance).data
+        flow_version_config = SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true"
+        pipeline_tree = replace_subprocess_version(instance.data, flow_version_config)
+        data["pipeline_tree"] = pipeline_tree
+        return Response(data=data)
 
     def list(self, request, *args, **kwargs):
         template_id = request.query_params.get("template_id")
         if not template_id:
             return Response({"detail": "template_id 参数不能为空"}, status=400)
+        template = Template.objects.filter(id=template_id).first()
+        if template is None:
+            return Response(exception=True, data={"detail": "模板不存在"})
+        self.check_object_permissions(request, template)
         queryset = self.filter_queryset(self.get_queryset().filter(template_id=template_id))
         page = self.paginate_queryset(queryset)
         if page is not None:
@@ -427,34 +472,57 @@ class TemplateVersionViewSet(
         try:
             template_obj = Template.objects.get(id=instance.template_id)
         except Template.DoesNotExist:
-            return Response({"detail": "快照所属流程不存在"}, status=400)
+            return Response(exception=True, data={"detail": "模板不存在"})
 
         if SpaceConfig.get_config(space_id=template_obj.space_id, config_name=FlowVersioning.name) != "true":
-            return Response(exception=True, data={"detail": "版本管理功能未开启，无法删除版本快照"})
-        if instance.draft or template_obj.snapshot_id == instance.id:
-            return Response({"detail": "草稿或最新版本无法删除"})
-        referencing_templates = TemplateReference.objects.filter(
-            subprocess_template_id=instance.template_id, version=instance.version
-        )
-        if referencing_templates.exists():
-            root_template_ids = referencing_templates.values_list("root_template_id", flat=True).distinct()
-            referencing_templates = Template.objects.filter(id__in=root_template_ids, is_deleted=False)
-            if referencing_templates.exists():
-                referencing_ids = list(referencing_templates.values_list("id", flat=True))
-                referencing_ids_str = [str(id_) for id_ in referencing_ids]
-                return Response({"detail": f"版本【{instance.version}】被流程 {', '.join(list(referencing_ids_str))} 引用，无法删除"})
+            return Response(exception=True, data={"detail": "版本管理功能未开启，无法删除快照"})
 
-        instance.is_deleted = True
-        instance.save()
-        return Response({"detail": f"版本 {instance.version} 快照已成功删除"})
+        # 流程正在使用的快照禁止删除
+        if template_obj.snapshot_id == instance.id:
+            return Response(exception=True, data={"detail": "该版本是流程正在使用的快照，无法删除"})
+
+        # 正式版本（已发布、存在版本号）禁止删除，仅允许删除草稿或自动保存的快照
+        if instance.version:
+            return Response(exception=True, data={"detail": "正式版本快照无法删除"})
+
+        instance.delete()
+        return Response({"detail": "快照已成功删除"})
+
+    @action(methods=["POST"], detail=False, url_path="clear_draft_snapshot")
+    def clear_draft_snapshot(self, request, *args, **kwargs):
+        """清空模板的草稿快照（draft=True 且未软删、非流程正在使用的快照）"""
+        template_id = request.data.get("template_id")
+        if not template_id:
+            return Response(exception=True, data={"detail": "template_id 参数不能为空"})
+        try:
+            template = Template.objects.get(id=template_id)
+        except Template.DoesNotExist:
+            return Response(exception=True, data={"detail": "模板不存在"})
+
+        # detail=False 不会触发 has_object_permission，需手动校验目标模板的编辑权限
+        self.check_object_permissions(request, template)
+
+        if SpaceConfig.get_config(space_id=template.space_id, config_name=FlowVersioning.name) != "true":
+            return Response(exception=True, data={"detail": "版本管理功能未开启，无法清空草稿"})
+
+        # 删该模板下所有草稿快照，排除流程正在使用的快照
+        TemplateSnapshot.objects.filter(template_id=template.id, draft=True).delete()
+        return Response({"detail": "草稿已清空"})
 
 
-class TemplateViewSet(UserModelViewSet):
+class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     queryset = Template.objects.filter(is_deleted=False)
     serializer_class = TemplateSerializer
     filter_backends = [DjangoFilterBackend]
-    filter_class = TemplateFilterSet
-    EDIT_ABOVE_ACTIONS = ["update"]
+    filterset_class = TemplateFilterSet
+    EDIT_ABOVE_ACTIONS = [
+        "update",
+        "partial_update",
+        "update_labels",
+        "release_template",
+        "rollback_template",
+        "auto_save_template",
+    ]
     MOCK_ABOVE_ACTIONS = ["create_mock_task"]
     pagination_class = BKFLOWNoMaxLimitPagination
     permission_classes = [
@@ -468,6 +536,13 @@ class TemplateViewSet(UserModelViewSet):
         scope_type = request.query_params.get("scope_type")
         empty_scope = request.query_params.get("empty_scope")
         space_id = request.query_params.get("space_id")
+
+        # list_template 是 detail=False，权限只校验请求 space_id；
+        # queryset 必须同步收敛到该空间，避免枚举其他空间模板。
+        if space_id:
+            queryset = queryset.filter(space_id=space_id)
+        elif not getattr(request.user, "is_superuser", False):
+            return Response(exception=True, data={"detail": "space_id 参数不能为空"})
 
         if scope_type is None and scope_value is None and empty_scope:
             queryset = queryset.filter(scope_type__isnull=True, scope_value__isnull=True)
@@ -559,7 +634,8 @@ class TemplateViewSet(UserModelViewSet):
     @swagger_auto_schema(methods=["get"], operation_description="流程操作记录")
     @action(detail=True, methods=["get"], url_path="get_template_operation_record")
     def get_task_operation_record(self, request, *args, **kwargs):
-        instance_id = kwargs["pk"]
+        template = self.get_object()
+        instance_id = template.id
         queryset = TemplateOperationRecord.objects.filter(instance_id=instance_id)
         model_ser = TemplateOperationRecordSerializer(queryset, many=True)
         return Response(
@@ -600,15 +676,21 @@ class TemplateViewSet(UserModelViewSet):
             version = serializer.validated_data.get("version")
             try:
                 if is_draft:
-                    pipeline_tree = TemplateSnapshot.objects.get(
-                        template_id=template.id, is_deleted=False, draft=True
-                    ).data
+                    draft_snapshot = (
+                        TemplateSnapshot.objects.filter(template_id=template.id, is_deleted=False, draft=True)
+                        .order_by("-id")
+                        .first()
+                    )
+                    pipeline_tree = draft_snapshot.data
                 else:
                     pipeline_tree = template.get_pipeline_tree_by_version(version)
             except Exception as e:
                 message = f"[preview task tree] error: {e}"
                 logger.exception(message)
                 return Response(exception=True, data={"detail": str(e)})
+
+            if not pipeline_tree:
+                return Response(exception=True, data={"detail": "该模板暂无流程数据，无法预览"})
 
             flow_version_config = (
                 SpaceConfig.get_config(space_id=template.space_id, config_name=FlowVersioning.name) == "true"
@@ -689,6 +771,7 @@ class TemplateViewSet(UserModelViewSet):
         except drf_serializers.ValidationError as error:
             detail = error.detail[0] if isinstance(error.detail, list) and error.detail else error.detail
             raise ValidationError(str(detail))
+        create_task_data["tenant_id"] = ensure_space_tenant(request, template.space_id)
 
         client = TaskComponentClient(space_id=template.space_id)
         result = client.create_task(create_task_data)
@@ -703,6 +786,8 @@ class TemplateViewSet(UserModelViewSet):
         space_id = request.GET.get("space_id")
         if not template_ids:
             return Response(exception=True, data={"message": "template_ids is required"})
+        if not space_id:
+            return Response(exception=True, data={"message": "space_id is required"})
         template_ids = template_ids.split(",")
         template_objs = Template.objects.filter(id__in=template_ids, space_id=space_id)
         data = [
@@ -716,12 +801,25 @@ class TemplateViewSet(UserModelViewSet):
         template_obj = self.get_object()
         if SpaceConfig.get_config(space_id=template_obj.space_id, config_name=FlowVersioning.name) != "true":
             return Response(exception=True, data={"message": "当前空间未开启版本管理, 无法获取草稿"})
-        try:
-            draft_snapshot = TemplateSnapshot.objects.get(template_id=template_obj.id, draft=True)
-        except TemplateSnapshot.DoesNotExist:
-            draft_snapshot = template_obj.update_draft_snapshot(
-                template_obj.pipeline_tree, request.user.username, template_obj.version
-            )
+
+        # 获取草稿或自动保存的最新一条记录（排除已软删的正式发布版本）
+        draft_snapshot = (
+            TemplateSnapshot.objects.filter(template_id=template_obj.id, is_deleted=False)
+            .filter(Q(draft=True) | Q(auto_save=True))
+            .order_by("-id")
+            .first()
+        )
+        if not draft_snapshot:
+            try:
+                draft_snapshot = TemplateSnapshot.objects.get(id=template_obj.snapshot_id)
+            except TemplateSnapshot.DoesNotExist:
+                logger.exception(f"template_id={template_obj.id}, snapshot_id={template_obj.snapshot_id} not found")
+                draft_snapshot = TemplateSnapshot(
+                    data=build_default_pipeline_tree("empty"),
+                    md5sum="",
+                    template_id=template_obj.id,
+                    version=None,
+                )
         data = TemplateSnapshotSerializer(draft_snapshot).data
         flow_version_config = (
             SpaceConfig.get_config(space_id=template_obj.space_id, config_name=FlowVersioning.name) == "true"
@@ -758,11 +856,14 @@ class TemplateViewSet(UserModelViewSet):
             logger.error(str(e))
             return Response(exception=True, data={"detail": f"版本号不符合规范: {str(e)}"})
 
-        with transaction.atomic():
-            data = {"username": request.user.username, **ser.validated_data}
-            snapshot = instance.release_template(data)
-            instance.snapshot_id = snapshot.id
-            instance.save()
+        try:
+            with transaction.atomic():
+                data = {"username": request.user.username, "is_validate": True, **ser.validated_data}
+                snapshot = instance.release_template(data)
+                instance.snapshot_id = snapshot.id
+                instance.save()
+        except ValidationError as e:
+            return Response(exception=True, data={"detail": str(e)})
 
         TemplateOperationRecord.objects.create(
             operate_source=TemplateOperationSource.app.name,
@@ -792,9 +893,19 @@ class TemplateViewSet(UserModelViewSet):
         version = request.data.get("version")
         if not version:
             return Response({"detail": "version 参数不能为空"})
+        try:
+            snapshot = TemplateSnapshot.objects.get(template_id=instance.id, version=version)
+        except TemplateSnapshot.DoesNotExist:
+            return Response(exception=True, data={"detail": "版本不存在"})
 
-        pipeline_tree = TemplateSnapshot.objects.get(template_id=instance.id, version=version).data
-        draft_template = instance.update_draft_snapshot(pipeline_tree, request.user.username, version)
+        TemplateSnapshot.create_unpublished_snapshot(
+            pipeline_tree=snapshot.data,
+            username=request.user.username,
+            desc=f"基于v{version}",
+            draft=True,
+            template_id=instance.id,
+        )
+
         TemplateOperationRecord.objects.create(
             operate_source=TemplateOperationSource.app.name,
             operate_type=TemplateOperationType.rollback.name,
@@ -802,7 +913,30 @@ class TemplateViewSet(UserModelViewSet):
             operator=request.user.username,
             extra_info={"version": version},
         )
-        return Response(data=draft_template.data)
+        return Response(data=snapshot.data)
+
+    @action(methods=["POST"], detail=True, url_path="auto_save_template")
+    def auto_save_template(self, request, *args, **kwargs):
+        template = self.get_object()
+        if SpaceConfig.get_config(space_id=template.space_id, config_name=FlowVersioning.name) != "true":
+            return Response(exception=True, data={"detail": "当前空间未开启版本管理，无法自动保存模板"})
+        pipeline_tree = request.data.get("pipeline_tree")
+        if not pipeline_tree:
+            return Response(exception=True, data={"detail": "pipeline_tree 参数不能为空"})
+        username = request.user.username
+        # 自动保存超出最大数量时，删除最早的自动保存
+        auto_snapshots = TemplateSnapshot.objects.filter(template_id=template.id, auto_save=True)
+        if auto_snapshots.count() >= settings.MAX_AUTO_SAVE_SNAPSHOT_COUNT:
+            auto_snapshots.order_by("id").first().delete()
+
+        TemplateSnapshot.create_unpublished_snapshot(
+            pipeline_tree=pipeline_tree,
+            username=username,
+            desc=f"基于v{template.version}" if template.version else None,
+            auto_save=True,
+            template_id=template.id,
+        )
+        return Response(data={"message": "success"})
 
     @swagger_auto_schema(
         method="get",
@@ -837,38 +971,58 @@ class TemplateViewSet(UserModelViewSet):
 
         verify_data = serializer.validated_data.copy()
         verify_data["url"] = verify_data.pop("endpoint")
+        # 默认开启证书校验；自签名/内网 Webhook 可按需关闭 BKAPP_WEBHOOK_VERIFY_SSL 或开启 BKAPP_SKIP_OUTBOUND_SSL_VERIFY。
+        verify_data["verify"] = getattr(settings, "WEBHOOK_VERIFY_SSL", resolve_outbound_ssl_verify())
+
+        valid_url, _allowed_domains = OutboundCallbackValidator.validate(verify_data["url"])
+        if not valid_url:
+            return Response({"detail": "webhook host is not allowed"}, exception=True)
 
         try:
             verify_result = verify_webhook_endpoint(verify_data)
-        except Exception as e:
-            message = str(e)
-            return Response({"detail": message}, exception=True)
+        except Exception:
+            logger.exception("[verify_webhook_configuration] request failed")
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.exe_data:
-            message = "HTTP请求处理失败：请求URL错误"
-            return Response({"detail": message}, exception=True)
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.ok:
             return Response({"detail": "success"})
-        else:
-            verify_response = verify_result.json_response()
-            error_content = (
-                verify_response.get("message") if isinstance(verify_response, dict) else str(verify_response)
-            )
-            message = f"HTTP请求处理失败：status_code={verify_result.response_status_code}, content={error_content}"
-            return Response({"detail": message}, exception=True)
+
+        logger.warning(
+            "[verify_webhook_configuration] remote status=%s", getattr(verify_result, "response_status_code", None)
+        )
+        return Response({"detail": "webhook request failed"}, exception=True)
 
 
 @method_decorator(login_exempt, name="dispatch")
-class TemplateInternalViewSet(BKFLOWCommonMixin, mixins.RetrieveModelMixin, SimpleGenericViewSet):
+class TemplateInternalViewSet(TenantScopeMixin, BKFLOWCommonMixin, mixins.RetrieveModelMixin, SimpleGenericViewSet):
+    tenant_internal_api = True
     queryset = Template.objects.filter()
     serializer_class = TemplateSerializer
     permission_classes = [AdminPermission | AppInternalPermission]
+
+    def get_queryset(self):
+        """模板内部读取绑定调用空间；单租户兼容旧 Engine 不传空间的请求。"""
+        queryset = super().get_queryset()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            from rest_framework.exceptions import PermissionDenied
+
+            space_id = self.request.query_params.get("space_id")
+            if not space_id or not str(space_id).isdigit() or int(space_id) <= 0:
+                raise PermissionDenied("内部模板读取缺少有效的空间 ID")
+            queryset = queryset.filter(space_id=int(space_id), is_deleted=False)
+        return queryset
 
     @action(methods=["GET"], detail=True)
     def get_template_data(self, request, *args, **kwargs):
         version = request.query_params.get("version")
         template = self.get_object()
+        # 模板仅存在草稿版本、没有正式版本时返回空，避免基于未发布的草稿创建任务
+        if not template.has_published_version():
+            logger.warning("[get_template_data] 模板(%s)没有正式版本，无法获取数据", template.id)
+            return Response({})
         subproc_data = self.get_serializer(template).data
         # 去除子流程中未被引用的变量
         pipeline_tree = template.get_pipeline_tree_by_version(version)
@@ -898,6 +1052,7 @@ class TemplateInternalViewSet(BKFLOWCommonMixin, mixins.RetrieveModelMixin, Simp
 
 
 class TemplateMockDataViewSet(
+    TenantScopeMixin,
     BKFLOWCommonMixin,
     mixins.RetrieveModelMixin,
     mixins.ListModelMixin,
@@ -967,6 +1122,7 @@ class TemplateMockSchemeFilterSet(FilterSet):
 
 
 class TemplateMockSchemeViewSet(
+    TenantScopeMixin,
     BKFLOWCommonMixin,
     mixins.RetrieveModelMixin,
     mixins.ListModelMixin,
@@ -979,7 +1135,7 @@ class TemplateMockSchemeViewSet(
     queryset = TemplateMockScheme.objects.filter()
     serializer_class = TemplateMockSchemeSerializer
     permission_classes = [AdminPermission | SpaceSuperuserPermission | TemplateRelatedResourcePermission]
-    filter_class = TemplateMockSchemeFilterSet
+    filterset_class = TemplateMockSchemeFilterSet
 
     def perform_create(self, serializer):
         if TemplateMockScheme.objects.filter(
@@ -999,7 +1155,7 @@ class TemplateMockSchemeViewSet(
         serializer.save(operator=user.username)
 
 
-class TemplateMockTaskViewSet(mixins.ListModelMixin, GenericViewSet):
+class TemplateMockTaskViewSet(TenantScopeMixin, mixins.ListModelMixin, GenericViewSet):
     DEFAULT_PERMISSION = TemplateRelatedResourcePermission.MOCK_PERMISSION
     permission_classes = [AdminPermission | SpaceSuperuserPermission | TemplateRelatedResourcePermission]
 

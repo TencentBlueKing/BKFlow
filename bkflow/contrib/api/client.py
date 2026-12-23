@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -25,7 +24,7 @@ from django.utils import translation
 from . import http
 
 
-class BKComponentClient(object):
+class BKComponentClient:
     def __init__(self, username, language=None, use_test_env=False, app_code=None, app_secret=None):
         self.username = username
         self.language = language or translation.get_language()
@@ -52,7 +51,7 @@ class BKComponentClient(object):
         data["bk_app_code"] = self.app_code
         data["bk_app_secret"] = self.app_secret
 
-    def _request(self, method, url, data, headers=None, verify=False, cert=None, timeout=None, cookies=None):
+    def _request(self, method, url, data, headers=None, verify=None, cert=None, timeout=None, cookies=None):
 
         headers = headers or {}
         self._pre_process_headers(headers)
@@ -64,7 +63,7 @@ class BKComponentClient(object):
         )
 
 
-class BaseComponentClient(object):
+class BaseComponentClient:
     def __init__(self, username=""):
         self.username = username
 
@@ -76,7 +75,7 @@ class BaseComponentClient(object):
 
         return headers
 
-    def _request(self, method, url, data, headers=None, verify=False, cert=None, timeout=None, cookies=None):
+    def _request(self, method, url, data, headers=None, verify=None, cert=None, timeout=None, cookies=None):
         headers = self._pre_process_headers(headers or {})
 
         return getattr(http, method.lower())(

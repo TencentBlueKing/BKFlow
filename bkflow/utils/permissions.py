@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -17,16 +16,19 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
+import hmac
+
 from django.conf import settings
 from rest_framework import permissions
 
 
 class AdminPermission(permissions.BasePermission):
     def has_permission(self, request, view):
-        return request.user.is_superuser and not settings.BLOCK_ADMIN_PERMISSION
+        return request.user.is_superuser and not getattr(settings, "BLOCK_ADMIN_PERMISSION", False)
 
     def has_object_permission(self, request, view, obj):
-        return request.user.is_superuser and not settings.BLOCK_ADMIN_PERMISSION
+        return request.user.is_superuser and not getattr(settings, "BLOCK_ADMIN_PERMISSION", False)
 
 
 class AppInternalPermission(permissions.BasePermission):
@@ -34,8 +36,10 @@ class AppInternalPermission(permissions.BasePermission):
 
     @staticmethod
     def _app_internal_token_validation(request):
+        token = getattr(request, "app_internal_token", "")
+        expected = getattr(settings, "APP_INTERNAL_TOKEN", "")
         if (
-            request.app_internal_token and request.app_internal_token == settings.APP_INTERNAL_TOKEN
+            token and expected and hmac.compare_digest(str(token), str(expected))
         ) or settings.APP_INTERNAL_VALIDATION_SKIP:
             return True
         return False

@@ -1,6 +1,7 @@
 from unittest import TestCase
 
 import pytest
+from django.conf import settings
 from django.test import RequestFactory
 from rest_framework import status
 
@@ -29,6 +30,7 @@ class TestPeriodicTask(TestCase):
             "config": {},
         }
         request = self.factory.post("/task/periodic_task/", data=data, content_type="application/json")
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
         response = self.view(request)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["data"].name, "test_periodic_task")
@@ -49,6 +51,7 @@ class TestPeriodicTask(TestCase):
             "config": {},
         }
         request = self.factory.post("/task/periodic_task/", data=data, content_type="application/json")
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
         response = self.view(request)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["data"].name, "test_periodic_task")
@@ -70,6 +73,7 @@ class TestPeriodicTask(TestCase):
         }
 
         request = self.factory.post("/task/periodic_task/update/", data=data, content_type="application/json")
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
         response = view(request)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["data"]["name"], "test_periodic_task_new")
@@ -90,6 +94,7 @@ class TestPeriodicTask(TestCase):
             "config": {},
         }
         request = self.factory.post("/task/periodic_task/", data=data, content_type="application/json")
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
         response = self.view(request)
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["data"].name, "test_periodic_task")
@@ -97,5 +102,6 @@ class TestPeriodicTask(TestCase):
         request = self.factory.delete(
             "/task/periodic_task/batch_delete/", data={"trigger_ids": [3]}, content_type="application/json"
         )
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
         response = self.view(request)
         self.assertEqual(response.status_code, status.HTTP_200_OK)

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -17,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import copy
 import json
 import logging
@@ -25,14 +25,15 @@ from operator import getitem
 from typing import Union
 
 import jmespath
-import jsonschema
 import requests
 from django.conf import settings
 from pydantic import BaseModel
 from requests import Response
 
 from bkflow.exceptions import APIRequestError, ValidationError
+from bkflow.utils import jsonschema_compat as jsonschema
 from bkflow.utils.apigw import check_url_from_apigw
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
 
 logger = logging.getLogger("root")
 
@@ -47,13 +48,16 @@ class ApigwClientMixin:
         return check_url_from_apigw(url)
 
     @staticmethod
-    def gen_default_apigw_header(app_code: str, app_secret: str, username: str = None):
+    def gen_default_apigw_header(app_code: str, app_secret: str, username: str = None, headers: dict = None):
+        if headers is None:
+            headers = {}
         auth_info = {"bk_app_code": app_code, "bk_app_secret": app_secret}
         if username:
             auth_info["bk_username"] = username
         return {
             "Content-Type": "application/json",
             "X-Bkapi-Authorization": json.dumps(auth_info),
+            **headers,
         }
 
 
@@ -84,7 +88,7 @@ class HttpRequestMixin:
         method: str,
         headers=None,
         data=None,
-        verify=False,
+        verify=None,
         cert=None,
         timeout=None,
         cookie=None,
@@ -92,6 +96,7 @@ class HttpRequestMixin:
         *args,
         **kwargs,
     ) -> HttpRequestResult:
+        verify = resolve_outbound_ssl_verify(verify)
 
         masked_data, masked_headers = {}, {}
         if isinstance(headers, dict) and "X-Bkapi-Authorization" in headers:
@@ -178,7 +183,10 @@ class HttpRequestMixin:
                 # 部分服务除了返回合法的status_code外，还会返回错误信息
                 try:
                     json_resp = response.json()
-                    message = f"[request api error] message: {json_resp.get('message')}."
+                    if isinstance(json_resp, dict):
+                        message = f"[request api error] message: {json_resp.get('message')}."
+                    else:
+                        message = f"[request api error] status_code: {response.status_code}."
                 except json.JSONDecodeError:
                     message = f"[request api error] status_code: {response.status_code}."
 
@@ -219,7 +227,7 @@ class ApiGwClient(ApigwClientMixin, HttpRequestMixin):
 
     def __init__(self, from_apigw_check=True, *args, **kwargs):
         self.from_apigw_check = from_apigw_check
-        super(ApiGwClient, self).__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs)
 
     def request(self, url: str, method: str, data=None, headers=None, *args, **kwargs) -> HttpRequestResult:
         """
@@ -240,6 +248,8 @@ class ApiGwClient(ApigwClientMixin, HttpRequestMixin):
             headers = self.gen_default_apigw_header(app_code=settings.BK_APP_CODE, app_secret=settings.BK_APP_SECRET)
 
         timeout = kwargs.pop("timeout", self.TIMEOUT)
+        # 网关签名头会随重定向发送到新地址，请求统一 API 时不跟随跳转。
+        kwargs["allow_redirects"] = False
         return self.http_request(
             url=url,
             method=method,

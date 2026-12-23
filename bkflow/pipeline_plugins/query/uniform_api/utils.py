@@ -23,6 +23,7 @@ from functools import wraps
 from django.conf import settings
 
 from bkflow.exceptions import APIRequestError, ValidationError
+from bkflow.space.tenant import ensure_space_tenant
 from bkflow.utils.api_client import (
     ApigwClientMixin,
     HttpRequestMixin,
@@ -58,6 +59,7 @@ def check_resource_token(func: callable) -> callable:
         from bkflow.space.models import SpaceConfig
 
         space_id = kwargs.get("space_id")
+        ensure_space_tenant(request, space_id)
         space_superusers = SpaceConfig.get_config(space_id, SuperusersConfig.name)
         is_space_superuser = request.user.username in space_superusers
 
@@ -67,7 +69,9 @@ def check_resource_token(func: callable) -> callable:
         if not request.token:
             raise ValidationError("不存在访问 token")
 
-        token = Token.objects.get_resource_tokens(request.token, request.query_params)
+        token = Token.objects.get_resource_tokens(
+            request.token, request.query_params, user=request.user.username, space_id=space_id
+        )
         if not token.exists():
             if settings.ENABLE_DEBUG_LOG:
                 logger.error(f"token 不存在或有误: {request.token}")
@@ -283,6 +287,8 @@ class UniformAPIClient(ApigwClientMixin, HttpRequestMixin):
             )
 
         timeout = kwargs.pop("timeout", self.TIMEOUT)
+        # 网关签名头会随重定向发送到新地址，请求统一 API 时不跟随跳转。
+        kwargs["allow_redirects"] = False
         return self.http_request(
             url=url,
             method=method,

@@ -16,9 +16,11 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import json
 from unittest import mock
 
+from django.test import override_settings
 from rest_framework.test import APIRequestFactory
 
 from plugin_service import api
@@ -58,6 +60,7 @@ class TestGetPluginList:
             limit=10,
             offset=0,
             distributor_code_name="test_distributor",
+            tenant_id=None,
         )
 
     @mock.patch("plugin_service.api.PluginServiceApiClient.get_plugin_list")
@@ -81,6 +84,7 @@ class TestGetPluginList:
             limit=20,
             offset=5,
             distributor_code_name="test_distributor",
+            tenant_id=None,
             tag_id=3,
         )
 
@@ -627,7 +631,7 @@ class TestGetLogs:
         assert "logs" in data["data"]
         assert isinstance(data["data"]["logs"], str)
         assert "[2024-01-01 00:00:00]INFO-test_func: Test log message 1" in data["data"]["logs"]
-        mock_get_logs.assert_called_once_with("test_plugin", "trace123", "scroll456")
+        mock_get_logs.assert_called_once_with("test_plugin", "trace123", "scroll456", tenant_id=None)
 
     @mock.patch("plugin_service.api.PluginServiceApiClient.get_plugin_logs")
     def test_get_logs_failure(self, mock_get_logs):
@@ -679,16 +683,18 @@ class TestGetPluginAppDetail:
         data = json.loads(response.content)
         assert data["result"] is True
         assert data["data"]["code"] == "test_app"
-        mock_get_app_detail.assert_called_once_with("test_plugin")
+        mock_get_app_detail.assert_called_once_with("test_plugin", tenant_id=None)
 
 
 class TestGetPluginApiData:
     """Test get_plugin_api_data view"""
 
     @mock.patch("plugin_service.api.PluginServiceApiClient")
+    @mock.patch("plugin_service.api._space_exists", return_value=True)
     @mock.patch("plugin_service.api.env.USE_PLUGIN_SERVICE", "1")
     @mock.patch("plugin_service.api.env.APIGW_USER_AUTH_KEY_NAME", "bk_token")
-    def test_get_plugin_api_data_get_request(self, mock_client_class):
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_get_plugin_api_data_get_request(self, mock_space_exists, mock_client_class):
         """Test get_plugin_api_data with GET request"""
         mock_client_instance = mock.Mock()
         mock_client_instance.dispatch_plugin_api_request.return_value = {
@@ -703,14 +709,16 @@ class TestGetPluginApiData:
         request.user = mock.Mock(username="testuser")
         request.COOKIES = {}
 
-        response = api.get_plugin_api_data(request, "test_plugin", "data/users")
+        response = api.get_plugin_api_data(request, "1", "test_plugin", "data/users")
 
         assert response.status_code == 200
         assert response.data == {"key": "value"}
 
     @mock.patch("plugin_service.api.PluginServiceApiClient")
+    @mock.patch("plugin_service.api._space_exists", return_value=True)
     @mock.patch("plugin_service.api.env.USE_PLUGIN_SERVICE", "1")
-    def test_get_plugin_api_data_failure_response(self, mock_client_class):
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_get_plugin_api_data_failure_response(self, mock_space_exists, mock_client_class):
         """Test get_plugin_api_data when plugin returns failure"""
         mock_client_instance = mock.Mock()
         mock_client_instance.dispatch_plugin_api_request.return_value = {
@@ -725,15 +733,17 @@ class TestGetPluginApiData:
         request.user = mock.Mock(username="testuser")
         request.COOKIES = {}
 
-        response = api.get_plugin_api_data(request, "test_plugin", "data/users")
+        response = api.get_plugin_api_data(request, "1", "test_plugin", "data/users")
 
         assert response.status_code == 200
         assert response.data["result"] is False
         assert response.data["message"] == "Plugin error"
 
     @mock.patch("plugin_service.api.PluginServiceApiClient")
+    @mock.patch("plugin_service.api._space_exists", return_value=True)
     @mock.patch("plugin_service.api.env.USE_PLUGIN_SERVICE", "1")
-    def test_get_plugin_api_data_client_exception(self, mock_client_class):
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_get_plugin_api_data_client_exception(self, mock_space_exists, mock_client_class):
         """Test get_plugin_api_data when client initialization fails"""
         mock_client_class.side_effect = PluginServiceException("Client init failed")
 
@@ -742,9 +752,31 @@ class TestGetPluginApiData:
         request.user = mock.Mock(username="testuser")
         request.COOKIES = {}
 
-        response = api.get_plugin_api_data(request, "test_plugin", "data/users")
+        response = api.get_plugin_api_data(request, "1", "test_plugin", "data/users")
 
         assert response.status_code == 200
         data = json.loads(response.content)
         assert data["result"] is False
         assert "Client init failed" in data["message"]
+
+    @mock.patch("plugin_service.api._space_exists", return_value=True)
+    def test_get_plugin_api_data_rejects_path_traversal(self, mock_space_exists):
+        """插件数据接口不能把 .. 或控制字符转发给上游。"""
+        factory = APIRequestFactory()
+        request = factory.get("/api/plugin/1/test_plugin/../secret/")
+        request.user = mock.Mock(username="testuser")
+        request.COOKIES = {}
+
+        response = api.get_plugin_api_data(request, "1", "test_plugin", "../secret")
+        assert response.status_code == 400
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_legacy_plugin_path_requires_space_id(self):
+        """旧插件路径没有空间段时必须显式提供 space_id。"""
+        factory = APIRequestFactory()
+        request = factory.get("/api/plugin/test_plugin/data/users/")
+        request.user = mock.Mock(username="testuser")
+        request.COOKIES = {}
+
+        response = api.get_plugin_api_data_legacy(request, "test_plugin", "data/users")
+        assert response.status_code == 400

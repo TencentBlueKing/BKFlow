@@ -16,12 +16,14 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import datetime
 import logging
 from copy import deepcopy
 
 from django.db import models, transaction
-from django.utils.translation import ugettext_lazy as _
+from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 from pipeline.core.constants import PE
 from pipeline.parser.utils import replace_all_id
 
@@ -29,12 +31,14 @@ from bkflow.constants import (
     TEMPLATE_MD5SUM_LENGTH,
     TemplateOperationSource,
     TemplateOperationType,
+    ValidateType,
 )
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.contrib.operation_record.models import BaseOperateRecord
 from bkflow.exceptions import APIResponseError, NotFoundError, ValidationError
+from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.space.configs import FlowVersioning, GatewayExpressionConfig
-from bkflow.space.models import SpaceConfig
+from bkflow.space.models import Space, SpaceConfig
 from bkflow.template.utils import validate_pipeline_tree_gateway_expression
 from bkflow.utils.canvas import OperateType
 from bkflow.utils.md5 import compute_pipeline_md5
@@ -55,6 +59,9 @@ class TemplateManager(models.Manager):
         template = self.get(id=template_id, space_id=space_id)
         # 复制逻辑 snapshot 需要深拷贝
         template_pipeline_tree = template.get_pipeline_tree_by_version(version)
+        if not template_pipeline_tree or "activities" not in template_pipeline_tree:
+            raise ValidationError("该模板暂无流程数据，无法复制")
+
         # 校验流程树中的网关表达式语言是否与空间配置一致
         space_gateway_expression = SpaceConfig.get_config(space_id, GatewayExpressionConfig.name)
         validate_pipeline_tree_gateway_expression(template_pipeline_tree, space_gateway_expression)
@@ -92,7 +99,9 @@ class TemplateManager(models.Manager):
         with transaction.atomic():
             # 开启事务 确保都创建成功
             if is_draft and SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
-                copyed_snapshot = TemplateSnapshot.create_draft_snapshot(copyed_pipeline_tree, operator)
+                copyed_snapshot = TemplateSnapshot.create_unpublished_snapshot(
+                    copyed_pipeline_tree, operator, draft=True
+                )
             else:
                 copyed_snapshot = TemplateSnapshot.create_snapshot(copyed_pipeline_tree, operator, "1.0.0")
             template.snapshot_id = copyed_snapshot.id
@@ -161,11 +170,24 @@ class Template(CommonModel):
 
     @property
     def snapshot(self):
-        return TemplateSnapshot.objects.get(id=self.snapshot_id)
+        """获取模板当前快照；快照缺失时返回未落库的空快照，保证上层读取接口不报错。"""
+        try:
+            return TemplateSnapshot.objects.get(id=self.snapshot_id)
+        except TemplateSnapshot.DoesNotExist:
+            logger.warning(
+                "[Template->snapshot] snapshot does not exist, template_id=%s, snapshot_id=%s",
+                self.id,
+                self.snapshot_id,
+            )
+            return TemplateSnapshot(data={}, md5sum="", version=None)
 
     @property
     def pipeline_tree(self):
-        return self.snapshot.data
+        from bkflow.template.tenant import validate_template_references
+
+        pipeline_tree = self.snapshot.data
+        validate_template_references(self.space_id, pipeline_tree)
+        return pipeline_tree
 
     def build_callback_data(self, operate_type):
         return {"type": "template", "data": {"id": self.id, "operate_type": operate_type}}
@@ -177,7 +199,7 @@ class Template(CommonModel):
                     data=pipeline_tree, md5sum=compute_pipeline_md5(pipeline_tree), create_time=datetime.datetime.now()
                 )
             except Exception as e:
-                logger.error("[Template->update_snapshot] update snapshot error, error = {}".format(e))
+                logger.exception("[Template->update_snapshot] update snapshot error, error = {}".format(e))
 
     def create_flow(self, username) -> int:
         """
@@ -189,12 +211,17 @@ class Template(CommonModel):
         if not version:
             return self.pipeline_tree
         if self.validate_space("true"):
-            data = {"template_id": self.id, "version": version}
+            data = {"version": version}
         else:
             data = {"md5sum": version}
-        snapshot = TemplateSnapshot.objects.filter(**data).order_by("-id").first()
+        # 旧数据可能未填反向归属，只兼容本模板明确指向的当前快照，不能按版本全局回退。
+        ownership = models.Q(template_id=self.id) | models.Q(id=self.snapshot_id, template_id__isnull=True)
+        snapshot = TemplateSnapshot.objects.filter(ownership, **data).order_by("-id").first()
         if snapshot is None:
             raise ValidationError(f"Template snapshot with version {version} not found for template {self.id}")
+        from bkflow.template.tenant import validate_template_references
+
+        validate_template_references(self.space_id, snapshot.data)
         return snapshot.data
 
     @property
@@ -210,14 +237,32 @@ class Template(CommonModel):
     def validate_space(self, target):
         return SpaceConfig.get_config(space_id=self.space_id, config_name=FlowVersioning.name) == target
 
+    def has_published_version(self):
+        """是否存在已发布的正式版本（非草稿、非自动保存和未删除的快照）"""
+        return TemplateSnapshot.objects.filter(
+            template_id=self.id, draft=False, auto_save=False, is_deleted=False
+        ).exists()
+
     @property
     def subprocess_info(self):
+        from bkflow.template.tenant import validate_template_references
+
         subprocess_info = TemplateReference.objects.filter(root_template_id=self.id).values(
             "subprocess_template_id", "subprocess_node_id", "version", "always_use_latest"
         )
         info = []
         if not subprocess_info:
             return info
+
+        validate_template_references(
+            self.space_id,
+            {
+                "activities": {
+                    item["subprocess_node_id"]: {"type": "SubProcess", "template_id": item["subprocess_template_id"]}
+                    for item in subprocess_info
+                }
+            },
+        )
 
         temp_current_versions = {
             item.id: item
@@ -238,8 +283,12 @@ class Template(CommonModel):
         md5_to_version_map = {}
         version_to_snapshot_map = {}
         if md5sums_to_query:
-            snapshots = TemplateSnapshot.objects.filter(md5sum__in=md5sums_to_query, draft=False).order_by("id")
-            md5_to_version_map = {snapshot.md5sum: snapshot.version for snapshot in snapshots}
+            snapshots = TemplateSnapshot.objects.filter(
+                template_id__in=temp_current_versions, md5sum__in=md5sums_to_query, draft=False
+            ).order_by("id")
+            md5_to_version_map = {
+                (str(snapshot.template_id), snapshot.md5sum): snapshot.version for snapshot in snapshots
+            }
         if version_to_query:
             templates = TemplateSnapshot.objects.filter(template_id__in=version_to_query, draft=False).order_by("id")
             for template in templates:
@@ -247,7 +296,7 @@ class Template(CommonModel):
 
         for item in subprocess_info:
             if self.validate_space("true") and len(item["version"]) == TEMPLATE_MD5SUM_LENGTH:
-                version = md5_to_version_map.get(item["version"], item["version"])
+                version = md5_to_version_map.get((item["subprocess_template_id"], item["version"]), item["version"])
             elif not self.validate_space("true") and len(item["version"]) != TEMPLATE_MD5SUM_LENGTH:
                 version = version_to_snapshot_map.get(item["subprocess_template_id"], {}).get(item["version"])
             else:
@@ -311,26 +360,31 @@ class Template(CommonModel):
         if not version:
             raise ValidationError("版本号不能为空")
         try:
-            template_snapshot = TemplateSnapshot.objects.get(template_id=self.id, draft=True)
-            template_snapshot.draft = False
-            template_snapshot.version = version
-            template_snapshot.desc = data.get("desc")
-            template_snapshot.operator = data["username"]
+            draft_snapshot = TemplateSnapshot.objects.filter(template_id=self.id, draft=True).order_by("-id").first()
+            if draft_snapshot is None:
+                if not data.get("force", False):
+                    logger.warning(f"未找到模板（ID: {self.id}）的草稿快照（draft=True）")
+                    raise ValidationError(f"该模板{self.id}没有草稿版本")
+                # 强制发布仅以当前已落库的快照兜底；快照缺失时 pipeline_tree 为 {}，不得固化为正式版本
+                pipeline_tree = self.pipeline_tree
+            else:
+                pipeline_tree = draft_snapshot.data
+
+            if not pipeline_tree:
+                raise ValidationError(f"该模板{self.id}缺少可发布的流程数据")
+
+            if data.get("is_validate", True):
+                ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TEMPLATE)
+
+            template_snapshot = TemplateSnapshot.create_snapshot(
+                pipeline_tree, data["username"], version, data.get("desc")
+            )
+            template_snapshot.template_id = self.id
             template_snapshot.save()
 
-        except TemplateSnapshot.DoesNotExist:
-            if data.get("force", False):
-                template_snapshot = TemplateSnapshot.create_snapshot(
-                    self.pipeline_tree, data["username"], version, data.get("desc")
-                )
-                template_snapshot.template_id = self.id
-                template_snapshot.save()
-            else:
-                logger.warning(f"未找到模板（ID: {self.id}）的草稿快照（draft=True）")
-                raise ValidationError(f"该模板{self.id}没有草稿版本")
         except Exception as e:
             logger.error(f"发布模板草稿时发生错误（template_id={self.id}）: {e}", exc_info=True)
-            raise ValidationError("发布模板失败，请稍后重试")
+            raise ValidationError(f"发布模板失败: {e}")
         return template_snapshot
 
 
@@ -339,10 +393,11 @@ class TemplateSnapshot(CommonSnapshot):
     默认模板快照
     """
 
-    template_id = models.BigIntegerField(help_text=_("模板ID"), null=True)
+    template_id = models.BigIntegerField(help_text=_("模板ID"), null=True, db_index=True)
     version = models.CharField(_("版本号"), max_length=32, null=True, blank=True, db_index=True)
     desc = models.CharField(_("描述"), max_length=255, null=True, blank=True)
     draft = models.BooleanField(_("是否草稿"), default=False)
+    auto_save = models.BooleanField(_("是否自动保存"), default=False)
     creator = models.CharField(_("创建人"), max_length=64, null=True, blank=True)
     operator = models.CharField(_("操作人"), max_length=64, null=True, blank=True)
     update_time = models.DateTimeField(_("更新时间"), auto_now=True)
@@ -367,17 +422,21 @@ class TemplateSnapshot(CommonSnapshot):
         return cls.objects.create(**data)
 
     @classmethod
-    def create_draft_snapshot(cls, pipeline_tree, username, version=None):
+    def create_unpublished_snapshot(cls, pipeline_tree, username, desc=None, draft=False, auto_save=False, **kwargs):
         data = {
             "data": pipeline_tree,
             "md5sum": compute_pipeline_md5(pipeline_tree),
             "creator": username,
             "operator": username,
+            "desc": desc,
         }
-        if version:
-            data["version"] = version
+        if draft != auto_save:
+            data["draft"] = draft
+            data["auto_save"] = auto_save
         else:
-            data["draft"] = True
+            raise ValidationError("draft和auto_save不能一致")
+        if kwargs:
+            data.update(**kwargs)
         return cls.objects.create(**data)
 
 
@@ -514,18 +573,23 @@ class BaseTriggerHandler:
 class PeriodicTriggerHandler(BaseTriggerHandler):
     """定时触发器处理器"""
 
+    @staticmethod
+    def _timezone_config(config):
+        return {"timezone": config["timezone"]} if config.get("timezone") else {}
+
     def create(self, trigger, template):
         client = TaskComponentClient(space_id=trigger.space_id)
         data = {
             "name": template.name,
             "trigger_id": trigger.id,
             "template_id": trigger.template_id,
-            "cron": trigger.config.get("cron"),
+            "cron": {**trigger.config.get("cron", {}), **self._timezone_config(trigger.config)},
             "config": {
                 "space_id": trigger.space_id,
                 "constants": trigger.config.get("constants"),
                 "scope_type": template.scope_type,
                 "scope_value": template.scope_value,
+                "tenant_id": Space.objects.get(id=template.space_id).tenant_id,
             },
             "creator": template.creator,
             "extra_info": {"notify_config": template.notify_config},
@@ -539,12 +603,13 @@ class PeriodicTriggerHandler(BaseTriggerHandler):
         update_data = {
             "name": template.name,
             "trigger_id": trigger.id,
-            "cron": data["config"].get("cron"),
+            "cron": {**data["config"].get("cron", {}), **self._timezone_config(data["config"])},
             "config": {
                 "space_id": trigger.space_id,
                 "constants": data["config"].get("constants"),
                 "scope_type": template.scope_type,
                 "scope_value": template.scope_value,
+                "tenant_id": Space.objects.get(id=template.space_id).tenant_id,
             },
             "extra_info": {"notify_config": template.notify_config},
             "is_enabled": trigger.is_enabled,
@@ -563,6 +628,8 @@ class TriggerManager(models.Manager):
             "scope_value": template.scope_value,
         }
         data["config"] = {**data["config"], **config}
+        if data.get("type", Trigger.TYPE_PERIODIC) == Trigger.TYPE_PERIODIC:
+            data["config"].setdefault("timezone", timezone.get_current_timezone_name())
         data["creator"] = username
         data["space_id"] = template.space_id
         data["template_id"] = template.id
@@ -579,6 +646,9 @@ class TriggerManager(models.Manager):
             "scope_value": template.scope_value,
         }
         data["config"] = {**data["config"], **config}
+        # 编辑者切换时区不应隐式改变既有计划；未标时区的旧计划由 Engine 保留原 crontab 时区。
+        if trigger.config.get("timezone"):
+            data["config"].setdefault("timezone", trigger.config["timezone"])
         data["updated_by"] = username
         data["space_id"] = template.space_id
         data["template_id"] = template.id
@@ -729,6 +799,10 @@ class DebugContext(CommonModel):
     space_id = models.IntegerField(_("空间ID"), db_index=True)
     global_vars = models.JSONField(_("调试全局变量"), default=dict, blank=True)
     tree_fingerprint = models.JSONField(_("树指纹"), default=dict, blank=True)
+    # 滚动发布期间，旧实例创建记录时不会填写新增字段。
+    active_config_hashes = models.JSONField(_("本次调试采用的节点配置指纹"), default=dict, blank=True, null=True)
+    debug_snapshot = models.JSONField(_("最近调试结果快照"), default=None, blank=True, null=True)
+    active_debug_snapshot = models.JSONField(_("运行中的调试流程快照"), default=None, blank=True, null=True)
     status = models.CharField(_("调试状态"), max_length=16, choices=STATUS_CHOICES, default="idle")
     active_task_id = models.BigIntegerField(_("当前DEBUG任务ID"), null=True, blank=True)
     active_run_type = models.CharField(_("当前调试类型"), max_length=16, choices=RUN_TYPE_CHOICES, blank=True, default="")
@@ -778,6 +852,9 @@ class DebugNodeState(models.Model):
     error_detail = models.JSONField(_("错误详情"), default=dict, blank=True)
     log_ref = models.JSONField(_("引擎引用"), default=dict, blank=True)
     config_hash = models.CharField(_("配置指纹"), max_length=64, blank=True, default="")
+    # 允许旧实例省略该字段；空值表示尚未建立可靠的调试配置基准。
+    debug_config_hash = models.CharField(_("最近调试配置指纹"), max_length=64, blank=True, null=True, default="")
+    debug_node_name = models.TextField(_("最近调试节点名称"), blank=True, null=True, default=None)
     last_run_at = models.DateTimeField(_("最近运行时间"), null=True, blank=True)
 
     class Meta:

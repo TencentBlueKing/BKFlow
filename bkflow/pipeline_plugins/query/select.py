@@ -17,14 +17,14 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-
 import logging
 
 import requests
 from django.conf import settings
 from django.http import JsonResponse
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
 from bkflow.utils.validate import DomainValidator
 
 logger = logging.getLogger("root")
@@ -44,7 +44,8 @@ def variable_select_source_data_proxy(request):
         return JsonResponse(data, safe=False)
 
     try:
-        response = requests.get(url=url, verify=False, timeout=10)
+        # 禁止自动跟随重定向，默认开启证书校验（可通过 BKAPP_SKIP_OUTBOUND_SSL_VERIFY 开关关闭）。
+        response = requests.get(url=url, verify=resolve_outbound_ssl_verify(), timeout=10, allow_redirects=False)
     except Exception as e:
         logger.exception("variable select get data from url[url={url}] raise error: {error}".format(url=url, error=e))
         text = _("请求数据异常: {error}").format(error=e)

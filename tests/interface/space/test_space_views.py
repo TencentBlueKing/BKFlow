@@ -1,6 +1,7 @@
 """
 Tests for bkflow/space/views.py
 """
+
 from unittest import mock
 
 import pytest
@@ -11,7 +12,11 @@ from webhook.base_models import Scope
 
 from bkflow.constants import WebhookScopeType
 from bkflow.plugin.models import OpenPluginCatalogIndex, SpaceOpenPluginAvailability
-from bkflow.space.configs import ApiGatewayCredentialConfig, SuperusersConfig, UniformApiConfig
+from bkflow.space.configs import (
+    ApiGatewayCredentialConfig,
+    SuperusersConfig,
+    UniformApiConfig,
+)
 from bkflow.space.models import (
     Credential,
     CredentialType,
@@ -414,6 +419,21 @@ class TestSpaceConfigAdminViewSet:
             or "permission" in str(response.data.get("message", "")).lower()
         )
 
+    def test_cross_space_destroy_forbidden(self):
+        """普通用户不能按 pk 删除其他空间的核心配置。"""
+        other_space = Space.objects.create(name="Other Space", app_code="other_app")
+        other_config = SpaceConfig.objects.create(
+            space_id=other_space.id, name=SuperusersConfig.name, json_value=["other_admin"]
+        )
+
+        view = SpaceConfigAdminViewSet.as_view({"delete": "destroy"})
+        request = self.factory.delete(f"/space_configs/{other_config.id}/")
+        force_authenticate(request, user=self.normal_user)
+        response = view(request, pk=other_config.id)
+
+        assert response.data.get("result") is False
+        assert SpaceConfig.objects.filter(id=other_config.id).exists()
+
     def test_config_meta(self):
         """Test config_meta action"""
         view = SpaceConfigAdminViewSet.as_view({"get": "config_meta"})
@@ -616,9 +636,7 @@ class TestSpaceConfigAdminViewSet:
         categories_url = value["api"]["default"]["api_categories"]
         meta_url = value["api"]["default"]["meta_apis"]
 
-        cat_result = self._make_request_result(
-            True, {"data": [{"id": f"c{i}", "name": f"分类{i}"} for i in range(3)]}
-        )
+        cat_result = self._make_request_result(True, {"data": [{"id": f"c{i}", "name": f"分类{i}"} for i in range(3)]})
         detail_url = "http://bkapi.example.com/api/meta/1/"
         list_result = self._make_request_result(
             True,
@@ -654,7 +672,9 @@ class TestSpaceConfigAdminViewSet:
             return_value=True,
         ), mock.patch(
             "bkflow.space.configs.check_url_from_apigw", return_value=True
-        ), mock.patch.object(UniformApiConfig, "MAX_VERIFY_CATEGORIES", 2), mock.patch.object(
+        ), mock.patch.object(
+            UniformApiConfig, "MAX_VERIFY_CATEGORIES", 2
+        ), mock.patch.object(
             UniformApiConfig, "MAX_VERIFY_LIST_REQUESTS", 2
         ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
@@ -700,7 +720,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -736,15 +758,11 @@ class TestSpaceConfigAdminViewSet:
             {
                 "data": {
                     "total": 1,
-                    "apis": [
-                        {"id": "1", "meta_url": "http://bkapi.example.com/api/meta/1/", "name": "A"}
-                    ],
+                    "apis": [{"id": "1", "meta_url": "http://bkapi.example.com/api/meta/1/", "name": "A"}],
                 }
             },
         )
-        meta_result = self._make_request_result(
-            True, {"data": {"id": "1", "name": "A"}}  # 缺少 url/methods/inputs
-        )
+        meta_result = self._make_request_result(True, {"data": {"id": "1", "name": "A"}})  # 缺少 url/methods/inputs
 
         def request_side_effect(url, **kwargs):
             if url == categories_url:
@@ -759,7 +777,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -807,7 +827,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -857,7 +879,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -963,7 +987,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -1007,7 +1033,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -1039,8 +1067,7 @@ class TestSpaceConfigAdminViewSet:
 
         cat_result = self._make_request_result(True, {"data": [{"id": "c1", "name": "分类1"}]})
         list_result = self._make_request_result(
-            True,
-            {"data": {"total": 1, "apis": [{"id": "1", "meta_url": detail_url, "name": "A"}]}}
+            True, {"data": {"total": 1, "apis": [{"id": "1", "meta_url": detail_url, "name": "A"}]}}
         )
         meta_result = self._make_request_result(False, {})
 
@@ -1057,7 +1084,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -1101,7 +1130,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             view = SpaceConfigAdminViewSet.as_view({"post": "verify"})
             data = {
                 "space_id": self.space.id,
@@ -1186,7 +1217,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             response = self._verify_uniform_api(value)
 
         assert response.status_code == 200
@@ -1207,8 +1240,7 @@ class TestSpaceConfigAdminViewSet:
         meta_url = value["api"]["default"]["meta_apis"]
         cat_result = self._make_request_result(True, {"data": [{"id": "c1", "name": "分类1"}]})
         list_result = self._make_request_result(
-            True,
-            {"data": {"total": 1, "apis": [{"id": "1", "name": "A", "meta_url": ""}]}}
+            True, {"data": {"total": 1, "apis": [{"id": "1", "name": "A", "meta_url": ""}]}}
         )
 
         def request_side_effect(url, **kwargs):
@@ -1224,7 +1256,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             response = self._verify_uniform_api(value)
 
         assert response.status_code == 200
@@ -1259,7 +1293,9 @@ class TestSpaceConfigAdminViewSet:
         ), mock.patch(
             "bkflow.pipeline_plugins.query.uniform_api.utils.UniformAPIClient.check_url_from_apigw",
             return_value=True,
-        ), mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True):
+        ), mock.patch(
+            "bkflow.space.configs.check_url_from_apigw", return_value=True
+        ):
             response = self._verify_uniform_api(value)
 
         assert response.status_code == 200
@@ -1505,6 +1541,35 @@ class TestCredentialConfigViewSet:
             assert response.data.get("result") is False
             assert "detail" in response.data.get("data", {})
 
+    def test_cross_space_update_and_delete_forbidden(self):
+        """普通用户不能借请求参数改写或删除其他空间的凭证。"""
+        normal_user, _ = User.objects.get_or_create(
+            username="normal_credential_user", defaults={"is_superuser": False, "is_staff": False}
+        )
+        other_space = Space.objects.create(name="Other Space", app_code="other_app")
+        credential = Credential.objects.create(
+            space_id=other_space.id,
+            name="other_cred",
+            type=CredentialType.CUSTOM.value,
+            content={"key": "value"},
+        )
+
+        view = CredentialConfigViewSet.as_view({"patch": "partial_update"})
+        request = self.factory.patch(
+            f"/credentials/{credential.id}/?space_id={other_space.id}",
+            {"content": {"key": "hijacked"}},
+            format="json",
+        )
+        force_authenticate(request, user=normal_user)
+        response = view(request, pk=credential.id)
+        assert response.data.get("result") is False
+
+        view = CredentialConfigViewSet.as_view({"delete": "destroy"})
+        request = self.factory.delete(f"/credentials/{credential.id}/?space_id={other_space.id}")
+        force_authenticate(request, user=normal_user)
+        response = view(request, pk=credential.id)
+        assert response.data.get("result") is False
+
     def test_partial_update_credential_not_found(self):
         """Test partial update credential when credential does not exist"""
         view = CredentialConfigViewSet.as_view({"patch": "partial_update"})
@@ -1552,7 +1617,14 @@ class TestSpaceConfigViewSet:
             username="testuser", defaults={"is_superuser": False, "is_staff": False}
         )
         self.space = Space.objects.create(name="Test Space", app_code="test_app")
-        SpaceConfig.objects.create(space_id=self.space.id, name=SuperusersConfig.name, json_value=["testuser"])
+        from bkflow.space.configs import SpaceConfigValueType
+
+        SpaceConfig.objects.create(
+            space_id=self.space.id,
+            name=SuperusersConfig.name,
+            json_value=["testuser"],
+            value_type=SpaceConfigValueType.JSON.value,
+        )
 
     def test_get_control_config_success(self):
         """Test get_control_config action"""
@@ -1628,12 +1700,26 @@ class TestSpaceConfigViewSet:
         response = view(request)
 
         assert response.status_code == 200
-        assert response.data['result'] is False
+        assert response.data["result"] is False
+
+    def test_list_only_returns_requested_space(self):
+        """空间配置列表只能返回请求 space_id 下的配置。"""
+        other_space = Space.objects.create(name="Other Space", app_code="other_app")
+        SpaceConfig.objects.create(space_id=other_space.id, name=SuperusersConfig.name, json_value=["testuser"])
+
+        view = SpaceConfigViewSet.as_view({"get": "list"})
+        request = self.factory.get(f"/space_configs/?space_id={self.space.id}")
+        force_authenticate(request, user=self.user)
+        response = view(request)
+
+        assert response.status_code == 200
+        results = response.data.get("data", {}).get("results", [])
+        assert results
+        assert {item["space_id"] for item in results} == {self.space.id}
 
 
 @pytest.mark.django_db
 class TestSpaceOpenPluginAdminActions:
-
     def setup_method(self):
         self.factory = APIRequestFactory()
         self.superuser, _ = User.objects.get_or_create(

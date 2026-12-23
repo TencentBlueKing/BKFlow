@@ -28,9 +28,11 @@ from django.utils import timezone
 
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.pipeline_web.parser.format import classify_constants
+from bkflow.space.tenant import ensure_space_tenant
 from bkflow.template.debug.dependency import (
     build_dependency_graph,
     closure,
+    compute_debug_config_hashes,
     compute_tree_fingerprint,
     get_activity_referenced_var_keys,
 )
@@ -39,6 +41,15 @@ from bkflow.template.debug.gateway import (
     GatewayEvaluationError,
     evaluate_gateway,
     gateway_missing_vars,
+)
+from bkflow.template.debug.snapshot import (
+    config_changed,
+    debug_nodes,
+    executed_config_hash,
+    has_execution_baseline,
+    merge_step_result,
+    node_result,
+    ordered_node_ids,
 )
 from bkflow.template.models import (
     DebugContext,
@@ -75,10 +86,11 @@ class DebugStateError(Exception):
 class DebugService:
     """调试编排服务（Interface 侧）。所有写操作以 DebugContext 为中心。"""
 
-    def __init__(self, template_id, space_id=None, pipeline_tree=None):
+    def __init__(self, template_id, space_id=None, pipeline_tree=None, request=None):
         self.template_id = template_id
         self._space_id = space_id
         self._pipeline_tree = pipeline_tree
+        self.request = request
 
     @property
     def space_id(self):
@@ -90,12 +102,18 @@ class DebugService:
     def pipeline_tree(self):
         """优先草稿快照，否则取已发布 pipeline_tree"""
         if self._pipeline_tree is None:
-            try:
-                self._pipeline_tree = TemplateSnapshot.objects.get(
-                    template_id=self.template_id, draft=True, is_deleted=False
-                ).data
-            except TemplateSnapshot.DoesNotExist:
+            draft_snapshot = (
+                TemplateSnapshot.objects.filter(template_id=self.template_id, draft=True, is_deleted=False)
+                .order_by("-id")
+                .first()
+            )
+            if draft_snapshot is not None:
+                self._pipeline_tree = draft_snapshot.data
+            else:
                 self._pipeline_tree = Template.objects.get(id=self.template_id).pipeline_tree
+        from bkflow.template.tenant import validate_template_references
+
+        validate_template_references(self.space_id, self._pipeline_tree)
         return self._pipeline_tree
 
     def get_or_create_context(self) -> DebugContext:
@@ -105,6 +123,7 @@ class DebugService:
     def sync_node_states(self) -> DebugContext:
         """按当前 pipeline_tree 增删 DebugNodeState；保留已存在节点的配置与运行态。"""
         ctx = self.get_or_create_context()
+        active_ids = set((ctx.active_debug_snapshot or {}).get("node_ids", [])) if ctx.status != "idle" else set()
         activities = self.pipeline_tree.get("activities", {})
         gateways = self.pipeline_tree.get("gateways", {})
         debug_nodes = {**activities, **gateways}
@@ -112,11 +131,21 @@ class DebugService:
         tree_node_ids = set(debug_nodes)
 
         new_node_ids = [node_id for node_id in debug_nodes if node_id not in existing]
+        historical = {
+            node["node_id"]: node
+            for node in (ctx.debug_snapshot or {}).get("nodes", [])
+            if has_execution_baseline(node.get("_config_hash"), node["status"], node.get("duration_ms"))
+        }
         to_create = [
             DebugNodeState(
                 debug_context=ctx,
                 node_id=node_id,
                 node_type=debug_nodes[node_id].get("type", "ServiceActivity"),
+                # 新节点首次读取不代表已调试；仅恢复同一节点已有的历史比较依据。
+                debug_config_hash=(
+                    executed_config_hash(historical[node_id].get("_config_hash")) if node_id in historical else None
+                ),
+                debug_node_name=historical.get(node_id, {}).get("_node_name"),
             )
             for node_id in new_node_ids
         ]
@@ -127,16 +156,17 @@ class DebugService:
         to_update = []
         for node_id, ns in existing.items():
             expected_type = (debug_nodes.get(node_id) or {}).get("type", "ServiceActivity")
-            if node_id in debug_nodes and ns.node_type != expected_type:
+            if node_id in debug_nodes and node_id not in active_ids and ns.node_type != expected_type:
                 ns.node_type = expected_type
                 to_update.append(ns)
         if to_update:
             DebugNodeState.objects.bulk_update(to_update, ["node_type"])
         if gateways:
             DebugNodeState.objects.filter(debug_context=ctx, node_id__in=gateways).exclude(
-                execution_mode="real"
-            ).update(execution_mode="real")
-        stale = set(existing.keys()) - tree_node_ids
+                node_id__in=active_ids
+            ).exclude(execution_mode="real").update(execution_mode="real")
+        # 运行中的节点可能已从草稿删除，仍需接收结果并写入独立快照。
+        stale = set(existing.keys()) - tree_node_ids - active_ids
         if stale:
             DebugNodeState.objects.filter(debug_context=ctx, node_id__in=stale).delete()
         return ctx
@@ -192,7 +222,9 @@ class DebugService:
         self.sync_from_debug_task(ctx)
         ctx.refresh_from_db()
         node_views = []
-        for ns in DebugNodeState.objects.filter(debug_context=ctx).order_by("node_id"):
+        config_hashes = compute_debug_config_hashes(self.pipeline_tree)
+        current_nodes = debug_nodes(self.pipeline_tree)
+        for ns in DebugNodeState.objects.filter(debug_context=ctx, node_id__in=current_nodes).order_by("node_id"):
             can_step, missing = self.compute_can_step(ctx, ns.node_id)
             is_gateway = self._is_gateway(ns.node_id)
             supports_step = not is_gateway or self._is_debuggable_gateway(ns.node_id)
@@ -200,6 +232,7 @@ class DebugService:
             node_views.append(
                 {
                     "node_id": ns.node_id,
+                    "node_name": current_nodes[ns.node_id].get("name", ""),
                     "node_type": ns.node_type,
                     "execution_mode": "real" if is_gateway else ns.execution_mode,
                     "supports_step": supports_step,
@@ -216,6 +249,15 @@ class DebugService:
                         else None
                     ),
                     "status": ns.status,
+                    # 存量节点缺少基准时默认不标记，实际调试建立基准后再比较。
+                    "config_changed": config_changed(
+                        ns.debug_config_hash,
+                        ns.debug_node_name,
+                        current_nodes[ns.node_id],
+                        config_hashes.get(ns.node_id),
+                        ns.status,
+                        ns.duration_ms,
+                    ),
                     "waiting_reason": ns.waiting_reason or None,
                     "can_step": can_step,
                     "missing_vars": missing,
@@ -240,7 +282,80 @@ class DebugService:
             "last_inputs": ctx.last_inputs,
             "global_vars": ctx.global_vars,
             "nodes": node_views,
+            "debug_snapshot": self._build_snapshot_view(ctx, current_nodes, config_hashes),
         }
+
+    def _build_snapshot_view(self, ctx, current_nodes, config_hashes):
+        """只计算当前草稿差异，读取时不增删快照节点、不补造存量历史。"""
+        if not ctx.debug_snapshot:
+            return None
+        snapshot = copy.deepcopy(ctx.debug_snapshot)
+        for node in snapshot["nodes"]:
+            # 旧快照没有冻结原始配置；不得用当前草稿冒充调试时输入。
+            node.setdefault("configured_inputs", None)
+            node_id = node["node_id"]
+            node["node_deleted"] = node_id not in current_nodes
+            node["config_changed"] = config_changed(
+                node.pop("_config_hash", None),
+                node.pop("_node_name", None),
+                current_nodes.get(node_id),
+                config_hashes.get(node_id),
+                node["status"],
+                node.get("duration_ms"),
+            )
+        return snapshot
+
+    def _freeze_debug_tree(self, ctx, operator, node_id=None, execution_mode=None):
+        """请求引擎前冻结流程并保留运行节点，防止轮询按新草稿提前删除节点态。"""
+        tree = copy.deepcopy(self.pipeline_tree)
+        order = ordered_node_ids(tree)
+        node_ids = [node_id] if node_id else order
+        states = {ns.node_id: ns for ns in DebugNodeState.objects.filter(debug_context=ctx, node_id__in=node_ids)}
+        ctx.active_debug_snapshot = {
+            "pipeline_tree": tree,
+            "node_ids": node_ids,
+            "operator": operator,
+            "execution_modes": {nid: execution_mode or states[nid].execution_mode for nid in node_ids},
+        }
+        ctx.save(update_fields=["active_debug_snapshot"])
+
+    def _capture_debug_snapshot(self, ctx, operator, node_id=None, execution_mode=None):
+        """运行被接受后，全局替换结果列表，单步只合并目标节点。"""
+        if not ctx.active_debug_snapshot:
+            self._freeze_debug_tree(ctx, operator, node_id, execution_mode)
+        active = ctx.active_debug_snapshot
+        nodes = debug_nodes(active["pipeline_tree"])
+        states = {
+            ns.node_id: ns for ns in DebugNodeState.objects.filter(debug_context=ctx, node_id__in=active["node_ids"])
+        }
+        results = []
+        for nid in active["node_ids"]:
+            result = node_result(states[nid], nodes[nid], operator)
+            result["execution_mode"] = active["execution_modes"][nid]
+            results.append(result)
+        if node_id:
+            results = merge_step_result(
+                (ctx.debug_snapshot or {}).get("nodes", []), results[0], ordered_node_ids(active["pipeline_tree"])
+            )
+        ctx.debug_snapshot = {"nodes": results}
+        ctx.save(update_fields=["debug_snapshot"])
+
+    def _update_snapshot_results(self, ctx, states):
+        """使用本次运行的名称写结果，不能从新草稿重新取名称或类型。"""
+        active = ctx.active_debug_snapshot or {}
+        if not active or not states:
+            return
+        nodes = debug_nodes(active["pipeline_tree"])
+        results = {}
+        for ns in states:
+            result = node_result(ns, nodes[ns.node_id], active["operator"])
+            result["execution_mode"] = active["execution_modes"][ns.node_id]
+            results[ns.node_id] = result
+        ctx.debug_snapshot["nodes"] = [
+            results.get(previous["node_id"], previous) for previous in ctx.debug_snapshot["nodes"]
+        ]
+        # 整份 JSON 每轮只写一次，避免随节点数增长产生平方级序列化和数据库写入。
+        ctx.save(update_fields=["debug_snapshot"])
 
     def compute_can_step(self, ctx, node_id):
         """判定节点是否可单步：引用的产出型变量须已在 global_vars 有值，否则返回缺失项。"""
@@ -319,6 +434,8 @@ class DebugService:
         ctx.active_task_id = None
         ctx.active_run_type = ""
         ctx.active_node_id = ""
+        ctx.active_config_hashes = {}
+        ctx.active_debug_snapshot = {}
         ctx.save(
             update_fields=[
                 "status",
@@ -327,6 +444,8 @@ class DebugService:
                 "active_task_id",
                 "active_run_type",
                 "active_node_id",
+                "active_config_hashes",
+                "active_debug_snapshot",
             ]
         )
 
@@ -356,6 +475,8 @@ class DebugService:
             active_task_id=None,
             active_run_type="",
             active_node_id="",
+            active_config_hashes={},
+            active_debug_snapshot={},
         )
         if not reclaimed:
             return False
@@ -379,12 +500,27 @@ class DebugService:
         ctx.refresh_from_db()
         return True
 
-    def reset_run_results(self, ctx: DebugContext, node_ids=None):
+    @transaction.atomic
+    def reset_run_results(self, ctx: DebugContext, node_ids=None, update_snapshot=True):
         """清运行结果，保留 mock 配置；node_ids 为 None 时全量。"""
+        # 与存量回填使用相同锁顺序；重置不能使用等待锁之前读取的旧快照。
+        current = DebugContext.objects.select_for_update().get(pk=ctx.pk)
+        ctx.debug_snapshot = current.debug_snapshot
         qs = DebugNodeState.objects.filter(debug_context=ctx)
         if node_ids is not None:
             qs = qs.filter(node_id__in=node_ids)
-        reset_ids = list(qs.values_list("node_id", flat=True))
+        states = list(qs)
+        reset_ids = [state.node_id for state in states]
+        # 旧版已完成结果在清空状态、耗时前保留执行依据；新节点的初始化指纹不升级。
+        baselines = []
+        for state in states:
+            if has_execution_baseline(state.debug_config_hash, state.status, state.duration_ms):
+                baseline = executed_config_hash(state.debug_config_hash)
+                if baseline != state.debug_config_hash:
+                    state.debug_config_hash = baseline
+                    baselines.append(state)
+        if baselines:
+            DebugNodeState.objects.bulk_update(baselines, ["debug_config_hash"])
         qs.update(
             status="not_run",
             waiting_reason="",
@@ -395,6 +531,25 @@ class DebugService:
             log_ref={},
             last_run_at=None,
         )
+        if update_snapshot and (ctx.debug_snapshot or node_ids is None):
+            if node_ids is None:
+                ctx.debug_snapshot = {}
+            else:
+                for node in ctx.debug_snapshot["nodes"]:
+                    if node["node_id"] in node_ids:
+                        if has_execution_baseline(node.get("_config_hash"), node["status"], node.get("duration_ms")):
+                            node["_config_hash"] = executed_config_hash(node.get("_config_hash"))
+                        node.update(
+                            status="not_run",
+                            waiting_reason=None,
+                            inputs={},
+                            outputs={},
+                            duration_ms=None,
+                            error_detail=None,
+                            log_ref=None,
+                            last_run_at=None,
+                        )
+            ctx.save(update_fields=["debug_snapshot"])
         return reset_ids
 
     def materialize_mock_data(self, ctx: DebugContext):
@@ -420,20 +575,25 @@ class DebugService:
 
         # task_id 在 create 成功后才赋值；失败兜底据此判断是否需要清理孤儿任务
         task_id = None
+        previous_snapshot = copy.deepcopy(ctx.debug_snapshot)
         try:
             with transaction.atomic():
-                # M-2：每次全局运行都从干净状态开始，故先重置；若后续 create 失败，
-                # 这些被清空的历史结果是预期被丢弃的（设计如此）。
-                self.reset_run_results(ctx, node_ids=None)
+                # 当前控制态从干净状态开始；独立结果快照待任务成功启动后再替换。
+                self.reset_run_results(ctx, node_ids=None, update_snapshot=False)
                 ctx.global_vars = dict(inputs or {})
                 ctx.last_inputs = dict(inputs or {})
                 self._refresh_tree_fingerprint(ctx)
-                ctx.save(update_fields=["global_vars", "last_inputs"])
+                # 仅冻结运行采用的配置，未执行到的节点不能更新最近调试基准。
+                ctx.active_config_hashes = compute_debug_config_hashes(self.pipeline_tree)
+                ctx.save(update_fields=["global_vars", "last_inputs", "active_config_hashes"])
+                self._freeze_debug_tree(ctx, operator)
 
             template = Template.objects.filter(id=self.template_id).first()
+            tenant_id = ensure_space_tenant(self.request, template.space_id if template else self.space_id)
             create_data = {
                 "template_id": self.template_id,
                 "space_id": self.space_id,
+                "tenant_id": tenant_id,
                 "scope_type": template.scope_type if template else None,
                 "scope_value": template.scope_value if template else None,
                 "pipeline_tree": self.pipeline_tree,
@@ -453,18 +613,12 @@ class DebugService:
                 )
                 raise DebugStateError(message)
             task_id = create_result["data"]["id"]
-            ctx.active_task_id = task_id
-            ctx.active_run_type = "global"
-            ctx.active_node_id = ""
             ctx.last_task_id = task_id
             ctx.last_run_type = "global"
             ctx.last_run_status = "running"
             ctx.last_error_detail = {}
             ctx.save(
                 update_fields=[
-                    "active_task_id",
-                    "active_run_type",
-                    "active_node_id",
                     "last_task_id",
                     "last_run_type",
                     "last_run_status",
@@ -485,6 +639,12 @@ class DebugService:
                 ctx.last_error_detail = {"type": "start", "message": message, "task_id": task_id}
                 ctx.save(update_fields=["last_run_status", "last_error_detail"])
                 raise DebugStateError(message)
+            with transaction.atomic():
+                self._capture_debug_snapshot(ctx, operator)
+                ctx.active_task_id = task_id
+                ctx.active_run_type = "global"
+                ctx.active_node_id = ""
+                ctx.save(update_fields=["active_task_id", "active_run_type", "active_node_id"])
             return {"task_id": task_id, "status": "running"}
         except DebugConflictError:
             # 理论上不会在持锁后再次发生并发冲突；直接抛出，不释放他人持有的锁
@@ -509,6 +669,8 @@ class DebugService:
                     )
                 ctx.active_task_id = None
                 ctx.save(update_fields=["active_task_id"])
+            ctx.debug_snapshot = previous_snapshot
+            ctx.save(update_fields=["debug_snapshot"])
             self._release_lock(ctx, status="idle")
             raise
 
@@ -575,6 +737,14 @@ class DebugService:
 
     def sync_from_debug_task(self, ctx: DebugContext):
         """惰性回写真实调试任务；全局和单步共用同一条状态生命周期。"""
+        # 串行化同一上下文的轮询及新运行，避免旧轮询覆盖新快照或提前释放新运行的锁。
+        with transaction.atomic():
+            current = DebugContext.objects.select_for_update().get(pk=ctx.pk)
+            self._sync_from_debug_task(current)
+        ctx.refresh_from_db()
+
+    def _sync_from_debug_task(self, ctx: DebugContext):
+        """调用方持有上下文行锁，运行结果使用被冻结的流程解释。"""
         # 单节点终止由 terminate() 在 forced_fail 返回后立即重置；期间不读取引擎 FAILED，
         # 避免轮询抢先把节点回写为失败并释放调试锁。
         if ctx.status == "terminating" and ctx.active_node_id:
@@ -600,12 +770,20 @@ class DebugService:
         if not id_map_resp.get("result"):
             return
         id_map = id_map_resp.get("data", {})
-        acts_outputs = self._acts_outputs()
+        active = ctx.active_debug_snapshot or {}
+        run_svc = DebugService(
+            self.template_id, space_id=self.space_id, pipeline_tree=active.get("pipeline_tree") or self.pipeline_tree
+        )
+        run_nodes = debug_nodes(run_svc.pipeline_tree)
+        acts_outputs = run_svc._acts_outputs()
         runtime_to_template = {runtime_id: tpl_node_id for tpl_node_id, runtime_id in id_map.items()}
         runtime_errors = {}
         observed_statuses = []
+        snapshot_states = []
 
         for tpl_node_id, runtime_id in id_map.items():
+            if active and tpl_node_id not in active["node_ids"]:
+                continue
             ns = DebugNodeState.objects.filter(debug_context=ctx, node_id=tpl_node_id).first()
             if ns is None:
                 continue
@@ -618,6 +796,16 @@ class DebugService:
             ns.waiting_reason = waiting_reason
             observed_statuses.append(ns.status)
             ns.duration_ms = int((child.get("elapsed_time") or 0) * 1000)
+            # 以本轮引擎状态确认节点已开始执行，等待回调也已采用本次配置。
+            # 不能使用 ns.status：单步任务创建时会先写 running，尚不代表引擎已执行。
+            if node_status in ("running", "waiting", "finished", "failed"):
+                run_config_hash = (ctx.active_config_hashes or {}).get(tpl_node_id)
+                if run_config_hash:
+                    # 不使用当前草稿：调试运行期间可能已经保存了新配置。
+                    ns.debug_config_hash = executed_config_hash(run_config_hash)
+                    # 旧实例启动的任务没有名称快照，不能拿当前草稿补造历史。
+                    if active:
+                        ns.debug_node_name = run_nodes[tpl_node_id].get("name", "")
             if ns.status in ("finished", "failed"):
                 detail = client.get_task_node_detail(
                     task_id,
@@ -625,13 +813,16 @@ class DebugService:
                     data={"include_data": True, "include_loop_outputs": True},
                 )
                 ddata = detail.get("data", {}) if detail.get("result") else {}
+                # 使用 Engine 已渲染、脱敏后的执行输入，不以当前草稿替代历史参数。
+                if isinstance(ddata.get("inputs"), dict):
+                    ns.inputs = copy.deepcopy(ddata["inputs"])
                 version = ddata.get("version") or ddata.get("history_id") or "v1"
                 ns.log_ref = {"instance_id": task_id, "node_id": runtime_id, "version": version}
                 outputs = {o["key"]: o["value"] for o in ddata.get("outputs", []) if isinstance(o, dict) and "key" in o}
                 if ns.status == "finished":
-                    if self._is_debuggable_gateway(tpl_node_id):
+                    if run_svc._is_debuggable_gateway(tpl_node_id):
                         try:
-                            ns.outputs = evaluate_gateway(self.pipeline_tree, tpl_node_id, ctx.global_vars or {})
+                            ns.outputs = evaluate_gateway(run_svc.pipeline_tree, tpl_node_id, ctx.global_vars or {})
                         except GatewayEvaluationError as error:
                             logger.warning(
                                 "[debug] sync gateway selected flows failed, template_id=%s, node_id=%s, error=%s",
@@ -652,9 +843,9 @@ class DebugService:
                 else:
                     message = ddata.get("ex_data") or "step failed"
                     runtime_errors[runtime_id] = message
-                    if self._is_debuggable_gateway(tpl_node_id):
+                    if run_svc._is_debuggable_gateway(tpl_node_id):
                         try:
-                            gateway_result = evaluate_gateway(self.pipeline_tree, tpl_node_id, ctx.global_vars or {})
+                            gateway_result = evaluate_gateway(run_svc.pipeline_tree, tpl_node_id, ctx.global_vars or {})
                             ns.outputs = gateway_result
                         except GatewayEvaluationError as error:
                             ns.outputs = {
@@ -665,6 +856,9 @@ class DebugService:
                         ns.outputs = {}
                     ns.error_detail = {"type": "runtime", "message": message}
             ns.save()
+            snapshot_states.append(ns)
+
+        self._update_snapshot_results(ctx, snapshot_states)
 
         engine_state = data.get("state")
         active_child_statuses = []
@@ -744,7 +938,7 @@ class DebugService:
         """
         ctx = self.get_or_create_context()
         if ctx.status == "idle" or not ctx.active_task_id:
-            raise DebugStateError("当前没有运行中的调试")
+            raise DebugStateError("当前没有调试中的任务")
         active_task_id = ctx.active_task_id
         previous_active_node_id = ctx.active_node_id
         ctx.status = "terminating"
@@ -901,50 +1095,58 @@ class DebugService:
         return {"global_vars": ctx.global_vars}
 
     def node_mock(self, node_id, enable=True, mock_result="success", mock_outputs=None, mock_error="") -> dict:
-        """节点 mock 纯配置：只改 execution_mode 与 mock_* 预设，不改运行状态（评审 #3）。"""
-        ctx = self.sync_node_states()
+        """保存 Mock 预设；从 Mock 切回真实执行时，一并重置本节点结果和产出变量。"""
+        ctx = self.get_or_create_context()
+        # 回收会调用引擎撤销任务，必须先提交回收结果，不能被后续配置失败回滚。
         if ctx.status != "idle" and not self._reclaim_stale_lock(ctx):
             raise DebugConflictError("调试运行中，禁止配置 mock")
-        try:
-            ns = DebugNodeState.objects.get(debug_context=ctx, node_id=node_id)
-        except DebugNodeState.DoesNotExist:
-            raise DebugStateError({"detail": "节点不存在", "node_id": node_id})
-        if self._is_gateway(node_id):
-            message = "条件网关不支持 Mock" if self._is_debuggable_gateway(node_id) else "网关节点不支持 Mock"
-            raise DebugStateError(message)
-        if enable:
-            ns.execution_mode = "mock"
-            ns.mock_result = mock_result
-            if mock_result == "success":
-                ns.mock_outputs = mock_outputs or {}
-                ns.mock_error = ""
-                ns.save()
-                # 配置成功输出即回写全局变量，便于下游立即单步消费；不改 status/outputs
-                self._apply_outputs_to_global_vars(ctx, node_id, ns.mock_outputs)
-            else:
-                ns.mock_error = mock_error or "mock failed"
-                ns.save()
-        else:
-            # M-3：关闭 mock 仅切回 real 并保留 mock_* 预设；此前回写的 global_vars 不回滚（设计如此，
-            # 便于用户来回切换而不丢已消费的上游产出）。
-            ns.execution_mode = "real"
-            ns.save(update_fields=["execution_mode"])
-        ctx.refresh_from_db()
-        return {"node_id": node_id, "execution_mode": ns.execution_mode, "updated_global_vars": ctx.global_vars}
+        with transaction.atomic():
+            # 与任务启动及结果同步串行，避免检查空闲后又有新运行启动，或取消请求重复清理新结果。
+            ctx = DebugContext.objects.select_for_update().get(pk=ctx.pk)
+            if ctx.status != "idle":
+                raise DebugConflictError("调试运行中，禁止配置 mock")
+            self.sync_node_states()
+            try:
+                ns = DebugNodeState.objects.get(debug_context=ctx, node_id=node_id)
+            except DebugNodeState.DoesNotExist:
+                raise DebugStateError({"detail": "节点不存在", "node_id": node_id})
+            if self._is_gateway(node_id):
+                message = "条件网关不支持 Mock" if self._is_debuggable_gateway(node_id) else "网关节点不支持 Mock"
+                raise DebugStateError(message)
+            if enable:
+                ns.execution_mode = "mock"
+                ns.mock_result = mock_result
+                if mock_result == "success":
+                    ns.mock_outputs = mock_outputs or {}
+                    ns.mock_error = ""
+                    ns.save()
+                    # 配置成功输出即回写全局变量，便于下游立即单步消费；不改 status/outputs
+                    self._apply_outputs_to_global_vars(ctx, node_id, ns.mock_outputs)
+                else:
+                    ns.mock_error = mock_error or "mock failed"
+                    ns.save()
+            elif ns.execution_mode == "mock":
+                # 取消即使本节点结果失效；保留预设和其他节点历史，不回滚到旧的全局调试结果。
+                ns.execution_mode = "real"
+                ns.save(update_fields=["execution_mode"])
+                self.reset_run_results(ctx, node_ids=[node_id])
+                for node in (ctx.debug_snapshot or {}).get("nodes", []):
+                    if node["node_id"] == node_id:
+                        # 本节点结果已清空，未执行的结果行不应继续显示上次 Mock 执行标记。
+                        node["execution_mode"] = "real"
+                # 按节点绑定清理全部产出，包括未出现在最新 Mock 预设中的旧值。
+                # 依赖检查以键是否存在为准，必须删除而非置空。
+                for var_key in self._acts_outputs().get(node_id, {}).values():
+                    ctx.global_vars.pop(var_key, None)
+                ctx.save(update_fields=["global_vars", "debug_snapshot"])
+            ctx.refresh_from_db()
+            return {"node_id": node_id, "execution_mode": ns.execution_mode, "updated_global_vars": ctx.global_vars}
 
-    def step_run(
-        self,
-        node_id,
-        operator,
-        mode=None,
-        input_overrides=None,
-        mock_result="success",
-        mock_outputs=None,
-        mock_error="",
-    ) -> dict:
-        """单步执行单个节点：mock 模式直出，real 模式经引擎跑微型任务。"""
-        ctx = self.sync_node_states()
-        if ctx.status != "idle" and not self._reclaim_stale_lock(ctx):
+    @transaction.atomic
+    def _prepare_step_run(self, ctx, node_id, operator, mode, input_overrides):
+        """锁定最新上下文后检查模式和依赖，并在同一事务中取得执行锁。"""
+        ctx = DebugContext.objects.select_for_update().get(pk=ctx.pk)
+        if ctx.status != "idle":
             raise DebugConflictError("模板正在被 {} 调试".format(ctx.locked_by or "其他用户"))
         try:
             ns = DebugNodeState.objects.get(debug_context=ctx, node_id=node_id)
@@ -966,23 +1168,55 @@ class DebugService:
         if self._is_debuggable_gateway(node_id):
             if effective_mode == "mock":
                 raise DebugStateError("条件网关不支持 Mock")
-            return self._step_run_gateway(ctx, ns, operator, input_overrides)
-        if effective_mode == "mock":
-            return self._step_run_mock(ctx, ns, mock_result, mock_outputs, mock_error)
-        return self._step_run_real(ctx, ns, operator, input_overrides)
 
-    def _step_run_gateway(self, ctx, ns, operator, input_overrides):
         values = dict(ctx.global_vars or {}) if input_overrides is None else dict(input_overrides)
-        missing = gateway_missing_vars(self.pipeline_tree, ns.node_id, values)
-        if missing:
+        can_step, missing = True, []
+        if self._is_debuggable_gateway(node_id):
+            missing = gateway_missing_vars(self.pipeline_tree, node_id, values)
+            can_step = not missing
+        elif effective_mode != "mock" and input_overrides is None:
+            can_step, missing = self.compute_can_step(ctx, node_id)
+        if not can_step:
+            # 依赖不足时不修改执行状态，也不触达引擎。
             raise DebugStateError({"detail": "依赖未满足", "missing_vars": missing})
-
         self._acquire_lock(ctx, operator)
+        return ctx, ns, effective_mode, values
+
+    def step_run(
+        self,
+        node_id,
+        operator,
+        mode=None,
+        input_overrides=None,
+        mock_result="success",
+        mock_outputs=None,
+        mock_error="",
+    ) -> dict:
+        """单步执行单个节点：mock 模式直出，real 模式经引擎跑微型任务。"""
+        ctx = self.sync_node_states()
+        if ctx.status != "idle" and not self._reclaim_stale_lock(ctx):
+            raise DebugConflictError("模板正在被 {} 调试".format(ctx.locked_by or "其他用户"))
+        ctx, ns, effective_mode, values = self._prepare_step_run(ctx, node_id, operator, mode, input_overrides)
+        if self._is_debuggable_gateway(node_id):
+            return self._step_run_gateway(ctx, ns, operator, values)
+        if effective_mode == "mock":
+            try:
+                self._freeze_debug_tree(ctx, operator, node_id, execution_mode="mock")
+                response = self._step_run_mock(ctx, ns, mock_result, mock_outputs, mock_error)
+                self._capture_debug_snapshot(ctx, operator, node_id, execution_mode="mock")
+                return response
+            finally:
+                self._release_lock(ctx, status="idle")
+        return self._step_run_real(ctx, ns, operator, values)
+
+    def _step_run_gateway(self, ctx, ns, operator, values):
         started_at = time.monotonic()
         try:
+            self._freeze_debug_tree(ctx, operator, ns.node_id, execution_mode="real")
             ns.execution_mode = "real"
             ns.status = "running"
             ns.waiting_reason = ""
+            ns.inputs = {}
             ns.outputs = {}
             ns.error_detail = {}
             ns.log_ref = {}
@@ -1021,7 +1255,10 @@ class DebugService:
                 }
 
             ns.duration_ms = int((time.monotonic() - started_at) * 1000)
+            ns.debug_config_hash = executed_config_hash(compute_debug_config_hashes(self.pipeline_tree)[ns.node_id])
+            ns.debug_node_name = debug_nodes(self.pipeline_tree)[ns.node_id].get("name", "")
             ns.save()
+            self._capture_debug_snapshot(ctx, operator, ns.node_id, execution_mode="real")
             ctx.last_run_type = "step"
             ctx.save(update_fields=["last_run_type", "last_run_status", "last_error_detail"])
             return response
@@ -1029,7 +1266,12 @@ class DebugService:
             self._release_lock(ctx, status="idle")
 
     def _step_run_mock(self, ctx, ns, mock_result, mock_outputs, mock_error):
+        # Mock 同样是一次实际调试；纯 Mock 配置接口不更新此基准。
+        ns.debug_config_hash = executed_config_hash(compute_debug_config_hashes(self.pipeline_tree)[ns.node_id])
+        ns.debug_node_name = debug_nodes(self.pipeline_tree)[ns.node_id].get("name", "")
         ns.log_ref = {}
+        # 本地 Mock 不经过引擎，没有真实执行输入；不能沿用上一轮 real 参数。
+        ns.inputs = {}
         ns.waiting_reason = ""
         ns.duration_ms = 0  # mock 不经引擎，耗时记 0
         ns.last_run_at = timezone.now()
@@ -1062,31 +1304,24 @@ class DebugService:
             "log_ref": None,
         }
 
-    def _step_run_real(self, ctx, ns, operator, input_overrides):
+    def _step_run_real(self, ctx, ns, operator, var_values):
         from bkflow.template.debug.pipeline_builder import (
             build_single_node_pipeline_tree,
         )
 
-        # 依赖门控放在抢锁前：被阻断的调用不应改动状态或触达引擎（I-1）
-        if input_overrides is None:
-            can, missing = self.compute_can_step(ctx, ns.node_id)
-            if not can:
-                raise DebugStateError({"detail": "依赖未满足", "missing_vars": missing})
-            var_values = dict(ctx.global_vars or {})
-        else:
-            var_values = dict(input_overrides)
-
-        # real 单步与全局调试共用 active task 生命周期，结果由 context 轮询同步。
-        self._acquire_lock(ctx, operator)
+        # _prepare_step_run 已提交执行锁；引擎调用不占用数据库事务及行锁。
         client = self._task_client()
         task_id = None
         try:
+            self._freeze_debug_tree(ctx, operator, ns.node_id, execution_mode="real")
             mini_tree = build_single_node_pipeline_tree(self.pipeline_tree, ns.node_id, var_values)
             template = Template.objects.filter(id=self.template_id).first()
+            tenant_id = ensure_space_tenant(self.request, template.space_id if template else self.space_id)
             create_result = client.create_task(
                 {
                     "template_id": self.template_id,
                     "space_id": self.space_id,
+                    "tenant_id": tenant_id,
                     "scope_type": template.scope_type if template else None,
                     "scope_value": template.scope_value if template else None,
                     "pipeline_tree": mini_tree,
@@ -1104,9 +1339,13 @@ class DebugService:
             if not runtime_id:
                 raise DebugStateError("node id map missing")
 
+            # 先保留旧版已完成结果的执行依据，避免启动失败或尚未取得引擎状态时丢失。
+            if has_execution_baseline(ns.debug_config_hash, ns.status, ns.duration_ms):
+                ns.debug_config_hash = executed_config_hash(ns.debug_config_hash)
             ns.status = "running"
             ns.waiting_reason = ""
             ns.duration_ms = None
+            ns.inputs = {}
             ns.outputs = {}
             ns.error_detail = {}
             ns.log_ref = {"instance_id": task_id, "node_id": runtime_id, "version": "v1"}
@@ -1114,8 +1353,10 @@ class DebugService:
             ns.save(
                 update_fields=[
                     "status",
+                    "debug_config_hash",
                     "waiting_reason",
                     "duration_ms",
+                    "inputs",
                     "outputs",
                     "error_detail",
                     "log_ref",
@@ -1127,6 +1368,7 @@ class DebugService:
             if not start_result.get("result"):  # I-2：启动失败必须收敛，否则会空轮询到超时
                 raise DebugStateError(start_result.get("message", "start step task failed"))
 
+            self._capture_debug_snapshot(ctx, operator, ns.node_id, execution_mode="real")
             ctx.active_task_id = task_id
             ctx.active_run_type = "step"
             ctx.active_node_id = ns.node_id
@@ -1134,6 +1376,7 @@ class DebugService:
             ctx.last_run_type = "step"
             ctx.last_run_status = "running"
             ctx.last_error_detail = {}
+            ctx.active_config_hashes = {ns.node_id: compute_debug_config_hashes(self.pipeline_tree)[ns.node_id]}
             ctx.save(
                 update_fields=[
                     "active_task_id",
@@ -1143,6 +1386,7 @@ class DebugService:
                     "last_run_type",
                     "last_run_status",
                     "last_error_detail",
+                    "active_config_hashes",
                 ]
             )
             return {

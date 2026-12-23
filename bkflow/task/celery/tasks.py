@@ -149,7 +149,8 @@ def auto_retry_node(taskflow_id, root_pipeline_id, node_id, retry_times):
 
 
 @current_app.task
-def send_task_message(task_id, node_id, msg_type):
+def send_task_message(task_id, msg_type, node_id=None):
+    """发送任务通知和 Webhook，兼容升级前未携带节点 ID 的队列消息。"""
     try:
         task_instance = TaskInstance.objects.get(instance_id=task_id)
         send_task_instance_message(task_instance, msg_type)
@@ -283,6 +284,13 @@ def bkflow_periodic_task_start(*args, **kwargs):
         template = interface_client.get_template_data(
             template_id=periodic_task.template_id, data={"space_id": periodic_task.config["space_id"]}
         )
+        # 模板仅存在草稿版本、没有正式版本时，接口返回空，此时不执行任务
+        if not template or not template.get("data"):
+            logger.warning(
+                "[bkflow_periodic_task_start] template(%s) has no published version (draft only), skip",
+                periodic_task.template_id,
+            )
+            return
         periodic_task.config["pipeline_tree"] = template["data"]["pipeline_tree"]
 
         task_data = {
@@ -293,6 +301,13 @@ def bkflow_periodic_task_start(*args, **kwargs):
             "trigger_method": TaskTriggerMethod.timing.name,
             **periodic_task.config,
         }
+        if settings.ENABLE_MULTI_TENANT_MODE and not task_data.get("tenant_id"):
+            space_info = interface_client.get_space_infos(
+                data={"space_id": task_data["space_id"], "include_tenant": "1"}
+            )
+            if not space_info.get("result") or not space_info.get("data", {}).get("tenant_id"):
+                raise ValidationError("历史周期任务缺少租户，请先完成空间和周期任务租户回填")
+            task_data["tenant_id"] = space_info["data"]["tenant_id"]
         serializer = CreateTaskInstanceSerializer(data=task_data)
         serializer.is_valid(raise_exception=True)
         validated_data = serializer.validated_data

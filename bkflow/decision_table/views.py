@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -17,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import logging
 
 from bkflow_dmn.api import decide_single_table
@@ -37,6 +37,7 @@ from bkflow.decision_table.serializers import (
 )
 from bkflow.decision_table.table_parser import DecisionTableParser
 from bkflow.space.permissions import SpaceSuperuserPermission
+from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.mixins import BKFLOWCommonMixin
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
 from bkflow.utils.views import AdminModelViewSet, UserModelViewSet
@@ -62,7 +63,8 @@ class AdminDecisionTableFilterSet(FilterSet):
 
 
 @method_decorator(login_exempt, name="dispatch")
-class DecisionTableInternalViewSet(AdminModelViewSet):
+class DecisionTableInternalViewSet(TenantScopeMixin, AdminModelViewSet):
+    tenant_internal_api = True
     queryset = DecisionTable.objects.filter(is_deleted=False)
     serializer_class = DecisionTableSerializer
     permission_classes = [AdminPermission | AppInternalPermission]
@@ -78,13 +80,18 @@ class DecisionTableFilterSet(FilterSet):
 
 
 class DecisionTableViewSet(
-    BKFLOWCommonMixin, UserModelViewSet, mixins.ListModelMixin, mixins.DestroyModelMixin, mixins.CreateModelMixin
+    TenantScopeMixin,
+    BKFLOWCommonMixin,
+    UserModelViewSet,
+    mixins.ListModelMixin,
+    mixins.DestroyModelMixin,
+    mixins.CreateModelMixin,
 ):
     queryset = DecisionTable.objects.filter(is_deleted=False)
     serializer_class = DecisionTableSerializer
     permission_classes = [DecisionTableUserPermission | AdminPermission | SpaceSuperuserPermission]
     filter_backends = [DjangoFilterBackend]
-    filter_class = DecisionTableFilterSet
+    filterset_class = DecisionTableFilterSet
 
     def _check_before_operation(self):
         decision_table = self.get_object()
@@ -158,4 +165,4 @@ class DecisionTableViewSet(
 
 class DecisionTableAdminViewSet(DecisionTableViewSet):
     permission_classes = [SpaceSuperuserPermission | AdminPermission]
-    filter_class = AdminDecisionTableFilterSet
+    filterset_class = AdminDecisionTableFilterSet

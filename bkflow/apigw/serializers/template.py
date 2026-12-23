@@ -16,20 +16,30 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import logging
 
 from django.db.models import Q
-from django.utils.translation import ugettext_lazy as _
-from pipeline.validators import validate_pipeline_tree
+from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
-from bkflow.constants import MAX_LEN_OF_TEMPLATE_NAME, USER_NAME_MAX_LENGTH
+from bkflow.constants import (
+    MAX_LEN_OF_TEMPLATE_NAME,
+    USER_NAME_MAX_LENGTH,
+    ValidateType,
+)
 from bkflow.exceptions import ValidationError
 from bkflow.label.models import Label
-from bkflow.space.configs import GatewayExpressionConfig, TemplateTriggerConfig
+from bkflow.pipeline_validate.handler import ValidatorHandler
+from bkflow.space.configs import (
+    FlowVersioning,
+    GatewayExpressionConfig,
+    TemplateTriggerConfig,
+)
 from bkflow.space.models import Space, SpaceConfig
 from bkflow.template.models import Template, Trigger
 from bkflow.template.serializers.trigger import TriggerSerializer
+from bkflow.template.tenant import validate_template_references
 from bkflow.template.utils import validate_pipeline_tree_gateway_expression
 
 logger = logging.getLogger("root")
@@ -89,6 +99,8 @@ class CreateTemplateSerializer(serializers.Serializer):
 
         scope_type = attrs.get("scope_type")
         scope_value = attrs.get("scope_value")
+        auto_release = attrs.get("auto_release")
+        space_id = self.context.get("space_id")
 
         if (scope_type is not None) != (scope_value is not None):
             raise serializers.ValidationError(_("作用域类型和作用域值必须同时填写，或同时不填写"))
@@ -106,10 +118,12 @@ class CreateTemplateSerializer(serializers.Serializer):
                 )
 
         pipeline_tree = attrs.get("pipeline_tree")
-
-        if pipeline_tree:
+        validate_config = SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true"
+        # 草稿态保存（开启版本管理 且 未自动发布）跳过 pipeline 校验，
+        is_draft_save = validate_config and not auto_release
+        if pipeline_tree and not is_draft_save:
             try:
-                validate_pipeline_tree(pipeline_tree, cycle_tolerate=True)
+                ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TEMPLATE)
             except Exception as e:
                 logger.exception(f"CreateTemplateSerializer pipeline validate error, err = {e}")
                 raise serializers.ValidationError(_(f"参数校验失败，pipeline校验不通过, err={e}"))
@@ -118,6 +132,8 @@ class CreateTemplateSerializer(serializers.Serializer):
         if not creator and not self.context.get("request").user.username:
             raise serializers.ValidationError(_("网关用户和creator都为空，请检查"))
 
+        if pipeline_tree:
+            validate_template_references(self.context.get("space_id"), pipeline_tree)
         _validate_template_label_ids(attrs.get("label_ids") or [], self.context.get("space_id"))
 
         return attrs
@@ -169,6 +185,7 @@ class UpdateTemplateSerializer(serializers.Serializer):
     webhook_configs = serializers.JSONField(help_text="webhook配置", required=False)
     enable_webhook = serializers.BooleanField(help_text="是否启用webhook", required=False)
     triggers = TriggerSerializer(many=True, required=False, allow_null=True)
+    draft_operation = serializers.CharField(help_text="草稿操作", required=False)
 
     def validate_triggers(self, triggers):
         space_id = self.context["space_id"]
@@ -181,6 +198,8 @@ class UpdateTemplateSerializer(serializers.Serializer):
         operator = attrs.get("operator")
         scope_type = attrs.get("scope_type")
         scope_value = attrs.get("scope_value")
+        auto_release = attrs.get("auto_release")
+        space_id = self.context.get("space_id")
 
         if (scope_type is not None) != (scope_value is not None):
             raise serializers.ValidationError(_("作用域类型和作用域值必须同时填写，或同时不填写"))
@@ -190,11 +209,15 @@ class UpdateTemplateSerializer(serializers.Serializer):
 
         pipeline_tree = attrs.get("pipeline_tree")
 
-        if pipeline_tree:
+        validate_config = SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true"
+
+        # 草稿态保存（开启版本管理 且 未自动发布）跳过 pipeline 校验，
+        is_draft_save = validate_config and not auto_release
+        if pipeline_tree and not is_draft_save:
             try:
-                validate_pipeline_tree(pipeline_tree, cycle_tolerate=True)
+                ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TEMPLATE)
             except Exception as e:
-                logger.exception(f"CreateTemplateSerializer pipeline validate error, err = {e}")
+                logger.exception(f"UpdateTemplateSerializer pipeline validate error, err = {e}")
                 raise serializers.ValidationError(_(f"参数校验失败，pipeline校验不通过, err={e}"))
 
             space_id = self.context.get("space_id")
@@ -206,6 +229,9 @@ class UpdateTemplateSerializer(serializers.Serializer):
 
         if "label_ids" in attrs:
             _validate_template_label_ids(attrs.get("label_ids") or [], self.context.get("space_id"))
+
+        if pipeline_tree:
+            validate_template_references(self.context.get("space_id"), pipeline_tree)
 
         return attrs
 

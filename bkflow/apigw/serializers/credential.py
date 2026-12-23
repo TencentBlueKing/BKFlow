@@ -16,7 +16,8 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
-from django.utils.translation import ugettext_lazy as _
+
+from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from bkflow.space.credential import CredentialDispatcher
@@ -26,8 +27,8 @@ from bkflow.space.serializers import CredentialScopeSerializer
 
 
 class CredentialSerializer(serializers.ModelSerializer):
-    create_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
-    update_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    create_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z")
+    update_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S %z")
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

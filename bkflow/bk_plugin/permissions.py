@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -26,6 +25,6 @@ from bkflow.bk_plugin.models import BKPlugin
 class BKPluginManagerPermission(permissions.BasePermission):
     def has_object_permission(self, request, view, obj):
         plugin = BKPlugin.objects.filter(code=obj.code).first()
-        if not plugin or request.user.username not in plugin.managers:
+        if not plugin or not isinstance(plugin.managers, list) or request.user.username not in plugin.managers:
             return False
         return True

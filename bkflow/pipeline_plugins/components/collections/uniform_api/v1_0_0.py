@@ -16,8 +16,9 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from django.conf import settings
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.component import Component
 from pipeline.core.flow.io import IntItemSchema, ObjectItemSchema
 
@@ -27,6 +28,7 @@ from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
 from bkflow.pipeline_plugins.utils import convert_dict_value
 from bkflow.utils.api_client import HttpRequestResult
 from bkflow.utils.handlers import handle_plain_log
+from bkflow.utils.tenant import get_task_tenant_id
 
 __group_name__ = _("蓝鲸服务(BK)")
 
@@ -108,7 +110,13 @@ class UniformAPIService(BKFlowBaseService):
             app_code, app_secret = settings.APP_CODE, settings.SECRET_KEY
 
         client = UniformAPIClient()
-        headers = client.gen_default_apigw_header(app_code=app_code, app_secret=app_secret, username=operator)
+        extra_headers = {"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)} if settings.ENABLE_MULTI_TENANT_MODE else {}
+        headers = client.gen_default_apigw_header(
+            app_code=app_code,
+            app_secret=app_secret,
+            username=operator,
+            headers=extra_headers,
+        )
         try:
             request_result: HttpRequestResult = client.request(
                 url=url, method=method, data=api_data, headers=headers, timeout=timeout

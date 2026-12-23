@@ -31,6 +31,7 @@ from webhook.utils import process_sensitive_info
 from bkflow.constants import WebhookEventType, WebhookScopeType
 from bkflow.utils.dates import format_datetime
 from bkflow.utils.local import thread_local
+from bkflow.utils.validate import OutboundCallbackValidator
 
 logger = logging.getLogger("root")
 
@@ -97,6 +98,18 @@ def clear_scope_webhooks(scope_code: list):
 
 
 def apply_webhook_configs(webhook_configs, scope_code):
+    endpoint = webhook_configs.get("endpoint")
+    if getattr(settings, "ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK", True):
+        # 已存在的同 scope 同 endpoint 允许继续保存，避免升级后无法重新发布存量模板；
+        # 新地址或地址变更仍走域名/安全 IP 校验。
+        existing = WebhookModel.objects.filter(
+            scope_type=WebhookScopeType.TEMPLATE.value, scope_code=str(scope_code)
+        ).first()
+        if not (existing and existing.endpoint == endpoint):
+            valid_url, _allowed_domains = OutboundCallbackValidator.validate(endpoint)
+            if not valid_url:
+                return {"result": False, "message": "webhook host is not allowed", "data": {}, "code": "500"}
+
     webhook_code = f"template_{scope_code}_webhook"
     webhook_name = f"template_{scope_code}_webhook"
     # 避免修改调用方传入的原始数据

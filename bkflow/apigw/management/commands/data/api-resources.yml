@@ -9,7 +9,49 @@ paths:
   /create_space:
     post:
       operationId: create_space
-      description: 创建空间
+      description: 创建独立租户空间；多租户开启时 tenant_id 必须与已认证应用本次请求租户一致，关闭时省略或空字符串使用 default。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, platform_url, app_code]
+              properties:
+                name:
+                  type: string
+                  maxLength: 32
+                platform_url:
+                  type: string
+                  format: uri
+                  maxLength: 256
+                app_code:
+                  type: string
+                  maxLength: 32
+                desc:
+                  type: string
+                  maxLength: 128
+                  nullable: true
+                tenant_id:
+                  type: string
+                  maxLength: 32
+                  description: 多租户开启时必填且须等于本次请求租户；关闭时省略或空字符串使用 default。
+                tenant_mode:
+                  type: string
+                  enum: [single]
+                  default: single
+                  description: 仅支持独立租户空间；全租户应用在每个租户分别创建空间。
+                config:
+                  type: object
+                  additionalProperties: true
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -40,13 +82,162 @@ paths:
       operationId: apply_token
       description: 申请token
       tags: []
-      responses:
+      responses: &apply_token_responses
         default:
           description: ''
           content:
             application/json:
               schema: {}
-      parameters:
+        '200':
+          description: HTTP 200 包含业务成功或原错误包装（result=false，code=400/500，data=null）。成功；返回形态取决于请求格式。相同用户、空间和完整授权集合才复用；grants 去重后仅一项可与旧格式请求复用同一票据，授权统一存于 TokenGrant，响应仍含 grants。旧格式请求不复用包含该项的多项票据；并发允许多张完整等价票据。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: true
+                  required:
+                  - result
+                  - data
+                  - code
+                  properties:
+                    result:
+                      type: boolean
+                      enum:
+                      - true
+                    code:
+                      type: integer
+                      enum:
+                      - 0
+                    trace_id:
+                      type: string
+                    data:
+                      oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required:
+                        - space_id
+                        - user
+                        - token
+                        - expired_time
+                        - resource_type
+                        - resource_id
+                        properties:
+                          space_id:
+                            type: integer
+                          user:
+                            type: string
+                          token:
+                            type: string
+                            minLength: 32
+                            maxLength: 32
+                          expired_time:
+                            type: string
+                            format: date-time
+                            description: 沿用申请响应的时间编码，例如2026-09-09T05:00:00Z
+                          resource_type:
+                            type: string
+                            enum:
+                            - TEMPLATE
+                            - TASK
+                            - SCOPE
+                          resource_id:
+                            type: string
+                        title: 旧响应：无permission_type或grants
+                      - type: object
+                        additionalProperties: false
+                        required:
+                        - space_id
+                        - user
+                        - token
+                        - expired_time
+                        - grants
+                        properties:
+                          space_id:
+                            type: integer
+                          user:
+                            type: string
+                          token:
+                            type: string
+                            minLength: 32
+                            maxLength: 32
+                          expired_time:
+                            type: string
+                            format: date-time
+                            description: 沿用申请响应的时间编码，例如2026-09-09T05:00:00Z
+                          grants:
+                            type: array
+                            minItems: 1
+                            maxItems: 32
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required:
+                              - resource_type
+                              - resource_id
+                              - permission_type
+                              properties:
+                                resource_type:
+                                  type: string
+                                  enum:
+                                  - TEMPLATE
+                                  - TASK
+                                  - SCOPE
+                                  description: LABEL 虽在模型 choices 中，但申请资源校验不支持签发
+                                resource_id:
+                                  type: string
+                                  maxLength: 32
+                                permission_type:
+                                  type: string
+                                  enum:
+                                  - VIEW
+                                  - EDIT
+                                  - OPERATE
+                                  - MOCK
+                                  description: 不新增资源与操作组合限制；FLOW_* 仅为展示标记，不接受签发
+                        title: 新响应：无顶层资源字段或内部摘要
+                - type: object
+                  additionalProperties: true
+                  required:
+                  - result
+                  - data
+                  - message
+                  - code
+                  properties:
+                    result:
+                      type: boolean
+                      enum:
+                      - false
+                    data:
+                      nullable: true
+                      enum:
+                      - null
+                      description: 沿用原错误包装，data为null
+                    message:
+                      type: string
+                    code:
+                      type: integer
+                      enum:
+                      - 400
+                      - 500
+                      description: 参数校验400，其他业务异常500；HTTP状态仍为200
+                    trace_id:
+                      type: string
+                  example:
+                    result: false
+                    message: '{"resource_type": "\u8be5\u5b57\u6bb5\u662f\u5fc5\u586b\u9879\u3002", "resource_id":
+                      "\u8be5\u5b57\u6bb5\u662f\u5fc5\u586b\u9879\u3002", "permission_type": "\u201cFLOW_INVALID\u201d
+                      \u4e0d\u662f\u5408\u6cd5\u9009\u9879\u3002"}'
+                    code: 400
+                    data: null
+      parameters: &apply_token_parameters
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -71,6 +262,136 @@ paths:
         descriptionEn: Apply a token
         enableWebsocket: false
         pluginConfigs: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: &apply_token_request_schema
+              type: object
+              additionalProperties: true
+              description: 顶层出现任意旧字段时优先旧格式并忽略grants，缺少旧字段报原必填错误。仅无旧字段且含grants时用新格式。TOKEN_COMPOSITE_ENABLED默认开启；未设置BKAPP_TOKEN_COMPOSITE_ENABLED时启用，显式配置仅字面量true（大小写不敏感）启用，1/0/false不启用。开关不影响已有组合票据消费。
+              oneOf:
+              - type: object
+                additionalProperties: true
+                required:
+                - resource_type
+                - resource_id
+                - permission_type
+                properties:
+                  resource_type:
+                    type: string
+                    enum:
+                    - TEMPLATE
+                    - TASK
+                    - SCOPE
+                    description: LABEL 虽在模型 choices 中，但申请资源校验不支持签发
+                  resource_id:
+                    description: 最长32位，按旧DRF规则转换为字符串；SCOPE为scope_type_scope_value且空间内须存在相同scope模板
+                    anyOf:
+                    - type: string
+                      minLength: 1
+                      maxLength: 32
+                    - type: number
+                  permission_type:
+                    type: string
+                    enum:
+                    - VIEW
+                    - EDIT
+                    - OPERATE
+                    - MOCK
+                    description: 不新增资源与操作组合限制；FLOW_* 仅为展示标记，不接受签发
+                title: 旧单项申请（额外grants忽略）
+              - type: object
+                additionalProperties: true
+                required:
+                - grants
+                not:
+                  anyOf:
+                  - required:
+                    - resource_type
+                  - required:
+                    - resource_id
+                  - required:
+                    - permission_type
+                properties:
+                  grants:
+                    type: array
+                    minItems: 1
+                    maxItems: 32
+                    description: 按原始条目数限制，之后按完整三元组排序去重；全部资源验证成功后签发，错误包含从0开始的grants[index]
+                    items:
+                      type: object
+                      additionalProperties: true
+                      required:
+                      - resource_type
+                      - resource_id
+                      - permission_type
+                      properties:
+                        resource_type:
+                          type: string
+                          enum:
+                          - TEMPLATE
+                          - TASK
+                          - SCOPE
+                          description: LABEL 虽在模型 choices 中，但申请资源校验不支持签发
+                        resource_id:
+                          description: 最长32位，按旧DRF规则转换为字符串；SCOPE为scope_type_scope_value且空间内须存在相同scope模板
+                          anyOf:
+                          - type: string
+                            minLength: 1
+                            maxLength: 32
+                          - type: number
+                        permission_type:
+                          type: string
+                          enum:
+                          - VIEW
+                          - EDIT
+                          - OPERATE
+                          - MOCK
+                          description: 不新增资源与操作组合限制；FLOW_* 仅为展示标记，不接受签发
+                title: grants申请（不得含旧顶层字段）
+  /space/{space_id}/apply_token_by_app/:
+    post:
+      operationId: apply_token_by_app
+      description: 应用为指定用户申请 BKFLOW-TOKEN
+      tags: []
+      responses:
+        <<: *apply_token_responses
+        '403':
+          description: 应用缺少网关认证、资源调用权限或目标空间权限，或请求租户不匹配。
+      parameters: *apply_token_parameters
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          method: post
+          path: /{env.api_sub_path}apigw/space/{space_id}/apply_token_by_app/
+          matchSubpath: false
+          timeout: 0
+          name: default
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: Apply for a BKFLOW-TOKEN for a specified user as an application
+        enableWebsocket: false
+        pluginConfigs: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              <<: *apply_token_request_schema
+              required:
+              - user
+              properties:
+                user:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
+                  description: 被授予权限的用户名。去除首尾空白后必须非空。
   /space/{space_id}/revoke_token/:
     post:
       operationId: revoke_token
@@ -82,7 +403,75 @@ paths:
           content:
             application/json:
               schema: {}
+        '200':
+          description: HTTP 200 包含业务成功或原错误包装（result=false，code=400/500，data=null）。按匹配的不同主票据计数，包含已过期票据；多条明细只计一张。撤销在事务内协调主行锁，续期不能恢复已失效票据。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: true
+                  required:
+                  - result
+                  - data
+                  - message
+                  - code
+                  properties:
+                    result:
+                      type: boolean
+                      enum:
+                      - true
+                    data:
+                      type: string
+                      example: 1 tokens revoke success
+                    message:
+                      type: string
+                    code:
+                      type: integer
+                      enum:
+                      - 0
+                    trace_id:
+                      type: string
+                - type: object
+                  additionalProperties: true
+                  required:
+                  - result
+                  - data
+                  - message
+                  - code
+                  properties:
+                    result:
+                      type: boolean
+                      enum:
+                      - false
+                    data:
+                      nullable: true
+                      enum:
+                      - null
+                      description: 沿用原错误包装，data为null
+                    message:
+                      type: string
+                    code:
+                      type: integer
+                      enum:
+                      - 400
+                      - 500
+                      description: 参数校验400，其他业务异常500；HTTP状态仍为200
+                    trace_id:
+                      type: string
+                  example:
+                    result: false
+                    message: '{"permission_type": "\u201cFLOW_INVALID\u201d \u4e0d\u662f\u5408\u6cd5\u9009\u9879\u3002"}'
+                    code: 400
+                    data: null
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -107,6 +496,46 @@ paths:
         descriptionEn: Revoke a token
         enableWebsocket: false
         pluginConfigs: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: 不增加grants或撤销模式参数。空间与token/user条件AND匹配；全部资源条件必须命中同一条授权，随后撤销整张票据。空对象撤销URL空间全部票据；不按scope成员、父子任务或权限包含关系扩展。
+              properties:
+                resource_type:
+                  type: string
+                  enum:
+                  - TEMPLATE
+                  - TASK
+                  - SCOPE
+                  - LABEL
+                  description: 精确资源类型过滤；LABEL不能通过apply_token签发
+                resource_id:
+                  description: 最长32位，按旧DRF规则转换为字符串后精确匹配存储授权ID；不检查目标资源是否仍然存在，也不展开scope成员或父子任务
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 32
+                  - type: number
+                permission_type:
+                  type: string
+                  enum:
+                  - VIEW
+                  - EDIT
+                  - OPERATE
+                  - MOCK
+                  description: 不新增资源与操作组合限制；FLOW_* 仅为展示标记，不接受签发
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
+                user:
+                  type: string
+                  minLength: 1
+                  maxLength: 32
   /space/{space_id}/create_label/:
     post:
       operationId: create_label
@@ -170,6 +599,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -295,6 +731,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -436,6 +879,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -556,6 +1006,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -649,6 +1106,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -734,6 +1198,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -795,6 +1266,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -868,6 +1346,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1008,6 +1493,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1062,7 +1554,7 @@ paths:
   /space/{space_id}/create_task_without_template/:
     post:
       operationId: create_task_without_template
-      description: 创建无模版任务
+      description: 任务租户由服务端按目标空间补齐，不接受请求体覆盖。创建无模版任务
       tags: []
       responses:
         '200':
@@ -1158,6 +1650,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1250,6 +1749,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1318,6 +1824,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1448,6 +1961,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1623,6 +2143,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1770,6 +2297,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1914,6 +2448,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -1989,7 +2530,7 @@ paths:
   /space/{space_id}/create_template/:
     post:
       operationId: create_template
-      description: 创建模版
+      description: 创建模版；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。
       tags: []
       responses:
         '200':
@@ -2073,6 +2614,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2191,6 +2739,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2329,6 +2884,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2375,6 +2937,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2500,6 +3069,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2581,6 +3157,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2690,6 +3273,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2724,6 +3314,14 @@ paths:
     post:
       operationId: create_variable
       description: 创建空间变量
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -2753,6 +3351,14 @@ paths:
     post:
       operationId: delete_variable
       description: 删除空间变量
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -2782,6 +3388,14 @@ paths:
     put:
       operationId: update_variable
       description: 更新空间变量
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -2811,6 +3425,14 @@ paths:
     get:
       operationId: get_variable_list
       description: 获取空间变量列表
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -2871,6 +3493,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -2940,6 +3569,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3001,6 +3637,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3182,6 +3825,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3280,6 +3930,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3413,12 +4070,32 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
           type: string
         required: true
         description: ''
+      - in: query
+        name: creator
+        schema:
+          type: string
+          maxLength: 32
+        required: false
+        description: 创建人，模糊匹配
+      - in: query
+        name: updated_by
+        schema:
+          type: string
+        required: false
+        description: 更新人，模糊匹配
       x-bk-apigateway-resource:
         isPublic: true
         allowApplyPermission: true
@@ -3467,6 +4144,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3539,7 +4223,7 @@ paths:
   /space/{space_id}/update_template/{template_id}/:
     post:
       operationId: update_template
-      description: 更新模板
+      description: 更新模板；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。定时触发器 config.timezone 支持 IANA 时区，新建默认请求时区，编辑省略时保留计划原时区。
       tags: []
       responses:
         '200':
@@ -3623,6 +4307,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3733,6 +4424,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3775,6 +4473,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3848,6 +4553,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -3915,6 +4627,14 @@ paths:
     post:
       operationId: grant_apigw_permissions_to_app
       description: 给其他 app 授予 apigw 权限
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4050,6 +4770,14 @@ paths:
     get:
       operationId: sdk_get_user_decision_table
       description: 获取用户决策表插件列表
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4078,6 +4806,14 @@ paths:
     get:
       operationId: sdk_get_plugin_list
       description: 获取内置插件列表
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4114,6 +4850,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: plugin_id
         schema:
@@ -4137,6 +4880,84 @@ paths:
         disabledStages: []
         enableWebsocket: false
         pluginConfigs: []
+  /sdk/plugin/detail/:
+    post:
+      operationId: sdk_get_plugin_all_types_detail
+      description: 获取三类插件配置详情
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: []
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: {}
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: sdk
+          method: post
+          path: /{env.api_sub_path}api/plugin/detail/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        enableWebsocket: false
+        pluginConfigs: []
+  /sdk/plugin_query/uniform_api/list/{space_id}/:
+    get:
+      operationId: sdk_get_api_plugin_list
+      description: 获取uniform_api插件列表
+      tags: []
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: {}
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      - in: path
+        name: space_id
+        schema:
+          type: string
+        required: true
+        description: ''
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: sdk
+          method: get
+          path: /{env.api_sub_path}api/plugin_query/uniform_api/list/{space_id}/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        enableWebsocket: false
+        pluginConfigs: []
   /sdk/plugin_query/uniform_api/category_list/{space_id}/:
     get:
       operationId: sdk_get_api_plugin_category_list
@@ -4149,6 +4970,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4176,6 +5004,14 @@ paths:
     get:
       operationId: sdk_get_plugin_service_detail
       description: 获取第三方插件配置详情
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4204,6 +5040,14 @@ paths:
     get:
       operationId: sdk_get_bk_plugin_list
       description: 获取第三方插件列表
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4232,6 +5076,14 @@ paths:
     get:
       operationId: sdk_get_plugin_service_app_detail
       description: 获取插件服务App详情
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4260,6 +5112,14 @@ paths:
     get:
       operationId: sdk_get_plugin_service_meta
       description: 获取第三方插件元数据
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4288,6 +5148,14 @@ paths:
     get:
       operationId: sdk_get_plugin_tags
       description: 获取插件Tag分类
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4324,6 +5192,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -4359,6 +5234,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -4400,6 +5282,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -4427,6 +5316,14 @@ paths:
     post:
       operationId: sdk_copy_template
       description: 拷贝流程
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4455,6 +5352,14 @@ paths:
     post:
       operationId: sdk_get_template_constant_reference
       description: 变量引用统计
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4483,6 +5388,14 @@ paths:
     get:
       operationId: sdk_get_template_variable_list
       description: 获取流程变量类型
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4511,6 +5424,14 @@ paths:
     get:
       operationId: sdk_template_variable_check_variable_key
       description: 检测流程变量的key
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4539,6 +5460,14 @@ paths:
     post:
       operationId: sdk_template_variable_constant_preview_result
       description: 流程常量预览结果
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4567,6 +5496,14 @@ paths:
     get:
       operationId: sdk_get_template_system_variable
       description: 获取系统变量
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4603,6 +5540,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: variable_id
         schema:
@@ -4638,6 +5582,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4663,7 +5614,7 @@ paths:
         pluginConfigs: []
     put:
       operationId: sdk_update_template
-      description: 保存流程
+      description: 保存流程；定时触发器 config.timezone 支持 IANA 时区，新建默认请求时区，编辑省略时保留计划原时区。
       tags: []
       responses:
         default:
@@ -4672,6 +5623,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4707,6 +5665,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4742,6 +5707,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4777,6 +5749,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4812,6 +5791,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4847,6 +5833,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4882,6 +5875,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4917,6 +5917,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -4944,6 +5951,14 @@ paths:
     get:
       operationId: sdk_list_snapshot
       description: 获取流程快照列表
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -4980,6 +5995,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: snapshot_id
         schema:
@@ -5007,6 +6029,14 @@ paths:
     get:
       operationId: sdk_get_control_config
       description: 获取空间下触发器控制配置
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5043,6 +6073,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -5076,6 +6113,14 @@ paths:
     post:
       operationId: sdk_draw_pipeline
       description: 画布自动排版
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5112,6 +6157,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -5153,6 +6205,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -5266,6 +6325,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5387,6 +6453,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: template_id
         schema:
@@ -5459,6 +6532,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -5562,6 +6642,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: task_id
         schema:
@@ -5624,6 +6711,13 @@ paths:
                     type: string
                     description: open telemetry trace_id
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: path
         name: space_id
         schema:
@@ -5658,6 +6752,14 @@ paths:
     get:
       operationId: sdk_get_task_node_detail
       summary: Get task node detail
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -5686,6 +6788,14 @@ paths:
     get:
       operationId: sdk_get_node_snapshot_config
       summary: Get node snapshot config
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -5714,6 +6824,14 @@ paths:
     get:
       operationId: sdk_get_task_node_log
       summary: Get task node log
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -5742,6 +6860,14 @@ paths:
     post:
       operationId: sdk_create_mock_task
       summary: 创建MOCK任务
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5770,14 +6896,110 @@ paths:
     get:
       operationId: sdk_debug_context
       summary: 获取流程调试上下文
+      description: 返回当前节点调试控制状态及独立 debug_snapshot；config_changed 比较已保存的名称和执行配置，快照保留调试时名称、顺序和已删除节点结果。
       tags: []
       responses:
         default:
           description: ''
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: boolean
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      nodes:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            node_id:
+                              type: string
+                            node_name:
+                              type: string
+                              description: 当前已保存草稿的节点名称；结果列表使用 debug_snapshot 中的名称。
+                            status:
+                              type: string
+                            config_changed:
+                              type: boolean
+                              description: 名称或自身执行配置与可靠调试基准不一致，不包含外部 incoming/outgoing 连线。从未实际执行或缺少可靠执行依据时为 false；已执行后重置仍保留比较依据。引擎确认运行或等待时使用本次冻结配置更新基准。仅比较同版配置指纹；名称独立比较，不改变历史执行状态。
+                      debug_snapshot:
+                        type: object
+                        nullable: true
+                        description: 最新调试上下文结果快照；全局重建、单步只更新目标。存量或从未调试以及全量重置后为 null。保存草稿不增删或重排此列表。
+                        properties:
+                          nodes:
+                            type: array
+                            description: 按冻结的控制流排序；并行稳定展开、汇聚在分支之后，循环节点不重复。包含已删除节点的历史结果，不用于执行控制。
+                            items:
+                              type: object
+                              properties:
+                                node_id:
+                                  type: string
+                                node_name:
+                                  type: string
+                                  description: 调试时名称。
+                                node_type:
+                                  type: string
+                                execution_mode:
+                                  type: string
+                                  enum: [real, mock]
+                                  description: 该结果实际采用的执行模式。
+                                status:
+                                  type: string
+                                waiting_reason:
+                                  type: string
+                                  nullable: true
+                                config_changed:
+                                  type: boolean
+                                  description: 已保存名称或自身执行配置与可靠调试基准不一致，不包含外部 incoming/outgoing 连线。从未实际执行或缺少可靠执行依据时为 false；已执行后重置仍保留比较依据。引擎确认运行或等待时使用本次冻结配置更新基准；名称和删除独立判断。仅作提示，不覆盖历史 status。
+                                node_deleted:
+                                  type: boolean
+                                  description: 节点已不在当前已保存草稿中，保留历史结果。
+                                inputs:
+                                  type: object
+                                  additionalProperties: true
+                                  description: 引擎实际执行输入，未采集时为 {}；不使用配置输入填充。
+                                configured_inputs:
+                                  type: object
+                                  nullable: true
+                                  additionalProperties: true
+                                  description: 调试发起时冻结的配置输入，按参数名返回原始值，不解析变量，沿用凭证脱敏规则。未执行节点也有值；旧快照未记录时为 null，不读取当前草稿补齐。网关无此类参数，返回 {}。
+                                outputs:
+                                  type: object
+                                  additionalProperties: true
+                                duration_ms:
+                                  type: integer
+                                  nullable: true
+                                error_detail:
+                                  type: object
+                                  nullable: true
+                                  additionalProperties: true
+                                log_ref:
+                                  type: object
+                                  nullable: true
+                                  additionalProperties: true
+                                operator:
+                                  type: string
+                                last_run_at:
+                                  type: string
+                                  format: date-time
+                                  nullable: true
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: query
         name: space_id
         schema:
@@ -5819,6 +7041,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: query
         name: space_id
         schema:
@@ -5860,6 +7089,13 @@ paths:
             application/json:
               schema: {}
       parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       - in: query
         name: space_id
         schema:
@@ -5893,6 +7129,14 @@ paths:
     post:
       operationId: sdk_debug_global_run
       summary: 执行流程全局调试
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5940,6 +7184,14 @@ paths:
     post:
       operationId: sdk_debug_reset
       summary: 重置流程调试上下文
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -5988,6 +7240,14 @@ paths:
     post:
       operationId: sdk_debug_terminate
       summary: 终止流程调试运行
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6034,6 +7294,14 @@ paths:
     post:
       operationId: sdk_debug_reset_impact
       summary: 获取流程调试重置影响
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6077,6 +7345,14 @@ paths:
     post:
       operationId: sdk_debug_step_run
       summary: 执行流程单步调试
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6141,6 +7417,14 @@ paths:
     post:
       operationId: sdk_debug_node_mock
       summary: 配置流程调试节点 mock
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6165,7 +7449,7 @@ paths:
                   description: 节点ID
                 enable:
                   type: boolean
-                  description: 是否开启 mock
+                  description: 是否开启 mock；从 mock 切回 real 时重置本节点结果并删除其绑定的产出变量
                 mock_result:
                   type: string
                   description: mock 结果，success 或 fail
@@ -6201,6 +7485,14 @@ paths:
     post:
       operationId: sdk_debug_context_var
       summary: 设置流程调试上下文变量
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: []
       responses:
         default:
@@ -6251,6 +7543,14 @@ paths:
     post:
       operationId: sdk_get_plugin_service_logs
       summary: Get plugin service logs
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -6279,6 +7579,14 @@ paths:
     post:
       operationId: get_plugin_outputs
       description: 获取插件输出
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -6308,6 +7616,14 @@ paths:
     post:
       operationId: sdk_operate_task_node
       description: 操作任务节点
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -6336,6 +7652,14 @@ paths:
     post:
       operationId: batch_delete_template
       description: 批量删除模板
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
       tags: [ ]
       responses:
         default:
@@ -6359,5 +7683,302 @@ paths:
           resourcePermissionRequired: true
         disabledStages: [ ]
         descriptionEn: Batch delete template
+        enableWebsocket: false
+        pluginConfigs: [ ]
+  /sdk/template/snapshot/{snapshot_id}/:
+    get:
+      operationId: sdk_get_snapshot_info
+      description: 获取快照信息
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          schema:
+            type: string
+            maxLength: 32
+          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: sdk
+          method: get
+          path: /{env.api_sub_path}api/template/snapshot/{snapshot_id}/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Get snapshot info
+        enableWebsocket: false
+        pluginConfigs: [ ]
+  /sdk/template/snapshot/clear_draft_snapshot/:
+    post:
+      operationId: sdk_clear_draft_snapshot
+      description: 清除草稿快照
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          schema:
+            type: string
+            maxLength: 32
+          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: sdk
+          method: post
+          path: /{env.api_sub_path}api/template/snapshot/clear_draft_snapshot/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Clear draft snapshot
+        enableWebsocket: false
+        pluginConfigs: [ ]
+  /sdk/template/{template_id}/auto_save_template/:
+    post:
+      operationId: sdk_auto_save_template
+      description: 自动保存模板
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          schema:
+            type: string
+            maxLength: 32
+          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: sdk
+          method: post
+          path: /{env.api_sub_path}api/template/{template_id}/auto_save_template/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Auto save template
+        enableWebsocket: false
+        pluginConfigs: [ ]
+
+  /space/{space_id}/task/{task_id}/get_task_operation_record/:
+    get:
+      operationId: get_task_operation_record
+      description: 获取任务操作记录
+      parameters:
+      - in: header
+        name: X-Bk-Tenant-Id
+        required: false
+        schema:
+          type: string
+          maxLength: 32
+        description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          method: get
+          path: /{env.api_sub_path}apigw/space/{space_id}/task/{task_id}/get_task_operation_record/
+          matchSubpath: false
+          timeout: 0
+          name: default
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Get task operation record
+        enableWebsocket: false
+        pluginConfigs: [ ]
+  /space/{space_id}/get_node_outputs/:
+    post:
+      operationId: get_node_outputs
+      description: 获取节点输出
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          schema:
+            type: string
+            maxLength: 32
+          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          method: post
+          path: /{env.api_sub_path}apigw/space/{space_id}/get_node_outputs/
+          matchSubpath: false
+          timeout: 0
+          name: default
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Get task operation record
+        enableWebsocket: false
+        pluginConfigs: [ ]
+  /space/{space_id}/get_tasks_pipeline/:
+    get:
+      operationId: get_tasks_pipeline
+      description: 获取任务流水线
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          schema:
+            type: string
+            maxLength: 32
+          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          method: get
+          path: /{env.api_sub_path}apigw/space/{space_id}/get_tasks_pipeline/
+          matchSubpath: false
+          timeout: 0
+          name: default
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Get task operation record
+        enableWebsocket: false
+        pluginConfigs: [ ]
+  /space/{space_id}/task/{task_id}/render_current_constants/:
+    get:
+      operationId: render_current_constants
+      description: 渲染当前常量
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          schema:
+            type: string
+            maxLength: 32
+          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          method: get
+          path: /{env.api_sub_path}apigw/space/{space_id}/task/{task_id}/render_current_constants/
+          matchSubpath: false
+          timeout: 0
+          name: default
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Render current constants
+        enableWebsocket: false
+        pluginConfigs: [ ]
+  /sdk/task/get_task_detail/{task_id}/:
+    get:
+      operationId: sdk_get_task_detail
+      description: 获取任务详情
+      parameters:
+        - in: header
+          name: X-Bk-Tenant-Id
+          required: false
+          schema:
+            type: string
+            maxLength: 32
+          description: 多租户开启时，全租户应用必填，单租户应用可省略（使用已认证应用租户）；必须与资源空间租户一致。若有已认证用户，其租户也必须一致。关闭多租户时忽略。
+      tags: [ ]
+      responses:
+        default:
+          description: ''
+          content:
+            application/json:
+              schema: { }
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: sdk
+          method: get
+          path: /{env.api_sub_path}task/get_task_detail/{task_id}/
+          matchSubpath: false
+          timeout: 0
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: [ ]
+        descriptionEn: Get task detail
         enableWebsocket: false
         pluginConfigs: [ ]
