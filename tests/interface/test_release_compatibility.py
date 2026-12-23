@@ -65,7 +65,11 @@ def test_default_credential_cipher_uses_sm4_with_aes_fallback():
     assert settings.BKFLOW_CREDENTIAL_CIPHER == "SM4"
 
 
-@override_settings(ENABLE_MULTI_TENANT_MODE=False, BKFLOW_PLATFORM_API_MODE="apigw")
+@override_settings(
+    ENABLE_MULTI_TENANT_MODE=False,
+    BKFLOW_PLATFORM_API_MODE="apigw",
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
 def test_single_tenant_timezone_fetches_default_tenant_and_validates_response():
     """新单租户从平台取时区，非法结果回落到部署默认值。"""
     request = SimpleNamespace(headers={"blueking-timezone": "bad"}, COOKIES={}, user=SimpleNamespace(username="u"))
