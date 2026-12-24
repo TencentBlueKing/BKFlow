@@ -31,7 +31,7 @@ from bkflow.label.models import Label, TemplateLabelRelation
 from bkflow.permission.grants import Grant
 from bkflow.permission.services import issue_token
 from bkflow.plugin.models import OpenPluginCatalogIndex, SpaceOpenPluginAvailability
-from bkflow.space.configs import FlowVersioning
+from bkflow.space.configs import FlowVersioning, PluginCatalogMigrationConfig
 from bkflow.space.models import Space, SpaceConfig
 from bkflow.template.models import (
     Template,
@@ -51,6 +51,13 @@ from bkflow.template.views.template import (
     TemplateVersionViewSet,
     TemplateViewSet,
 )
+
+
+def _space_config_get_config(space_id=None, config_name=None, *args, **kwargs):
+    """兼容文本配置返回 "false" 与插件目录迁移状态返回 dict 的 mock。"""
+    if config_name == PluginCatalogMigrationConfig.name:
+        return {"ready": False}
+    return "false"
 
 
 def build_pipeline_tree():
@@ -187,9 +194,10 @@ def test_template_serializer_writes_schema_snapshot(mock_is_circular_reference, 
     with mock.patch(
         "bkflow.template.serializers.template.PipelineTemplateWebPreviewer.validate_loop_variables",
         return_value={"is_valid": True},
-    ), mock.patch("bkflow.template.serializers.template.SpaceConfig.get_config", return_value="false"), mock.patch(
-        "bkflow.template.serializers.template.event_broadcast_signal.send"
-    ):
+    ), mock.patch(
+        "bkflow.template.serializers.template.SpaceConfig.get_config",
+        side_effect=_space_config_get_config,
+    ), mock.patch("bkflow.template.serializers.template.event_broadcast_signal.send"):
         assert serializer.is_valid(), serializer.errors
         template = serializer.save()
 
@@ -236,7 +244,7 @@ def test_template_serializer_clears_open_plugin_snapshots_after_switching_to_nor
         return_value={"is_valid": True},
     ), mock.patch(
         "bkflow.template.serializers.template.SpaceConfig.get_config",
-        return_value="false",
+        side_effect=_space_config_get_config,
     ), mock.patch(
         "bkflow.template.serializers.template.send_callback"
     ), mock.patch(
@@ -892,7 +900,7 @@ class TestTemplateViewSet:
 
         assert response.data["result"] is allowed
         if not allowed:
-            assert response.data["code"] == "permission_denied"
+            assert response.data["code"] == "space_permission_denied"
             assert template.name == "Original Template"
             assert template.snapshot_id == snapshot.id
             assert TemplateSnapshot.objects.filter(template_id=template.id).count() == 1

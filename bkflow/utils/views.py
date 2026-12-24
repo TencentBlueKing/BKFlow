@@ -26,7 +26,11 @@ from rest_framework.viewsets import GenericViewSet, ModelViewSet
 
 from bkflow.utils.handlers import handle_plain_log
 from bkflow.utils.mixins import CustomViewSetMixin
-from bkflow.utils.permissions import AdminPermission
+from bkflow.utils.permissions import (
+    PERMISSION_DENIED_CODE,
+    PERMISSION_DENIED_CODE_ATTR,
+    AdminPermission,
+)
 
 logger = logging.getLogger("root")
 
@@ -66,6 +70,16 @@ class SimpleGenericViewSet(GenericViewSet):
 
     EXEMPT_STATUS_CODES = {status.HTTP_204_NO_CONTENT}
     RESPONSE_WRAPPER = None
+
+    def permission_denied(self, request, message=None, code=None):
+        """权限校验失败：把权限类记录的**失败原因**映射成可区分的业务 code。
+
+        DRF 默认在 `check_permissions` 失败时统一抛 `PermissionDenied`（code 固定
+        `permission_denied`），前端拿到后无法区分「缺空间管理权限」「缺平台权限」
+        「多租户校验失败」等场景，只能统一提示。
+        """
+        code = code or getattr(request, PERMISSION_DENIED_CODE_ATTR, None) or PERMISSION_DENIED_CODE
+        super().permission_denied(request, message=message, code=code)
 
     def default_response_wrapper(self, data):
         return {"result": True, "data": data, "code": "0", "message": ""}

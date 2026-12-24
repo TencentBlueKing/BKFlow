@@ -22,6 +22,25 @@ import hmac
 from django.conf import settings
 from rest_framework import permissions
 
+# 权限失败时返回给前端的业务 code。
+# 未在此登记的失败原因统一回落到 DRF 默认的 `permission_denied`。
+PERMISSION_DENIED_CODE = "permission_denied"
+SPACE_PERMISSION_DENIED_CODE = "space_permission_denied"
+
+# request 上承载「权限失败 code」的属性名。
+# 这是一个**通用槽位**：所有权限类都往这里写自己失败的具体 code，
+PERMISSION_DENIED_CODE_ATTR = "permission_denied_code"
+
+
+def mark_permission_denied_code(request, code):
+    """在 request 上标记权限失败的业务 code。
+
+    权限类判定失败时调用；注意**只标记、不抛异常**——DRF 的 `A | B` 组合是
+    短路求值（`op1.has_permission() or op2.has_permission()`），权限类里抛异常
+    会让右侧的权限类不再被检查（平台超管会被空间权限误伤）。
+    """
+    setattr(request, PERMISSION_DENIED_CODE_ATTR, code)
+
 
 class AdminPermission(permissions.BasePermission):
     def has_permission(self, request, view):

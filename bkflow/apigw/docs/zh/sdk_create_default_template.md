@@ -88,4 +88,47 @@
 
 参考 `sdk_fetch_template.md` 中的 data 字段说明。
 
+### 流程保存拦截（新增已停用插件）
+
+新建流程时若使用了已停用的插件，本接口返回 `result=false`（HTTP 200），`data` 中带完整拦截清单：
+
+```json
+{
+    "result": false,
+    "data": {
+        "detail": ["流程中新增了已停用的插件，请移除或替换后再保存"],
+        "blocked_nodes": [
+            {
+                "plugin_type": "builtin",
+                "source_key": "builtin",
+                "plugin_code": "bk_wecom_robot",
+                "plugin_name": "企业微信发机器人",
+                "node_id": "n_123",
+                "node_name": "边特来发告警",
+                "reason": "已统一迁移到「发送通知」插件，插件、组件机器人即将停用",
+                "replace_plugin": {
+                    "plugin_type": "builtin", "source_key": "builtin",
+                    "plugin_code": "bk_notify", "plugin_name": "发送通知"
+                }
+            }
+        ]
+    },
+    "code": 500,
+    "message": "[ErrorDetail(string='流程中新增了已停用的插件，请移除或替换后再保存', code='invalid')]"
+}
+```
+
+| 字段 | 说明 |
+|---------|------|
+| `data.detail` | 提示文案数组 |
+| `data.blocked_nodes[].plugin_name` | 插件展示名 |
+| `data.blocked_nodes[].node_id` / `node_name` | 用了该插件的节点，`node_id` 用于画布高亮 |
+| `data.blocked_nodes[].reason` | 停用原因，管理员未填时为空串 |
+| `data.blocked_nodes[].replace_plugin` | 建议替换插件（含 `plugin_name` 展示名），无建议为 null |
+| `plugin_type` / `source_key` / `plugin_code` | 插件身份三元组；`source_key` 为对外「来源 id」口径（builtin/bk_plugin 返回自身类型名，api 返回来源 key） |
+
+新建流程没有基线，流程树中出现的已停用插件节点一律拦截。仅对已完成插件目录迁移的空间生效。
+
+> 保存已有流程接口（`sdk_update_template`）同样具备此拦截行为，其响应结构为 `data.pipeline_tree.detail` 与 `data.pipeline_tree.blocked_nodes`（比本接口多一层 `pipeline_tree`）。
+
 
