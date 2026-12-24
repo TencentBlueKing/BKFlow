@@ -77,15 +77,6 @@ export function getSourceText(sourceKey, t) {
   return map[key] || key;
 }
 
-// 来源筛选匹配（API 插件按白名单判断，空来源脏数据不计入 API 分类）
-export function matchPluginSource(sourceKey, value) {
-  const key = String(sourceKey || '');
-  if (value === 'api') {
-    return key === 'api' || key.includes('/');
-  }
-  return key === value;
-}
-
 // 状态变更成功提示文案
 export function getStatusChangeMessage(status, t) {
   const map = {

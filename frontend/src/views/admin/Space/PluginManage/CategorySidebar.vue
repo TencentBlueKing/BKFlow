@@ -25,7 +25,9 @@
         class="cate-search"
         :placeholder="$t('搜索 插件目录')"
         :clearable="true"
-        right-icon="bk-icon icon-search" />
+        right-icon="bk-icon icon-search"
+        @enter="handleSearch"
+        @right-icon-click="handleSearch" />
     </div>
     <div class="sidebar-body">
       <div
@@ -98,6 +100,7 @@ export default {
   data() {
     return {
       keyword: '',
+      searchKeyword: '',
       expandedIds: [],
     };
   },
@@ -114,7 +117,7 @@ export default {
     },
     // 扁平化后的可见节点（搜索命中时父级强制展开）
     visibleNodes() {
-      const kw = this.keyword.trim().toLowerCase();
+      const kw = this.searchKeyword.trim().toLowerCase();
       const nodes = [];
       (this.categories || []).forEach((group) => {
         const children = group.children || [];
@@ -134,6 +137,9 @@ export default {
     },
   },
   watch: {
+    keyword(val) {
+      if (!val) this.searchKeyword = '';
+    },
     categories: {
       immediate: true,
       handler(list) {
@@ -146,6 +152,9 @@ export default {
     },
   },
   methods: {
+    handleSearch() {
+      this.searchKeyword = this.keyword;
+    },
     handleToggleExpand(node) {
       this.expandedIds = this.expandedIds.includes(node.id)
         ? this.expandedIds.filter(id => id !== node.id)

@@ -204,7 +204,7 @@
 
     <bk-table
       ref="pluginTable"
-      v-bkloading="{ isLoading: loading || submitting, immediate: true }"
+      v-bkloading="{ isLoading: loading }"
       :data="pluginList"
       :size="'small'"
       :pagination="pagination"
@@ -286,7 +286,7 @@
           <span
             v-else-if="col.id === 'ref_count'"
             class="ref-count"
-            @click="handleNameClick(row)">
+            @click="handleRefCountClick(row)">
             {{ row.ref_count }}
           </span>
           <span v-else>{{ row[col.id] || "--" }}</span>
@@ -457,6 +457,7 @@
       :plugin="detailPlugin"
       :space-id="spaceId"
       :category-tree="categoryTree"
+      :initial-tab="detailInitialTab"
       @viewFlow="handleDetailViewFlow" />
 
     <bk-dialog
@@ -737,12 +738,9 @@ import {
   normalizePluginStatus,
   getTypeText,
   getSourceText,
-  matchPluginSource,
   getCategoryPath,
   buildCategoryNameMap,
   getRowActions,
-  getStatusChangeMessage,
-  mapBackendStatus,
   normalizePluginDirectoryId,
   MAX_RECOMMEND,
   CATEGORY_ICONS,
@@ -828,7 +826,7 @@ export default {
       statusCounts: {},
       filterOptions: {
         plugin_type: [],
-        source_key: [],
+        source_key: {},
         updated_by: [],
       },
       pendingLocateTab: false,  // 仅「搜索条件变化」触发的那次请求才自动定位 Tab，避免覆盖用户手动切换的选择
@@ -836,6 +834,7 @@ export default {
       selection: [],
       isDetailSliderShow: false,
       detailPlugin: null,
+      detailInitialTab: 'basic',
       disabledDialogVisible: false,
       disabledRow: null,
       disabledForm: {
@@ -864,7 +863,6 @@ export default {
           instance.tooltip && instance.tooltip.classList.add('review-pass-tooltip');
         },
       },
-      submitting: false, // 空间推荐的写操作（取消推荐 / 状态变更）进行中
       winHeight: window.innerHeight, // 响应式窗口高度，供 tableMaxHeight 随 resize 重算
     };
   },
@@ -1109,9 +1107,8 @@ export default {
         .map(value => ({ text: getTypeText(value, key => this.$t(key)), value }));
     },
     sourceFilters() {
-      return (this.filterOptions.source_key || [])
-        .filter(Boolean)
-        .map(value => ({ text: getSourceText(value, key => this.$t(key)), value }));
+      return Object.entries(this.filterOptions.source_key || {})
+        .map(([value, text]) => ({ text, value }));
     },
     // 状态列筛选选项
     statusFilters() {
@@ -1253,6 +1250,7 @@ export default {
       deep: true,
     },
     'pagination.current'() {
+      if (this.skipAutoFetch) return;
       this.fetchList();
     },
     'pagination.limit'() {
@@ -1262,13 +1260,24 @@ export default {
     category() {
       this.resetAllFiltersAndFetch();
     },
+    // 切空间：只重置筛选；列表由父级 refreshPageData 拉取，避免与整页 loading 重复请求
     spaceId() {
-      this.resetAllFiltersAndFetch();
+      this.skipAutoFetch = true;
+      this.searchValues = [];
+      this.tableFilters = { type: [], source: [], updated_by: [] };
+      const table = this.$refs.pluginTable;
+      table && table.clearFilter && table.clearFilter();
+      table && table.clearSort && table.clearSort();
+      this.ordering = '';
+      this.activeTab = 'enable';
+      this.pagination.current = 1;
+      this.$nextTick(() => {
+        this.skipAutoFetch = false;
+      });
     },
   },
   mounted() {
     window.addEventListener('resize', this.handleWindowResize);
-    this.fetchList();
   },
   beforeDestroy() {
     window.removeEventListener('resize', this.handleWindowResize);
@@ -1279,15 +1288,21 @@ export default {
       'updatePlugin',
       'updateDisableConfig',
       'aiClassify',
-      'updatePluginStatus',
       'cancelRecommend',
     ]),
     // 窗口尺寸变化时刷新表格最大高度（winHeight 为响应式依赖）
     handleWindowResize() {
       this.winHeight = window.innerHeight;
     },
-    reload() {
-      this.resetPageAndFetch();
+    // silent=true：父级整页 pageLoading 已覆盖，不再点亮表格局部 loading
+    async reload({ silent = false } = {}) {
+      if (this.pagination.current !== 1) {
+        this.skipAutoFetch = true;
+        this.pagination.current = 1;
+        await this.$nextTick();
+        this.skipAutoFetch = false;
+      }
+      return this.fetchList({ silent });
     },
     resetAllFiltersAndFetch() {
       this.skipAutoFetch = true;
@@ -1335,11 +1350,14 @@ export default {
       });
       this.pendingLocateTab = true;
     },
-    async fetchList() {
+    async fetchList({ silent = false } = {}) {
       // 推荐列表无状态 Tab，不参与搜索/筛选后的定位 Tab 逻辑
       const shouldLocateTab = this.pendingLocateTab && !this.isRecommend;
       this.pendingLocateTab = false;
-      this.loading = true;
+      // 搜索 / 筛选 / 切 Tab / 翻页：表格局部 loading；父级整页刷新时传 silent
+      if (!silent) {
+        this.loading = true;
+      }
       try {
         const res = await this.getPluginList(this.queryParams);
         const { count, results, status_counts: statusCounts, filter_options: filterOptions } = res;
@@ -1347,13 +1365,15 @@ export default {
         this.pluginList = (results || []).map(normalizePluginDirectoryId);
         this.total = count;
         this.statusCounts = statusCounts || {};
-        this.filterOptions = filterOptions || { plugin_type: [], source_key: [], updated_by: [] };
+        this.filterOptions = filterOptions || { plugin_type: [], source_key: {}, updated_by: [] };
         this.$nextTick(this.syncFilterPanelOptions);
         if (shouldLocateTab) {
           this.locateFirstAvailableTab();
         }
       } finally {
-        this.loading = false;
+        if (!silent) {
+          this.loading = false;
+        }
       }
     },
     // 同步表头过滤面板选项
@@ -1404,8 +1424,8 @@ export default {
         return this.statusGroup(row.status) === value;
       }
       if (property === 'source') {
-        // API 类来源带子级路径（api/apidemo），按类型前缀匹配
-        return matchPluginSource(row.source_key, value);
+        // 筛选值为 source_key 的 key，直接与行来源精确匹配
+        return String(row.source_key || '') === String(value || '');
       }
       const fieldMap = { type: 'plugin_type', source: 'source_key' };
       const field = fieldMap[property] || property;
@@ -1425,12 +1445,12 @@ export default {
       return getCategoryPath(this.categories, categoryId);
     },
     // 快捷编辑所属分类
-    handleQuickChangeCategory(row, categoryId) {
+    handleQuickChangeCategory(row, categoryId, isAiRecommend = false) {
       const popRef = this.$refs[`categoryPop-${row.id}`];
       if (popRef && popRef[0]) {
         popRef[0].hideHandler();
       }
-      this.$emit('categoryChange', { row, categoryId });
+      this.$emit('categoryChange', { row, categoryId, isAiRecommend });
     },
     // 行内快捷分类 popover 展开钩子
     handleQuickPopShow(row) {
@@ -1444,7 +1464,7 @@ export default {
         this.quickAiLoadingIds.push(row.id);
         this.fetchAiRecommendIds([row.id]).then((ids) => {
           if (!ids) return;
-          this.handleQuickChangeCategory(row, ids[0] === '' ? '' : ids[0]);
+          this.handleQuickChangeCategory(row, ids[0] === '' ? '' : ids[0], true);
           // this.$bkMessage({ message: this.$t('AI 推荐已应用'), theme: 'success' });
         })
         .finally(() => {
@@ -1476,6 +1496,21 @@ export default {
         return null;
       }
     },
+    // AI 建议分类结果提示：展示目标目录名，并提示可手动调整
+    showAiSuggestionMessage(categoryId) {
+      let categoryName = this.$t('未分类插件');
+      if (categoryId && categoryId !== EDIT_UNCATEGORIZED) {
+        const option = this.editCategoryOptions.find(item => !item.special && String(item.id) === String(categoryId));
+        const pathName = option ? option.name : this.categoryPath(categoryId);
+        if (pathName && pathName !== '--') {
+          categoryName = pathName;
+        }
+      }
+      this.$bkMessage({
+        message: this.$t('已按 AI 建议分类至「{category}」，如需调整可手动修改', { category: categoryName }),
+        theme: 'success',
+      });
+    },
     // 批量移动
     handleBatchMoveCategory({ categoryId }) {
       const popRef = this.$refs.batchMovePopover;
@@ -1499,7 +1534,7 @@ export default {
         this.fetchAiRecommendIds([this.passRow.id]).then((ids) => {
           if (!ids) return;
           this.passCategory = ids[0];
-          this.$bkMessage({ message: this.$t('AI 推荐已应用'), theme: 'success' });
+          this.showAiSuggestionMessage(ids[0]);
         }).finally(() => {
           this.passAiLoading = false;
         });
@@ -1521,7 +1556,7 @@ export default {
           : (this.editCategoryOptions.find(item => !item.special && String(item.id) === ids[0]) || {}).id;
         if (target !== undefined) {
           this.editForm.category = target;
-          this.$bkMessage({ message: this.$t('AI 推荐已应用'), theme: 'success' });
+          this.showAiSuggestionMessage(target);
         }
       } finally {
         this.editAiLoading = false;
@@ -1600,7 +1635,8 @@ export default {
         message: this.$t('已通过审核'),
       });
     },
-    handleOpenDetail(row) {
+    handleOpenDetail(row, initialTab = 'basic') {
+      this.detailInitialTab = initialTab;
       this.detailPlugin = row;
       this.isDetailSliderShow = true;
     },
@@ -1617,7 +1653,10 @@ export default {
       window.open(href, '_blank');
     },
     handleNameClick(row) {
-      this.handleOpenDetail(row);
+      this.handleOpenDetail(row, 'basic');
+    },
+    handleRefCountClick(row) {
+      this.handleOpenDetail(row, 'reference');
     },
     typeText(type) {
       return getTypeText(type, key => this.$t(key));
@@ -1636,7 +1675,7 @@ export default {
       }
       this.handleRecommendAction(row, action);
     },
-    async handleRecommendAction(row, action) {
+    handleRecommendAction(row, action) {
       if (action.type === 'edit') {
         this.openEditDialog(row);
         return;
@@ -1649,38 +1688,16 @@ export default {
         this.openDisabledDialog(row);
         return;
       }
-      const target = this.pluginList.find(item => item.id === row.id);
-      const prevStatus = target ? target.status : '';
-      this.submitting = true;
-      try {
-        await this.updatePluginStatus({
-          plugin_id: row.id,
-          space_id: this.spaceId,
-          status: mapBackendStatus(action.status),
-          target_directory_id: row.directory_id ? String(row.directory_id) : '',
-        });
-        if (target) {
-          target.status = action.status;
-        }
-        this.$bkMessage({
-          message: action.message || getStatusChangeMessage(action.status, key => this.$t(key)),
-          theme: 'success',
-        });
-        this.reload();
-        this.$emit('recommendChanged');
-      } catch (e) {
-        if (target) {
-          target.status = prevStatus;
-        }
-      } finally {
-        this.submitting = false;
-      }
+      this.$emit('statusChange', {
+        row,
+        status: action.status,
+        targetDirectoryId: row.directory_id ? String(row.directory_id) : '',
+        message: action.message,
+      });
     },
     async handleCancelRecommend(row) {
-      this.submitting = true;
       try {
         await this.cancelRecommend({ space_id: this.spaceId, plugin_id: row.id });
-        this.pluginList = this.pluginList.filter(item => item.id !== row.id);
         this.$bkMessage({
           message: this.$t('已取消推荐'),
           theme: 'success',
@@ -1688,8 +1705,6 @@ export default {
         this.$emit('recommendChanged');
       } catch (e) {
         console.error(e);
-      } finally {
-        this.submitting = false;
       }
     },
     openEditDialog(row) {
@@ -1757,7 +1772,7 @@ export default {
             theme: 'success',
           });
           this.editDialogVisible = false;
-          this.reload();
+          this.$emit('editSaved');
         } catch (e) {
           console.error(e);
         } finally {
@@ -1790,7 +1805,6 @@ export default {
           theme: 'success',
         });
         this.editDialogVisible = false;
-        this.reload();
         if (this.isRecommend) {
           this.$emit('recommendChanged');
         } else {

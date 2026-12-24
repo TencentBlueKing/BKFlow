@@ -193,7 +193,7 @@
 
         <!-- 三栏：一级目录 | 二级目录（子目录 + 直属插件）-->
         <div
-          v-bkloading="{ isLoading: aiSmartLoading, title: $t('AI 智能分类中'), opacity: 1, color: '#fff' }"
+          v-bkloading="{ isLoading: aiSmartLoading, title: $t('AI 全局分类中'), opacity: 1, color: '#fff' }"
           class="manage-columns">
           <!-- 一级目录 -->
           <section class="column">
@@ -539,7 +539,7 @@ export default {
       flashType: '',
       flashTimer: null,
       dirty: false,
-      // AI 智能分类：自然语言分类需求（选填）
+      // AI 全局分类：自然语言分类需求（选填）
       aiPrompt: '',
       aiSmartLoading: false,
       // AI 多轮会话 ID：上一轮接口返回，下一轮提交时回传
@@ -1824,12 +1824,12 @@ export default {
           return;
         }
         if (!res || res.result !== 'patch') {
-          this.showMessage({ message: res?.message || this.$t('AI 智能分类失败，请重试'), theme: 'error' });
+          this.showMessage({ message: res?.message || this.$t('AI 全局分类失败，请重试'), theme: 'error' });
           return;
         }
         this.applyAiSuggestion(res);
         this.aiPrompt = '';
-        this.showMessage({ message: this.$t('已完成 AI智能分类，如需调整或撤回，可重新点击 <AI智能分类>'), theme: 'success' });
+        this.showMessage({ message: this.$t('已完成 AI全局分类，如需调整或撤回，可重新点击 <AI全局分类>'), theme: 'success' });
       } finally {
         this.aiSmartLoading = false;
       }
