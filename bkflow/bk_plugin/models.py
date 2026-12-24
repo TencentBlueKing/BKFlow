@@ -291,10 +291,12 @@ class BKPluginAuthorizationManager(models.Manager):
         """校验流程树（含嵌套子流程）中引用的蓝鲸插件是否已授权给指定空间。"""
         if not self.is_authorization_enabled() or not pipeline_tree:
             return
-        exist_code_list = extract_remote_plugin_codes(pipeline_tree)
-        if not exist_code_list:
-            return
-        self.batch_check_authorization(exist_code_list, str(space_id))
+        from bkflow.template.tenant import iter_referenced_pipeline_trees
+
+        codes = extract_remote_plugin_codes(pipeline_tree)
+        for child in iter_referenced_pipeline_trees(space_id, pipeline_tree):
+            codes.extend(extract_remote_plugin_codes(child))
+        self.batch_check_authorization(codes, space_id)
 
 
 class BKPluginAuthorization(models.Model):

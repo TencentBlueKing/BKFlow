@@ -27,6 +27,7 @@ from django.utils.translation import gettext_lazy as _
 from pipeline.core.constants import PE
 from pipeline.parser.utils import replace_all_id
 
+from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import (
     TEMPLATE_MD5SUM_LENGTH,
     TemplateOperationSource,
@@ -35,7 +36,12 @@ from bkflow.constants import (
 )
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.contrib.operation_record.models import BaseOperateRecord
-from bkflow.exceptions import APIResponseError, NotFoundError, ValidationError
+from bkflow.exceptions import (
+    APIResponseError,
+    NotFoundError,
+    PluginUnAuthorization,
+    ValidationError,
+)
 from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.space.configs import FlowVersioning, GatewayExpressionConfig
 from bkflow.space.models import Space, SpaceConfig
@@ -49,6 +55,7 @@ logger = logging.getLogger("root")
 
 
 class TemplateManager(models.Manager):
+    @transaction.atomic
     def copy_template(
         self, template_id, space_id, operator, name=None, desc=None, copy_subprocess=False, version=None, is_draft=True
     ):
@@ -61,6 +68,11 @@ class TemplateManager(models.Manager):
         template_pipeline_tree = template.get_pipeline_tree_by_version(version)
         if not template_pipeline_tree or "activities" not in template_pipeline_tree:
             raise ValidationError("该模板暂无流程数据，无法复制")
+
+        try:
+            BKPluginAuthorization.objects.check_pipeline_tree_authorization(template_pipeline_tree, space_id)
+        except PluginUnAuthorization as exc:
+            raise ValidationError(str(exc)) from exc
 
         # 校验流程树中的网关表达式语言是否与空间配置一致
         space_gateway_expression = SpaceConfig.get_config(space_id, GatewayExpressionConfig.name)
@@ -95,21 +107,16 @@ class TemplateManager(models.Manager):
         pe_maps = replace_all_id(copyed_pipeline_tree)
         replace_pipeline_tree_node_ids(copyed_pipeline_tree, OperateType.CREATE_TEMPLATE.value, pe_maps[PE.activities])
 
-        # 拷贝流程并替换节点 避免 id 重叠
-        with transaction.atomic():
-            # 开启事务 确保都创建成功
-            if is_draft and SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
-                copyed_snapshot = TemplateSnapshot.create_unpublished_snapshot(
-                    copyed_pipeline_tree, operator, draft=True
-                )
-            else:
-                copyed_snapshot = TemplateSnapshot.create_snapshot(copyed_pipeline_tree, operator, "1.0.0")
-            template.snapshot_id = copyed_snapshot.id
-            template.updated_by = operator
-            template.creator = operator
-            template.save()
-            copyed_snapshot.template_id = template.id
-            copyed_snapshot.save(update_fields=["template_id"])
+        if is_draft and SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
+            copyed_snapshot = TemplateSnapshot.create_unpublished_snapshot(copyed_pipeline_tree, operator, draft=True)
+        else:
+            copyed_snapshot = TemplateSnapshot.create_snapshot(copyed_pipeline_tree, operator, "1.0.0")
+        template.snapshot_id = copyed_snapshot.id
+        template.updated_by = operator
+        template.creator = operator
+        template.save()
+        copyed_snapshot.template_id = template.id
+        copyed_snapshot.save(update_fields=["template_id"])
         return template
 
 

@@ -118,11 +118,16 @@ class CreateTemplateSerializer(serializers.Serializer):
                     _("只能复制同一个空间下的模板, space_id={space_id}").format(space_id=template.space_id)
                 )
 
+            # 后续校验和写快照必须使用同一次读取的源模板数据。
+            attrs["pipeline_tree"] = template.pipeline_tree
+            if not attrs["pipeline_tree"]:
+                raise serializers.ValidationError(_("流程不存在快照数据"))
+
         pipeline_tree = attrs.get("pipeline_tree")
         validate_config = SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true"
         # 草稿态保存（开启版本管理 且 未自动发布）跳过 pipeline 校验，
         is_draft_save = validate_config and not auto_release
-        if pipeline_tree and not is_draft_save:
+        if pipeline_tree and not source_template_id and not is_draft_save:
             try:
                 ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TEMPLATE)
             except Exception as e:

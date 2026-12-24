@@ -1554,7 +1554,7 @@ paths:
   /space/{space_id}/create_task_without_template/:
     post:
       operationId: create_task_without_template
-      description: 任务租户由服务端按目标空间补齐，不接受请求体覆盖。创建无模版任务
+      description: 任务租户由服务端按目标空间补齐，不接受请求体覆盖。创建无模版任务。开启蓝鲸插件二次授权时，创建任务前校验流程树及引用的子流程。
       tags: []
       responses:
         '200':
@@ -1797,7 +1797,7 @@ paths:
   /space/{space_id}/create_template_with_a2flow/:
     post:
       operationId: create_template_with_a2flow
-      description: 导入简化流程 JSON 并创建模板
+      description: 导入简化流程 JSON 并创建模板。开启蓝鲸插件二次授权时，校验转换后的流程树及引用的子流程。
       tags: []
       responses:
         '200':
@@ -2053,7 +2053,7 @@ paths:
   /space/{space_id}/get_plugin_schema/:
     get:
       operationId: get_plugin_schema
-      description: 查询单个插件的完整参数 schema
+      description: 查询单个插件的完整参数 schema。开启蓝鲸插件二次授权时，只能查询当前空间已获授权的蓝鲸插件。
       tags: []
       responses:
         '200':
@@ -2530,7 +2530,7 @@ paths:
   /space/{space_id}/create_template/:
     post:
       operationId: create_template
-      description: 创建模版；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。
+      description: 创建模版；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。开启蓝鲸插件二次授权时，校验最终保存的流程树，包括从源模板复制的内容和引用的子流程。
       tags: []
       responses:
         '200':
@@ -4223,7 +4223,7 @@ paths:
   /space/{space_id}/update_template/{template_id}/:
     post:
       operationId: update_template
-      description: 更新模板；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。定时触发器 config.timezone 支持 IANA 时区，新建默认请求时区，编辑省略时保留计划原时区。
+      description: 更新模板；多租户下嵌套子流程仅可引用当前空间模板，单租户保留原有引用行为。定时触发器 config.timezone 支持 IANA 时区，新建默认请求时区，编辑省略时保留计划原时区。开启蓝鲸插件二次授权时，提交的流程树及引用的子流程包含未授权插件会返回业务码 400。
       tags: []
       responses:
         '200':
