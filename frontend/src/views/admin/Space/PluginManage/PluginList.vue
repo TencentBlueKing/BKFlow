@@ -740,7 +740,6 @@ import {
   normalizePluginStatus,
   getTypeText,
   getSourceText,
-  matchPluginSource,
   getCategoryPath,
   buildCategoryNameMap,
   getRowActions,
@@ -829,7 +828,7 @@ export default {
       statusCounts: {},
       filterOptions: {
         plugin_type: [],
-        source_key: [],
+        source_key: {},
         updated_by: [],
       },
       pendingLocateTab: false,  // 仅「搜索条件变化」触发的那次请求才自动定位 Tab，避免覆盖用户手动切换的选择
@@ -1122,9 +1121,8 @@ export default {
         .map(value => ({ text: getTypeText(value, key => this.$t(key)), value }));
     },
     sourceFilters() {
-      return (this.filterOptions.source_key || [])
-        .filter(Boolean)
-        .map(value => ({ text: getSourceText(value, key => this.$t(key)), value }));
+      return Object.entries(this.filterOptions.source_key || {})
+        .map(([value, text]) => ({ text, value }));
     },
     // 状态列筛选选项
     statusFilters() {
@@ -1383,7 +1381,7 @@ export default {
         this.pluginList = this.pinRecommendedIfDefaultSort(list);
         this.total = count;
         this.statusCounts = statusCounts || {};
-        this.filterOptions = filterOptions || { plugin_type: [], source_key: [], updated_by: [] };
+        this.filterOptions = filterOptions || { plugin_type: [], source_key: {}, updated_by: [] };
         this.$nextTick(this.syncFilterPanelOptions);
         if (shouldLocateTab) {
           this.locateFirstAvailableTab();
@@ -1446,8 +1444,8 @@ export default {
         return this.statusGroup(row.status) === value;
       }
       if (property === 'source') {
-        // API 类来源带子级路径（api/apidemo），按类型前缀匹配
-        return matchPluginSource(row.source_key, value);
+        // 筛选值为 source_key 的 key，直接与行来源精确匹配
+        return String(row.source_key || '') === String(value || '');
       }
       const fieldMap = { type: 'plugin_type', source: 'source_key' };
       const field = fieldMap[property] || property;
