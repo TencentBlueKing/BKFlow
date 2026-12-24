@@ -16,11 +16,12 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import json
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -30,6 +31,7 @@ from bkflow.constants import TaskTriggerMethod
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.exceptions import ValidationError
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
+from bkflow.space.models import Space
 from bkflow.template.models import Template, TemplateSnapshot
 
 
@@ -53,10 +55,12 @@ def create_mock_task(request, space_id):
         )
 
     # 优先使用草稿版本的 pipeline_tree，如果没有草稿版本则使用最新发布版本
-    try:
-        draft_snapshot = TemplateSnapshot.objects.get(template_id=template.id, draft=True, is_deleted=False)
+    draft_snapshot = (
+        TemplateSnapshot.objects.filter(template_id=template.id, draft=True, is_deleted=False).order_by("-id").first()
+    )
+    if draft_snapshot is not None:
         pipeline_tree = draft_snapshot.data
-    except TemplateSnapshot.DoesNotExist:
+    else:
         # 如果没有草稿版本，使用最新发布版本
         pipeline_tree = template.pipeline_tree
 
@@ -113,6 +117,7 @@ def create_mock_task(request, space_id):
         create_task_data.setdefault("extra_info", {}).setdefault("custom_context", {})[
             "custom_span_attributes"
         ] = custom_span_attributes
+    create_task_data["tenant_id"] = Space.objects.get(id=space_id).tenant_id
 
     create_task_data["extra_info"] = OpenPluginSnapshotService.prepare_task_extra_info(
         space_id=int(space_id),

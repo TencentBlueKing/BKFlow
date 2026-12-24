@@ -69,7 +69,21 @@ def build_pipeline_tree():
             "flow2": {"id": "flow2", "source": "node1", "target": "end_event_id", "is_default": False},
         },
         "gateways": {},
-        "constants": {"${key1}": {"key": "key1", "value": "value1", "show_type": "show"}},
+        "constants": {
+            "${key1}": {
+                "key": "${key1}",
+                "value": "value1",
+                "show_type": "show",
+                "custom_type": "",
+                "source_type": "custom",
+                "source_tag": "",
+                "source_info": {},
+                "name": "key1",
+                "desc": "",
+                "index": 0,
+                "validation": "",
+            }
+        },
         "outputs": ["${key1}"],
     }
 
@@ -566,7 +580,7 @@ class TestTemplate:
 
         outputs = template.outputs()
         assert "${key1}" in outputs
-        assert outputs["${key1}"]["key"] == "key1"
+        assert outputs["${key1}"]["key"] == "${key1}"
 
     @mock.patch("bkflow.template.models.SpaceConfig.get_config")
     def test_outputs_with_version(self, mock_get_config):
@@ -707,17 +721,9 @@ class TestTemplateSnapshot:
         assert snapshot.draft is False
         assert snapshot.data == self.pipeline_tree
 
-    def test_create_draft_snapshot_with_version(self):
-        """测试创建带版本号的草稿快照"""
-        snapshot = TemplateSnapshot.create_draft_snapshot(self.pipeline_tree, "admin", version="1.0.0")
-
-        assert snapshot.version == "1.0.0"
-        assert snapshot.creator == "admin"
-        assert snapshot.draft is False  # 有版本号时不是草稿
-
     def test_create_draft_snapshot_without_version(self):
         """测试创建不带版本号的草稿快照"""
-        snapshot = TemplateSnapshot.create_draft_snapshot(self.pipeline_tree, "admin")
+        snapshot = TemplateSnapshot.create_unpublished_snapshot(self.pipeline_tree, "admin", draft=True)
 
         assert snapshot.creator == "admin"
         assert snapshot.draft is True  # 无版本号时是草稿

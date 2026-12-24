@@ -21,24 +21,25 @@ import logging
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
-from django.utils import timezone
-from django.utils.translation import ugettext_lazy as _
-from pipeline.validators import validate_pipeline_tree
+from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from webhook.signals import event_broadcast_signal
 
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import (
     MAX_LEN_OF_TEMPLATE_NAME,
+    DraftOperation,
     TemplateOperationSource,
     TemplateOperationType,
+    ValidateType,
     WebhookEventType,
     WebhookScopeType,
 )
 from bkflow.exceptions import ValidationError
 from bkflow.label.models import Label, TemplateLabelRelation
-from bkflow.permission.models import TEMPLATE_PERMISSION_TYPE, Token
+from bkflow.permission.models import TEMPLATE_PERMISSION_TYPE
+from bkflow.permission.services import iter_user_grants
+from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.pipeline_web.preview_base import PipelineTemplateWebPreviewer
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
 from bkflow.space.configs import (
@@ -60,7 +61,10 @@ from bkflow.template.utils import (
     send_callback,
     validate_pipeline_tree_gateway_expression,
 )
-from bkflow.utils.pipeline import replace_subprocess_version
+from bkflow.utils.pipeline import (
+    build_default_pipeline_tree,
+    replace_subprocess_version,
+)
 from bkflow.utils.version import bump_custom
 from bkflow.utils.webhook import (
     apply_webhook_configs,
@@ -114,6 +118,8 @@ class TemplateSerializer(serializers.ModelSerializer):
     labels = serializers.ListField(help_text=_("标签"), child=serializers.IntegerField(), required=False)
     webhook_configs = serializers.JSONField(help_text="webhook配置", required=False)
     enable_webhook = serializers.BooleanField(help_text="是否启用webhook", required=False)
+    # 草稿记录达到最大数量时如何操作
+    draft_operation = serializers.CharField(help_text="草稿操作", required=False, allow_blank=True, allow_null=True)
 
     def validate_space_id(self, space_id):
         if not Space.objects.filter(id=space_id).exists():
@@ -155,12 +161,6 @@ class TemplateSerializer(serializers.ModelSerializer):
     def validate_pipeline_tree(self, pipeline_tree):
         # 校验树的合法性
 
-        try:
-            validate_pipeline_tree(pipeline_tree, cycle_tolerate=True)
-        except Exception as e:
-            logger.exception(f"CreateTemplateSerializer pipeline validate error, err = {e}")
-            raise serializers.ValidationError(_(f"参数校验失败，pipeline校验不通过, err={e}"))
-
         if self.context["request"].method == "POST":
             space_id = self.initial_data.get("space_id")
             scope_type = self.initial_data.get("scope_type")
@@ -169,6 +169,13 @@ class TemplateSerializer(serializers.ModelSerializer):
             space_id = getattr(self.instance, "space_id", None)
             scope_type = getattr(self.instance, "scope_type", None)
             scope_value = getattr(self.instance, "scope_value", None)
+
+        try:
+            if not SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
+                ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TEMPLATE)
+        except Exception as e:
+            logger.exception(f"TemplateSerializer pipeline validate error, err = {e}")
+            raise serializers.ValidationError(_(f"参数校验失败，pipeline校验不通过, err={e}"))
 
         try:
             space_gateway_expression = SpaceConfig.get_config(space_id, GatewayExpressionConfig.name)
@@ -188,10 +195,6 @@ class TemplateSerializer(serializers.ModelSerializer):
         if space_id:
             OpenPluginSnapshotService.validate_pipeline_tree(space_id=space_id, pipeline_tree=pipeline_tree)
 
-        validate_data = PipelineTemplateWebPreviewer.validate_loop_variables(pipeline_tree)
-        if not validate_data["has_loop"]:
-            raise serializers.ValidationError(_(validate_data["error_message"]))
-
         return pipeline_tree
 
     @transaction.atomic()
@@ -210,7 +213,7 @@ class TemplateSerializer(serializers.ModelSerializer):
             scope_id=validated_data.get("scope_value") or self.initial_data.get("scope_value"),
         )
         if SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
-            snapshot = TemplateSnapshot.create_draft_snapshot(pipeline_tree, username)
+            snapshot = TemplateSnapshot.create_unpublished_snapshot(pipeline_tree, username, draft=True)
         else:
             snapshot = TemplateSnapshot.create_snapshot(pipeline_tree, username, "1.0.0")
         validated_data["snapshot_id"] = snapshot.id
@@ -273,7 +276,24 @@ class TemplateSerializer(serializers.ModelSerializer):
             scope_id=validated_data.get("scope_value", instance.scope_value),
         )
         if SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) == "true":
-            instance.update_draft_snapshot(pipeline_tree, username)
+            draft_desc = f"基于v{instance.version}" if instance.version else None
+            snapshot_obj = TemplateSnapshot.objects.filter(template_id=instance.id, draft=True, is_deleted=False)
+            if snapshot_obj.count() >= settings.MAX_TEMPLATE_DRAFT_COUNT:
+                draft_operation = validated_data.get("draft_operation")
+                if draft_operation == DraftOperation.CLEAR_KEEP_LATEST:
+                    # 清空草稿，再建新草稿
+                    TemplateSnapshot.objects.filter(template_id=instance.id, draft=True).delete()
+                else:
+                    # 默认 delete_oldest：删除最旧的一条草稿，再创建新草稿
+                    oldest_snapshot = snapshot_obj.order_by("id").first()
+                    if oldest_snapshot is not None:
+                        oldest_snapshot.delete()
+            snapshot = TemplateSnapshot.create_unpublished_snapshot(
+                pipeline_tree, username, draft=True, template_id=instance.id, desc=draft_desc
+            )
+            # 判断下此时是否发布过（是否有正式版本），没有的话需要将流程的数据修改为最新的草稿
+            if not instance.has_published_version():
+                instance.snapshot_id = snapshot.id
         else:
             if instance.snapshot_version is None:
                 current_version = "1.0.0"
@@ -296,7 +316,7 @@ class TemplateSerializer(serializers.ModelSerializer):
             Trigger.objects.batch_modify_triggers(instance, validated_data["triggers"], username)
         except Exception as e:
             logger.exception(f"Triggers update or create failed,{e}")
-            raise serializers.ValidationError(detail={"msg": (f"更新失败,{e}")})
+            raise serializers.ValidationError(detail={"msg": f"更新失败,{e}"})
 
         enable_webhook = validated_data.get("enable_webhook")
         webhook_configs = validated_data.get("webhook_configs", [])
@@ -323,14 +343,12 @@ class TemplateSerializer(serializers.ModelSerializer):
         ):
             return TEMPLATE_PERMISSION_TYPE
         username = self.context["request"].user.username
-        permissions = Token.objects.filter(
-            Q(resource_id=f"{instance.scope_type}_{instance.scope_value}", resource_type="SCOPE")
-            | Q(resource_id=instance.id, resource_type="TEMPLATE"),
-            space_id=instance.space_id,
-            user=username,
-            expired_time__gte=timezone.now(),
-        ).values_list("permission_type", flat=True)
-        return list(set(permissions))
+        permissions = iter_user_grants(
+            instance.space_id,
+            username,
+            [("SCOPE", f"{instance.scope_type}_{instance.scope_value}"), ("TEMPLATE", instance.id)],
+        )
+        return list({grant.permission_type for grant in permissions})
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -341,11 +359,17 @@ class TemplateSerializer(serializers.ModelSerializer):
         flow_version_config = (
             SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) == "true"
         )
-        pipeline_tree = replace_subprocess_version(pre_pipeline_tree, flow_version_config)
-        data["pipeline_tree"] = pipeline_tree
+
+        if not pre_pipeline_tree:
+            pre_pipeline_tree = build_default_pipeline_tree("empty")
+        pre_pipeline_tree = replace_subprocess_version(pre_pipeline_tree, flow_version_config)
+
+        data["pipeline_tree"] = pre_pipeline_tree
         webhook_configs = get_webhook_configs(scope_code=str(instance.id))
         data["webhook_configs"] = webhook_configs
         data["enable_webhook"] = True if webhook_configs else False
+        templates_labels = TemplateLabelRelation.objects.fetch_labels(instance.id)
+        data["labels"] = templates_labels
         return data
 
     class Meta:
@@ -403,6 +427,14 @@ class TemplateMockSchemeSerializer(serializers.ModelSerializer):
     class Meta:
         model = TemplateMockScheme
         fields = "__all__"
+
+    def get_fields(self):
+        fields = super().get_fields()
+        # 更新期禁止通过请求体改写 space_id/template_id 归属。
+        if self.instance is not None:
+            fields["space_id"].read_only = True
+            fields["template_id"].read_only = True
+        return fields
 
 
 class TemplateMockDataListSerializer(serializers.Serializer):
@@ -478,6 +510,7 @@ class TemplateSnapshotSerializer(serializers.ModelSerializer):
             "template_id",
             "desc",
             "draft",
+            "auto_save",
             "creator",
             "operator",
             "md5sum",

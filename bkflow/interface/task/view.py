@@ -19,9 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import logging
 
-from django.db.models import Q
-from django.utils import timezone
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -48,23 +46,32 @@ from bkflow.interface.task.permissions import (
 )
 from bkflow.interface.task.utils import StageConstantHandler, StageJobStateHandler
 from bkflow.label.models import Label
-from bkflow.permission.models import TASK_PERMISSION_TYPE, ResourceType, Token
+from bkflow.permission.models import (
+    TASK_AUTH_CODES,
+    TEMPLATE_PERMISSION_TO_TASK_AUTH,
+    ResourceType,
+)
+from bkflow.permission.services import get_valid_token, iter_user_grants
 from bkflow.space.configs import SuperusersConfig
 from bkflow.space.models import SpaceConfig
 from bkflow.space.permissions import SpaceSuperuserPermission
+from bkflow.space.tenant import TenantScopeMixin, ensure_space_tenant
 from bkflow.utils.permissions import AdminPermission
+from bkflow.utils.renderers import get_node_detail_renderer_classes
+from bkflow.utils.time_zone import get_user_timezone
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
 from bkflow.utils.webhook import get_webhook_delivery_history_by_delivery_id
 
 logger = logging.getLogger("root")
 
 
-class TaskInterfaceAdminViewSet(GenericViewSet):
+class TaskInterfaceAdminViewSet(TenantScopeMixin, GenericViewSet):
     permission_classes = [AdminPermission | SpaceSuperuserPermission]
 
     @action(methods=["GET"], detail=False, url_path="get_task_list/(?P<space_id>\\d+)")
     def get_task_list(self, request, space_id):
-        client = TaskComponentClient(space_id=space_id)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, time_zone=time_zone)
         # 把标签名称转换为id进行搜索
         query_params = request.query_params.copy()
         labels = request.query_params.get("label", "")
@@ -74,14 +81,15 @@ class TaskInterfaceAdminViewSet(GenericViewSet):
         result = client.task_list(data={**query_params, "space_id": space_id})
         return Response(enrich_task_list_result_labels(result))
 
-    @action(methods=["POST"], detail=False, url_path="update_labels/(?P<space_id>\\d+)/(?P<pk>\\d+)")
-    def update_labels(self, request, space_id, pk=None):
+    @action(methods=["POST"], detail=False, url_path="update_labels/(?P<space_id>\\d+)/(?P<task_id>\\d+)")
+    def update_labels(self, request, space_id, task_id=None):
         """
-        更新特定任务（pk指定）的标签列表。
+        更新特定任务（task_id指定）的标签列表。
         请求体期望格式：{"label_ids": [1, 2, 5]}
         """
-        client = TaskComponentClient(space_id=space_id)
-        result = client.update_labels(pk, data={**request.data, "space_id": space_id})
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, time_zone=time_zone)
+        result = client.update_labels(task_id, data={**request.data, "space_id": space_id})
         labels_map = Label.objects.get_labels_map(set(result["data"]))
         result["data"] = [labels_map.get(label_id) for label_id in result["data"]]
         return Response(result)
@@ -89,20 +97,22 @@ class TaskInterfaceAdminViewSet(GenericViewSet):
     @swagger_auto_schema(methods=["post"], operation_description="任务状态查询", request_body=GetTasksStatesBodySerializer)
     @action(methods=["POST"], detail=False, url_path="get_tasks_states")
     def get_tasks_states(self, request, *args, **kwargs):
+        time_zone = get_user_timezone(request)
         ser = GetTasksStatesBodySerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         space_id, task_ids = ser.validated_data["space_id"], ser.validated_data["task_ids"]
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, time_zone=time_zone)
         result = client.get_tasks_states(data={"task_ids": task_ids, "space_id": space_id})
         return Response(result)
 
     @swagger_auto_schema(methods=["post"], operation_description="批量删除任务", request_body=TaskBatchDeleteSerializer)
     @action(methods=["POST"], detail=False, url_path="batch_delete_tasks")
     def batch_delete_tasks(self, request, *args, **kwargs):
+        time_zone = get_user_timezone(request)
         ser = TaskBatchDeleteSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, time_zone=time_zone)
         data = {
             "task_ids": ser.validated_data["task_ids"],
             "is_full": ser.validated_data["is_full"],
@@ -114,12 +124,13 @@ class TaskInterfaceAdminViewSet(GenericViewSet):
         return Response(result)
 
 
-class TaskInterfaceSystemSuperuserViewSet(GenericViewSet):
+class TaskInterfaceSystemSuperuserViewSet(TenantScopeMixin, GenericViewSet):
     permission_classes = [AdminPermission]
 
     @swagger_auto_schema(methods=["post"], operation_description="触发引擎管理操作", request_body=TaskEngineAdminSerializer)
     @action(methods=["POST"], detail=False, url_path="trigger_engine_admin_action")
     def trigger_engine_admin_action(self, request, *args, **kwargs):
+        time_zone = get_user_timezone(request)
         ser = TaskEngineAdminSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         space_id, instance_id, action, data = (
@@ -128,12 +139,12 @@ class TaskInterfaceSystemSuperuserViewSet(GenericViewSet):
             ser.validated_data["action"],
             ser.validated_data["data"],
         )
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, time_zone=time_zone)
         result = client.trigger_engine_admin_action(instance_id, action, data=data)
         return Response(result)
 
 
-class TaskInterfaceViewSet(GenericViewSet):
+class TaskInterfaceViewSet(TenantScopeMixin, GenericViewSet):
     OPERATE_ABOVE_ACTIONS = ["operate_node", "operate_task"]
     MOCK_ABOVE_ACTIONS = ["get_task_mock_data"]
     permission_classes = [
@@ -145,27 +156,26 @@ class TaskInterfaceViewSet(GenericViewSet):
         if data.get("result", False):
             task_detail = data["data"]
             if request.user.is_superuser or getattr(request, "is_space_superuser", False):
-                task_detail["auth"] = TASK_PERMISSION_TYPE
+                task_detail["auth"] = TASK_AUTH_CODES
                 return
 
-            base_query = Q(
-                resource_id=f"{task_detail['scope_type']}_{task_detail['scope_value']}", resource_type="SCOPE"
-            ) | Q(resource_id=task_detail["id"], resource_type="TASK")
-
-            base_query |= Q(resource_id=task_detail["template_id"], resource_type="TEMPLATE")
-
-            permissions = Token.objects.filter(
-                base_query,
-                space_id=task_detail["space_id"],
-                user=request.user.username,
-                expired_time__gte=timezone.now(),
-            ).values_list("resource_type", "permission_type")
+            permissions = iter_user_grants(
+                task_detail["space_id"],
+                request.user.username,
+                [
+                    ("SCOPE", f"{task_detail['scope_type']}_{task_detail['scope_value']}"),
+                    ("TASK", task_detail["id"]),
+                    ("TEMPLATE", task_detail["template_id"]),
+                ],
+            )
 
             # 模板权限增加 FLOW_ 前缀，便于前端区分模板权限与任务/作用域权限
             auth_set = set()
-            for resource_type, permission_type in permissions:
+            for grant in permissions:
+                resource_type, permission_type = grant.resource_type, grant.permission_type
                 if resource_type == ResourceType.TEMPLATE.value:
-                    auth_set.add(f"FLOW_{permission_type}")
+                    # 保留非标准组合的历史响应（如 TEMPLATE + OPERATE -> FLOW_OPERATE）。
+                    auth_set.add(TEMPLATE_PERMISSION_TO_TASK_AUTH.get(permission_type, f"FLOW_{permission_type}"))
                 else:
                     auth_set.add(permission_type)
 
@@ -176,24 +186,25 @@ class TaskInterfaceViewSet(GenericViewSet):
         if request.user.is_superuser or request.user.username in SpaceConfig.get_config(
             request_space_id, SuperusersConfig.name
         ):
+            ensure_space_tenant(request, request_space_id)
             return request_space_id
 
-        try:
-            return Token.objects.get(
-                token=request.token, expired_time__gte=timezone.now(), user=request.user.username
-            ).space_id
-        except Token.DoesNotExist:
-            logger.exception("find token is not exist")
-            raise APIRequestError(
-                _("当前token已过期或不存在，token={token}, user={username}").format(
-                    token=request.token, username=request.user.username
-                )
+        token = get_valid_token(request.token, request.user.username, request_space_id, request)
+        if token is not None:
+            ensure_space_tenant(request, token.space_id)
+            return token.space_id
+        logger.warning("find token is not exist")
+        raise APIRequestError(
+            _("当前token已过期或不存在，token={token}, user={username}").format(
+                token=request.token, username=request.user.username
             )
+        )
 
     @action(methods=["GET"], detail=False, url_path="get_task_detail/(?P<task_id>\\d+)")
     def get_task_detail(self, request, task_id, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         result = client.get_task_detail(task_id)
         self._inject_user_task_auth(request, result)
         if result.get("result") and result.get("data"):
@@ -204,7 +215,8 @@ class TaskInterfaceViewSet(GenericViewSet):
     @action(methods=["GET"], detail=False, url_path="get_task_states/(?P<task_id>\\d+)")
     def get_task_states(self, request, task_id, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         data = {"space_id": space_id}
         result = client.get_task_states(task_id, data=data)
         return Response(result)
@@ -212,27 +224,36 @@ class TaskInterfaceViewSet(GenericViewSet):
     @action(methods=["GET"], detail=False, url_path="get_task_mock_data/(?P<task_id>\\d+)")
     def get_task_mock_data(self, request, task_id, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         result = client.get_task_mock_data(task_id)
         return Response(result)
 
     @action(methods=["POST"], detail=False, url_path="operate_task/(?P<task_id>\\d+)/(?P<operation>\\w+)")
     def operate_task(self, request, task_id, operation, *args, **kwargs):
         space_id = self.get_space_id(request)
-
+        time_zone = get_user_timezone(request)
         with start_trace(
             "operate_task_interface", True, space_id=space_id, task_id=task_id, call_from=CallFrom.WEB.value
         ):
             append_attributes({"operation": operation})
-            client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+            client = TaskComponentClient(
+                space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone
+            )
             request.data["operator"] = request.user.username
             result = client.operate_task(task_id, operation, request.data)
             return Response(result)
 
-    @action(methods=["GET"], detail=False, url_path="get_task_node_detail/(?P<task_id>\\w+)/node/(?P<node_id>\\w+)")
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="get_task_node_detail/(?P<task_id>\\w+)/node/(?P<node_id>\\w+)",
+        renderer_classes=get_node_detail_renderer_classes(),
+    )
     def get_task_node_detail(self, request, task_id, node_id, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         result = client.get_task_node_detail(task_id, node_id, username=request.user.username, data=request.GET)
         return Response(result)
 
@@ -243,7 +264,7 @@ class TaskInterfaceViewSet(GenericViewSet):
     )
     def operate_node(self, request, task_id, node_id, operation, *args, **kwargs):
         space_id = self.get_space_id(request)
-
+        time_zone = get_user_timezone(request)
         with start_trace(
             "operate_task_node_interface",
             True,
@@ -253,7 +274,9 @@ class TaskInterfaceViewSet(GenericViewSet):
             call_from=CallFrom.WEB.value,
         ):
             append_attributes({"operation": operation})
-            client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+            client = TaskComponentClient(
+                space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone
+            )
             request.data["operator"] = request.user.username
             result = client.node_operate(task_id, node_id, operation, request.data)
             return Response(result)
@@ -265,28 +288,32 @@ class TaskInterfaceViewSet(GenericViewSet):
     )
     def get_task_node_log(self, request, task_id, node_id, version, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         result = client.get_task_node_log(task_id, node_id, version, data=request.query_params)
         return Response(result)
 
     @action(methods=["GET"], detail=False, url_path="render_current_constants/(?P<task_id>\\d+)")
     def render_current_constants(self, request, task_id, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         result = client.render_current_constants(task_id)
         return Response(result)
 
     @action(methods=["GET"], detail=False, url_path="get_task_operation_record/(?P<task_id>\\d+)")
     def get_task_operation_record(self, request, task_id, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         result = client.get_task_operation_record(task_id, data=request.query_params)
         return Response(result)
 
     @action(methods=["GET"], detail=False, url_path="get_node_snapshot_config/(?P<task_id>\\d+)/(?P<node_id>\\w+)")
     def get_node_snapshot_config(self, request, task_id, node_id, *args, **kwargs):
         space_id = self.get_space_id(request)
-        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser, time_zone=time_zone)
         data = {"node_id": node_id}
         result = client.get_node_snapshot_config(task_id, data)
         return Response(result)
@@ -295,7 +322,8 @@ class TaskInterfaceViewSet(GenericViewSet):
     def get_stage_and_job_states(self, request, task_id, *args, **kwargs):
         """获取stage和job状态的视图函数"""
         space_id = self.get_space_id(request)
-        handler = StageJobStateHandler(space_id, request.user.is_superuser)
+        time_zone = get_user_timezone(request)
+        handler = StageJobStateHandler(space_id, request.user.is_superuser, time_zone=time_zone)
         result = handler.process(task_id)
         return Response(result)
 
@@ -304,11 +332,12 @@ class TaskInterfaceViewSet(GenericViewSet):
     def render_stage_constants(self, request, task_id, *args, **kwargs):
         """渲染stage画布变量"""
         space_id = self.get_space_id(request)
+        time_zone = get_user_timezone(request)
         serializer = RenderConstantsBodySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         node_ids = serializer.validated_data.get("node_ids", [])
         stage_constants = serializer.validated_data.get("to_render_constants", {})
-        handler = StageConstantHandler(space_id, request.user.is_superuser)
+        handler = StageConstantHandler(space_id, request.user.is_superuser, time_zone=time_zone)
         result = handler.process(task_id, node_ids, stage_constants)
         return Response(result)
 

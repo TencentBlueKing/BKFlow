@@ -16,15 +16,16 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import hashlib
 import json
 
 from django.conf import settings
 from django.db import models
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from pipeline.models import CompressJSONField, SnapshotManager
 
-from bkflow.utils.crypt import BaseCrypt
+from bkflow.utils.crypt import CredentialCrypt
 from bkflow.utils.md5 import compute_pipeline_md5
 
 
@@ -90,7 +91,7 @@ class BaseSecretField:
     Secret字段：入库加密， 出库解密
     """
 
-    _crypt = BaseCrypt(instance_key=settings.PRIVATE_SECRET)
+    _crypt = CredentialCrypt(instance_key=settings.PRIVATE_SECRET)
 
     def from_db_value(self, value, expression, connection):
         if not value:
@@ -147,7 +148,7 @@ class SecretSingleJsonField(models.JSONField):
         存储时：{"username": "encrypted_admin", "password": "encrypted_secret123"}
     """
 
-    _crypt = BaseCrypt(instance_key=settings.PRIVATE_SECRET)
+    _crypt = CredentialCrypt(instance_key=settings.PRIVATE_SECRET)
 
     def from_db_value(self, value, expression, connection):
         """
@@ -174,6 +175,8 @@ class SecretSingleJsonField(models.JSONField):
                 try:
                     decrypted_data[key] = self._crypt.decrypt(val)
                 except Exception:
+                    if isinstance(val, str) and val.startswith(CredentialCrypt.SM4_PREFIX):
+                        raise
                     # 如果解密失败，返回原值（可能是未加密的旧数据）
                     decrypted_data[key] = val
             else:

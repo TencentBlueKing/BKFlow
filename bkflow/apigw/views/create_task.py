@@ -21,7 +21,7 @@ import json
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from webhook.signals import event_broadcast_signal
@@ -34,6 +34,7 @@ from bkflow.exceptions import ValidationError
 from bkflow.label.models import Label
 from bkflow.label.serializers import LabelSerializer
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
+from bkflow.space.models import Space
 from bkflow.template.models import Template
 from bkflow.utils.trace import CallFrom, trace_view
 
@@ -58,6 +59,10 @@ def create_task(request, space_id):
                 space_id=space_id, template_id=ser.data["template_id"]
             )
         )
+
+    # 模板仅存在草稿版本、没有正式版本时不允许创建任务
+    if not template.has_published_version():
+        raise ValidationError(_("模版没有正式版本，不允许创建任务"))
 
     create_task_data = dict(ser.data)
     create_task_data["scope_type"] = template.scope_type
@@ -94,6 +99,8 @@ def create_task(request, space_id):
         create_task_data.setdefault("extra_info", {}).setdefault("custom_context", {})[
             "custom_span_attributes"
         ] = custom_span_attributes
+    create_task_data["extra_info"]["template_version"] = template.version
+    create_task_data["tenant_id"] = Space.objects.get(id=space_id).tenant_id
 
     client = TaskComponentClient(space_id=space_id)
     result = client.create_task(create_task_data)

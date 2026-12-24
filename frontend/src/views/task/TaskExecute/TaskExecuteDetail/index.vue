@@ -43,6 +43,7 @@
           scopeData: {
             scope_type: 'space',
             scope_value: this.spaceId,
+            space_id: this.spaceId,
           },
           ...canvasEditorApi,
           executeFlowTask: params => canvasEditorApi.executeFlowTask({ task_id: params.task_id, action: 'start' }),

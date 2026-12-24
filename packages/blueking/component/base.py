@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -29,7 +28,7 @@ from .exceptions import ComponentAPIException
 logger = logging.getLogger("component")
 
 
-class ComponentAPI(object):
+class ComponentAPI:
     """Single API for Component"""
 
     HTTP_STATUS_OK = 200
@@ -54,12 +53,13 @@ class ComponentAPI(object):
         try:
             return self._call(*args, **kwargs)
         except ComponentAPIException as e:
-            # Combine log message
-            log_message = [e.error_message, "url=%(url)s" % {"url": e.api_obj.url}]
-            if e.resp:
-                log_message.append("content: %s" % e.resp.text)
-
-            logger.exception("\n".join(log_message))
+            logger.error(
+                "Component request failed: method=%s path=%s status=%s error=%s",
+                self.method,
+                self.path,
+                getattr(e.resp, "status_code", None),
+                e.error_message,
+            )
 
             # Try return error message from remote service
             if e.resp is not None:
@@ -88,8 +88,8 @@ class ComponentAPI(object):
         try:
             resp = self.client.request(self.method, self.url, params=params, data=data)
         except Exception as e:
-            logger.exception("Error occurred when requesting method=%s url=%s", self.method, self.url)
-            raise ComponentAPIException(self, "Request component error, Exception: %s" % str(e))
+            # 请求异常可能包含带凭据的完整 URL，只保留异常类型。
+            raise ComponentAPIException(self, "Request component error: %s" % type(e).__name__) from None
 
         # Parse result
         if resp.status_code != self.HTTP_STATUS_OK:
@@ -102,13 +102,11 @@ class ComponentAPI(object):
             log_level = logging.DEBUG if json_resp["result"] else logging.ERROR
             logger.log(
                 log_level,
-                "Component return message: %s, request_id=%s, url=%s, params=%s, data=%s, response=%s",
-                json_resp["message"],
+                "Component request: method=%s path=%s result=%s request_id=%s",
+                self.method,
+                self.path,
+                json_resp["result"],
                 json_resp.get("request_id"),
-                self.url,
-                params,
-                data,
-                resp.text,
             )
 
             # Return default return value

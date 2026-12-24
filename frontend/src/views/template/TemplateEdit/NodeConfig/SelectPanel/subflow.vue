@@ -164,7 +164,7 @@
             if (searchStr !== '') {
               const reg = new RegExp(searchStr, 'i');
               if (reg.test(tpl.name)) {
-                tplCopy.highlightName = this.filterXSS(tplCopy.name).replace(reg, `<span style="color: #ff9c01;">${this.searchStr}</span>`);
+                tplCopy.highlightName = this.filterXSS(tplCopy.name).replace(reg, `<span style="color: #ff9c01;">${this.filterXSS(this.searchStr)}</span>`);
               }
             }
             result.push(tplCopy);

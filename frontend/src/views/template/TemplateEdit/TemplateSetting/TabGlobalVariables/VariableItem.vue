@@ -313,6 +313,8 @@
             ? this.pipelineTreeData.constants
             : this.$store.state.template.constants;
           this.previewParams = {
+            space_id: this.$store.state.template.spaceId,
+            template_id: this.$store.state.template.template_id,
             constants,
             extra_data: {
               executor: this.username,

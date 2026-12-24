@@ -28,6 +28,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import mixins, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from bkflow.constants import (
@@ -82,6 +83,8 @@ from bkflow.task.serializers import (
 from bkflow.utils.handlers import handle_plain_log
 from bkflow.utils.mixins import BKFLOWCommonMixin
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
+from bkflow.utils.renderers import get_node_detail_renderer_classes
+from bkflow.utils.tenant import EngineTenantScopeMixin
 from bkflow.utils.trace import start_trace
 from bkflow.utils.views import SimpleGenericViewSet
 
@@ -143,7 +146,7 @@ def validate_task_info(func):
         space_id, from_superuser = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY), request.headers.get(
             settings.APP_INTERNAL_FROM_SUPERUSER_HEADER_KEY, "0"
         )
-        from_superuser = True if from_superuser == "1" else False
+        from_superuser = from_superuser == "1" and not settings.ENABLE_MULTI_TENANT_MODE
         task_instance = self.get_object()
         if not from_superuser and not (space_id and str(space_id) == str(task_instance.space_id)):
             return Response({"result": False, "data": None, "message": "space_id is invalid"}, status=403)
@@ -158,6 +161,7 @@ def validate_task_info(func):
 
 @method_decorator(login_exempt, name="dispatch")
 class TaskInstanceViewSet(
+    EngineTenantScopeMixin,
     BKFLOWCommonMixin,
     mixins.CreateModelMixin,
     mixins.RetrieveModelMixin,
@@ -171,7 +175,7 @@ class TaskInstanceViewSet(
     VALID_TASK_OPERATIONS = ["start", "pause", "resume", "revoke"]
     VALID_NODE_OPERATIONS = ["retry", "skip", "callback", "forced_fail", "skip_exg", "skip_cpg"]
     filter_backends = [DjangoFilterBackend]
-    filter_class = TaskInstanceFilterSet
+    filterset_class = TaskInstanceFilterSet
 
     def task_response_wrapper(self, data):
         if all([key in data for key in ["result", "data", "message"]]):
@@ -187,6 +191,15 @@ class TaskInstanceViewSet(
         elif self.action == "retrieve":
             return RetrieveTaskInstanceSerializer
         return super().get_serializer_class()
+
+    def _engine_config_space_id(self):
+        """返回内部调用空间；space_id=0/缺省表示平台级默认配置查询。"""
+        space_id = self.request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+        if not space_id or space_id == "0":
+            return None
+        if not str(space_id).isdigit():
+            raise PermissionDenied("space_id is invalid")
+        return int(space_id)
 
     def _should_keep_debug_tasks(self):
         """列表默认隐藏 DEBUG；显式按 create_method 或按主键查询时保留。
@@ -246,15 +259,33 @@ class TaskInstanceViewSet(
         ser.is_valid(raise_exception=True)
         validated_params = ser.validated_data
         label_ids = validated_params["label_ids"].split(",")
-        queryset = (
-            TaskLabelRelation.objects.filter(label_id__in=label_ids).values("label_id").annotate(count=Count("id"))
+        space_id = validated_params["space_id"]
+        scope_type = validated_params.get("scope_type")
+        scope_value = validated_params.get("scope_value")
+
+        # 仅统计属于当前空间、且流程作用域匹配的任务，避免统计到其他空间或作用域的引用
+        space_task_filter = {"space_id": space_id}
+        scope_applied = False
+        if scope_type is not None and scope_value is not None:
+            space_task_filter["scope_type"] = scope_type
+            space_task_filter["scope_value"] = scope_value
+            scope_applied = True
+        space_task_ids = TaskInstance.objects.filter(**space_task_filter).values_list("id", flat=True)
+
+        # 获取任务引用数量
+        aggregation_qs = (
+            TaskLabelRelation.objects.filter(label_id__in=label_ids)
+            .filter(task_id__in=space_task_ids)
+            .values("label_id")
+            .annotate(count=Count("id"))
         )
-        label_template_count_map = {item["label_id"]: item["count"] for item in queryset}
+        label_task_count_map = {item["label_id"]: item["count"] for item in aggregation_qs}
+
         result = {}
         for label_id in label_ids:
-            result[label_id] = label_template_count_map.get(int(label_id), 0)
+            result[label_id] = label_task_count_map.get(int(label_id), 0)
 
-        return Response(result)
+        return Response({"result": True, "data": result, "message": "success", "scope_applied": scope_applied})
 
     @action(detail=False, methods=["post"], serializer_class=DeleteTaskLabelRelationSerializer)
     def delete_task_label_relation(self, request, *args, **kwargs):
@@ -527,9 +558,9 @@ class TaskInstanceViewSet(
         if not task_ids:
             return Response({})
         task_id_list = task_ids.split(",")
-        tasks = TaskInstance.objects.filter(id__in=task_id_list, space_id=space_id).values(
-            "id", "execution_snapshot_id"
-        )
+        tasks = TaskInstance.objects.filter(
+            id__in=task_id_list, space_id=space_id, is_deleted=False, is_expired=False
+        ).values("id", "execution_snapshot_id")
         snapshot_ids = [task["execution_snapshot_id"] for task in tasks if task["execution_snapshot_id"]]
 
         snapshot_map = (
@@ -560,7 +591,7 @@ class TaskInstanceViewSet(
         space_id = ser.validated_data["space_id"]
         node_ids = ser.validated_data["node_ids"]
         try:
-            task_instance = TaskInstance.objects.get(id=task_id, space_id=space_id)
+            task_instance = TaskInstance.objects.get(id=task_id, space_id=space_id, is_deleted=False, is_expired=False)
         except TaskInstance.DoesNotExist:
             return Response({"result": False, "data": None, "message": "task not found"})
 
@@ -576,7 +607,12 @@ class TaskInstanceViewSet(
     @swagger_auto_schema(
         methods=["get"], operation_description="任务节点详情查询", query_serializer=GetNodeDetailQuerySerializer
     )
-    @action(detail=True, methods=["get"], url_path="get_task_node_detail/(?P<node_id>\\w+)")
+    @action(
+        detail=True,
+        methods=["get"],
+        url_path="get_task_node_detail/(?P<node_id>\\w+)",
+        renderer_classes=get_node_detail_renderer_classes(),
+    )
     @validate_task_info
     def get_node_detail(self, request, node_id, *args, **kwargs):
         query_ser = GetNodeDetailQuerySerializer(data=request.query_params)
@@ -697,8 +733,11 @@ class TaskInstanceViewSet(
 
         instance_ids = serializer.validated_data["interface_config_ids"]
         simplified = serializer.validated_data["simplified"]
+        space_id = self._engine_config_space_id()
         try:
             instances = EngineSpaceConfig.objects.filter(interface_config_id__in=instance_ids)
+            if space_id:
+                instances = instances.filter(space_id=space_id)
         except EngineSpaceConfig.DoesNotExist as e:
             return Response(exception=True, data={"result": False, "message": str(e)})
         if simplified:
@@ -723,10 +762,21 @@ class TaskInstanceViewSet(
         serializer.is_valid(raise_exception=True)
 
         instance_id = serializer.validated_data.get("interface_config_id", -1)
+        space_id = self._engine_config_space_id()
+        if space_id and str(serializer.validated_data["space_id"]) != str(space_id):
+            return Response(
+                exception=True,
+                data={"result": False, "message": "space_id is invalid"},
+            )
 
         try:
             # 如果有 interface_config_id，则更新，否则创建新的配置
             config_instance = EngineSpaceConfig.objects.get(interface_config_id=instance_id)
+            if space_id and str(config_instance.space_id) != str(space_id):
+                return Response(
+                    exception=True,
+                    data={"result": False, "message": "space_id is invalid"},
+                )
             for attr, value in serializer.validated_data.items():
                 setattr(config_instance, attr, value)
             config_instance.save()
@@ -740,9 +790,12 @@ class TaskInstanceViewSet(
         serializer.is_valid(raise_exception=True)
 
         instance_id = serializer.validated_data["interface_config_ids"]
+        space_id = self._engine_config_space_id()
 
         try:
             instances = EngineSpaceConfig.objects.filter(interface_config_id__in=instance_id)
+            if space_id:
+                instances = instances.filter(space_id=space_id)
             instances.delete()
         except EngineSpaceConfig.DoesNotExist:
             return Response(
@@ -753,6 +806,7 @@ class TaskInstanceViewSet(
 
 @method_decorator(login_exempt, name="dispatch")
 class PeriodicTaskViewSet(
+    EngineTenantScopeMixin,
     BKFLOWCommonMixin,
     mixins.CreateModelMixin,
     mixins.RetrieveModelMixin,
@@ -762,6 +816,9 @@ class PeriodicTaskViewSet(
 ):
     queryset = PeriodicTask.objects.all()
     serializer_class = PeriodicTaskSerializer
+    # 周期任务会按调用方给定的空间/模板启动真实任务，必须只允许平台管理员或
+    # Interface 模块内部调用，不能沿用 DRF 默认的 AllowAny。
+    permission_classes = [AdminPermission | AppInternalPermission]
 
     def create(self, request, *args, **kwargs):
         serializer = CreatePeriodicTaskSerializer(data=request.data)

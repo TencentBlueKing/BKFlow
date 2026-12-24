@@ -671,6 +671,7 @@
                 templateId: this.templateId,
                 spaceId: this.spaceId,
                 meta_url: metaUrl,
+                api_name: apiMeta.api_key,
                 ...this.scopeInfo,
                 meta_url_template: apiMeta.meta_url_template,
                 source_key: apiMeta.source_key,
@@ -704,7 +705,7 @@
             if (!resp.result) return;
             // 设置host
             const { origin } = window.location;
-            const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${pluginCode}/`;
+            const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${pluginCode}/`;
             $.context.bk_plugin_api_host[pluginCode] = hostUrl;
             // 输入参数
             $.atoms[pluginCode] = {};

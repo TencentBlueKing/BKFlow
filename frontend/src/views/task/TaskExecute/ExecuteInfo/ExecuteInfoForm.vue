@@ -632,6 +632,7 @@
               meta_url_template: apiMeta.meta_url_template,
               source_key: apiMeta.source_key,
               version: resolveUniformApiPluginVersion(this.nodeActivity.component),
+              api_name: apiMeta.api_key,
             });
             if (!resp.result) return;
             // 如果meta API返回了version字段，使用它；否则使用默认值v2.0.0
@@ -677,7 +678,7 @@
           const { outputs: respOutputs, forms, inputs } = resp.data;
           // 获取host
           const { origin } = window.location;
-          const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${plugin}/`;
+          const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${plugin}/`;
           $.context.bk_plugin_api_host[plugin] = hostUrl;
           if (forms.renderform) {
             // 输入参数

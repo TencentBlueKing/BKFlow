@@ -16,16 +16,17 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import copy
 import logging
 
-import jsonschema
+from django.utils.translation import gettext_lazy as _
 from pipeline.engine.utils import calculate_elapsed_time
 from pipeline.exceptions import PipelineException
 from rest_framework import serializers
 
-from bkflow.constants import TaskOperationSource, TaskOperationType
-from bkflow.pipeline_web.parser.validator import validate_web_pipeline_tree
+from bkflow.constants import TaskOperationSource, TaskOperationType, ValidateType
+from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.task.models import (
     EngineSpaceConfigValueType,
     PeriodicTask,
@@ -34,8 +35,10 @@ from bkflow.task.models import (
     TaskOperationRecord,
 )
 from bkflow.task.operations import TaskNodeOperation, TaskOperation
+from bkflow.utils import jsonschema_compat as jsonschema
 from bkflow.utils.handlers import mask_sensitive_data_for_display
 from bkflow.utils.strings import standardize_pipeline_node_name
+from bkflow.utils.tenant import TenantIDField
 
 logger = logging.getLogger("root")
 
@@ -78,6 +81,7 @@ class CreateTaskInstanceSerializer(serializers.ModelSerializer):
     constants = serializers.JSONField(required=False, default={})
     mock_data = CreateTaskMockDataSerializer(required=False, default=dict)
     label_ids = serializers.ListField(required=False, child=serializers.IntegerField())
+    tenant_id = TenantIDField(help_text=_("租户ID"), max_length=32, required=True)
 
     def validate(self, value):
         if value.get("extra_info", {}).get("notify_config") is not None:
@@ -106,7 +110,7 @@ class CreateTaskInstanceSerializer(serializers.ModelSerializer):
                 pipeline_tree["credentials"] = credentials
 
             standardize_pipeline_node_name(pipeline_tree)
-            validate_web_pipeline_tree(pipeline_tree)
+            ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TASK)
         except PipelineException as e:
             msg = f"[API] create_task get invalid pipeline_tree: {e}"
             logger.exception(msg)
@@ -131,6 +135,7 @@ class CreateTaskInstanceSerializer(serializers.ModelSerializer):
             "constants",
             "extra_info",
             "label_ids",
+            "tenant_id",
         ]
 
 
@@ -171,6 +176,7 @@ class RetrieveTaskInstanceSerializer(TaskInstanceSerializer):
     pipeline_tree = serializers.SerializerMethodField()
     outputs = serializers.SerializerMethodField()
     elapsed_time = serializers.SerializerMethodField()
+    template_version = serializers.SerializerMethodField()
 
     def get_pipeline_tree(self, obj):
         return obj.pipeline_tree
@@ -181,6 +187,9 @@ class RetrieveTaskInstanceSerializer(TaskInstanceSerializer):
 
     def get_elapsed_time(self, obj):
         return calculate_elapsed_time(obj.start_time, obj.finish_time)
+
+    def get_template_version(self, obj):
+        return obj.extra_info.get("template_version", "")
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -258,6 +267,7 @@ class PeriodicTaskConfigSerializer(serializers.Serializer):
     pipeline_tree = serializers.JSONField(help_text="流程树", required=False, allow_null=True)
     scope_type = serializers.CharField(help_text="流程所属作用域类型", required=False, allow_null=True)
     scope_value = serializers.CharField(help_text="流程所属作用域值", required=False, allow_null=True)
+    tenant_id = TenantIDField(help_text="流程所属租户", required=True)
 
 
 class CreatePeriodicTaskSerializer(serializers.Serializer):
@@ -268,6 +278,13 @@ class CreatePeriodicTaskSerializer(serializers.Serializer):
     creator = serializers.CharField(max_length=100, help_text="创建人", required=True)
     config = PeriodicTaskConfigSerializer(help_text="流程相关信息", required=True)
     extra_info = serializers.JSONField(help_text="额外信息", required=False)
+
+    def validate_cron(self, value):
+        from bkflow.utils.time_zone import _valid_timezone
+
+        if "timezone" in value and not _valid_timezone(value["timezone"]):
+            raise serializers.ValidationError("Invalid IANA timezone")
+        return value
 
     def validate_trigger_id(self, value):
         if PeriodicTask.objects.filter(trigger_id=value).exists():
@@ -293,16 +310,21 @@ class UpdatePeriodicTaskSerializer(serializers.Serializer):
                     if key not in old_config:
                         raise serializers.ValidationError(f"Invalid config key: {key}")
                     old_config[key] = value
+                field_value = old_config
+                # 更新已有键不会改变字典大小，响应仍须包含合并后的完整配置。
                 validated_data["config"] = old_config
             elif field_name == "is_enabled":
                 instance.set_enabled(field_value)
-                validated_data.pop(field_name)
                 continue
             setattr(instance, field_name, field_value)
         instance.save()
         return instance
 
     def validate_cron(self, cron_data):
+        from bkflow.utils.time_zone import _valid_timezone
+
+        if "timezone" in cron_data and not _valid_timezone(cron_data["timezone"]):
+            raise serializers.ValidationError("Invalid IANA timezone")
         required_fields = ["minute", "hour", "day_of_month", "month_of_year", "day_of_week"]
         if not all(field in cron_data for field in required_fields):
             raise serializers.ValidationError("Cron expression is missing required fields")
@@ -316,6 +338,8 @@ class BatchDeletePeriodicTaskSerializer(serializers.Serializer):
 class LabelRefSerializer(serializers.Serializer):
     label_ids = serializers.CharField(help_text="标签ID", required=True)
     space_id = serializers.IntegerField(help_text="空间ID", required=True)
+    scope_type = serializers.CharField(help_text="流程范围类型", required=False)
+    scope_value = serializers.CharField(help_text="流程范围值", required=False)
 
 
 class TaskUpdateLabelSerializer(serializers.Serializer):

@@ -16,10 +16,11 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from enum import Enum
 
 from django.db import connections, models, transaction
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 
 import env
 from bkflow.contrib.api.collections.task import TaskComponentClient
@@ -55,6 +56,8 @@ class Space(CommonModel):
         (SpaceCreateType.WEB.value, _("WEB")),
     )
 
+    TENANT_MODE = (("global", _("全租户模式")), ("single", _("单租户模式")))
+
     id = models.AutoField(_("空间ID"), primary_key=True)
     # 空间名不允许重复
     name = models.CharField(_("空间名称"), max_length=32, null=False, blank=False, unique=True)
@@ -62,6 +65,8 @@ class Space(CommonModel):
     desc = models.CharField(_("空间描述"), max_length=128, null=True, blank=True)
     platform_url = models.CharField(_("平台提供服务的地址"), max_length=256, null=False, blank=False)
     create_type = models.CharField(_("空间创建的方式"), max_length=32, choices=CREATE_TYPE, default=SpaceCreateType.API.value)
+    tenant_id = models.CharField(max_length=255, default="default", verbose_name="租户ID")
+    tenant_mode = models.CharField(max_length=255, verbose_name="租户模式", choices=TENANT_MODE, null=True, blank=True)
 
     objects = SpaceManager()
 
@@ -73,6 +78,8 @@ class Space(CommonModel):
             "platform_url": self.platform_url,
             "app_code": self.app_code,
             "create_type": self.create_type,
+            "tenant_id": self.tenant_id,
+            "tenant_mode": self.tenant_mode,
         }
 
     @classmethod
@@ -87,18 +94,31 @@ class Space(CommonModel):
 
 class SpaceConfigManager(models.Manager):
     def get_space_ids_of_superuser(self, username):
+        if not isinstance(username, str) or not username:
+            return []
         queryset = self.filter(name=SuperusersConfig.name)
         connection = connections[self.db]
         if connection.features.supports_json_field_contains:
-            return queryset.filter(json_value__contains=username).values_list("space_id", flat=True)
+            queryset = queryset.filter(json_value__contains=[username])
 
-        # sqlite 等不支持 JSON contains lookup 的场景，回退到 Python 侧过滤，
-        # 保证测试与本地开发环境下的行为一致。
+        # 统一在 Python 侧复核列表精确成员关系，避免不同数据库后端的 JSON 包含语义差异。
         return [
             config.space_id
             for config in queryset.only("space_id", "json_value")
             if isinstance(config.json_value, list) and username in config.json_value
         ]
+
+    def is_space_superuser(self, space_id, username):
+        if not isinstance(username, str) or not username:
+            return False
+        queryset = self.filter(space_id=space_id, name=SuperusersConfig.name)
+        connection = connections[self.db]
+        if connection.features.supports_json_field_contains:
+            queryset = queryset.filter(json_value__contains=[username])
+        return any(
+            isinstance(config.json_value, list) and username in config.json_value
+            for config in queryset.only("json_value")
+        )
 
     def get_space_config_info(self, space_id: int, simplified: bool = True) -> list:
         """

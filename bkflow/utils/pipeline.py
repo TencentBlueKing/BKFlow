@@ -16,13 +16,17 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import copy
 import logging
+import re
+from collections import defaultdict
 from typing import Optional
 
 from bamboo_engine.utils.boolrule import BoolRule
 from bkflow_feel.api import parse_expression
 from pipeline.core.constants import PE
+from pipeline.exceptions import PipelineException
 from pipeline.parser.utils import replace_all_id
 from pipeline.utils.uniqid import node_uniqid
 
@@ -364,11 +368,85 @@ DEFAULT_STAGE_PIPELINE_TREE = {
     "stage_canvas_constants": [],
 }
 
+DEFAULT_EMPTY_PIPELINE_DATA = {
+    "activities": {
+        "n1348a2f0c0a32af8016fd598d194f9d": {
+            "id": "n1348a2f0c0a32af8016fd598d194f9d",
+            "name": "",
+            "stage_name": "",
+            "type": "ServiceActivity",
+            "component": {"code": "", "data": {}, "version": ""},
+            "error_ignorable": False,
+            "retryable": True,
+            "skippable": True,
+            "optional": False,
+            "auto_retry": {"enable": False, "interval": 0, "times": 1},
+            "timeout_config": {"enable": False, "seconds": 10, "action": "forced_fail"},
+            "incoming": ["l4e2e50f642434679e9731121ed8d3c4"],
+            "outgoing": "l30f4c634906339da2e0648473c09685",
+        }
+    },
+    "gateways": {},
+    "flows": {
+        "l4e2e50f642434679e9731121ed8d3c4": {
+            "id": "l4e2e50f642434679e9731121ed8d3c4",
+            "is_default": False,
+            "source": "n17303641ca538928fe2f8bffde303e9",
+            "target": "n1348a2f0c0a32af8016fd598d194f9d",
+        },
+        "l30f4c634906339da2e0648473c09685": {
+            "id": "l30f4c634906339da2e0648473c09685",
+            "is_default": False,
+            "source": "n1348a2f0c0a32af8016fd598d194f9d",
+            "target": "n846d80cf07a3091a48fd99d983eb53a",
+        },
+    },
+    "location": [
+        {"id": "n17303641ca538928fe2f8bffde303e9", "type": "startpoint", "x": 40, "y": 150, "name": "开始"},
+        {"id": "n846d80cf07a3091a48fd99d983eb53a", "type": "endpoint", "x": 540, "y": 150, "name": "结束"},
+        {"id": "n1348a2f0c0a32af8016fd598d194f9d", "type": "tasknode", "x": 222, "y": 146, "name": ""},
+    ],
+    "line": [
+        {
+            "id": "l4e2e50f642434679e9731121ed8d3c4",
+            "source": {"arrow": "Right", "id": "n17303641ca538928fe2f8bffde303e9"},
+            "target": {"arrow": "Left", "id": "n1348a2f0c0a32af8016fd598d194f9d"},
+        },
+        {
+            "id": "l30f4c634906339da2e0648473c09685",
+            "source": {"arrow": "Right", "id": "n1348a2f0c0a32af8016fd598d194f9d"},
+            "target": {"arrow": "Left", "id": "n846d80cf07a3091a48fd99d983eb53a"},
+        },
+    ],
+    "start_event": {
+        "id": "n17303641ca538928fe2f8bffde303e9",
+        "name": "",
+        "type": "EmptyStartEvent",
+        "incoming": "",
+        "outgoing": "l4e2e50f642434679e9731121ed8d3c4",
+        "labels": [],
+    },
+    "end_event": {
+        "id": "n846d80cf07a3091a48fd99d983eb53a",
+        "name": "",
+        "type": "EmptyEndEvent",
+        "incoming": ["l30f4c634906339da2e0648473c09685"],
+        "outgoing": "",
+        "labels": [],
+    },
+    "constants": {},
+    "outputs": [],
+    "canvas_mode": "horizontal",
+    "canvas_version": "v1",
+    "id": "n751348aaafe3cf498d40227e216fd57",
+}
+
 
 CANVAS_TEMPLATE_MAP = {
     "horizontal": DEFAULT_HORIZONTAL_PIPELINE_TREE,
     "vertical": DEFAULT_VERTICAL_PIPELINE_TREE,
     "stage": DEFAULT_STAGE_PIPELINE_TREE,
+    "empty": DEFAULT_EMPTY_PIPELINE_DATA,
 }
 
 
@@ -437,11 +515,13 @@ def replace_subprocess_version(pipeline_tree, flow_version_config) -> dict:
     from bkflow.template.models import TemplateSnapshot
 
     md5sum_list = []
+    md5_template_ids = []
     version_list = []
     for key, value in pipeline_tree["activities"].items():
         if value["type"] == "SubProcess":
             if flow_version_config and len(value["version"]) == TEMPLATE_MD5SUM_LENGTH:
                 md5sum_list.append(value["version"])
+                md5_template_ids.append(value["template_id"])
             elif not flow_version_config and len(value["version"]) != TEMPLATE_MD5SUM_LENGTH:
                 version_list.append(value["template_id"])
             else:
@@ -450,8 +530,10 @@ def replace_subprocess_version(pipeline_tree, flow_version_config) -> dict:
     snapshot_map = {}
     template_map = {}
     if md5sum_list:
-        snapshots = TemplateSnapshot.objects.filter(md5sum__in=md5sum_list, draft=False).order_by("id")
-        snapshot_map = {snapshot.md5sum: snapshot.version for snapshot in snapshots}
+        snapshots = TemplateSnapshot.objects.filter(
+            template_id__in=md5_template_ids, md5sum__in=md5sum_list, draft=False
+        ).order_by("id")
+        snapshot_map = {(str(snapshot.template_id), snapshot.md5sum): snapshot.version for snapshot in snapshots}
     if version_list:
         templates = TemplateSnapshot.objects.filter(template_id__in=version_list, draft=False).order_by("id")
         for template in templates:
@@ -460,10 +542,94 @@ def replace_subprocess_version(pipeline_tree, flow_version_config) -> dict:
     for key, value in pipeline_tree["activities"].items():
         if value["type"] == "SubProcess":
             if flow_version_config and len(value["version"]) == TEMPLATE_MD5SUM_LENGTH:
-                value["version"] = snapshot_map.get(value["version"], value["version"])
+                value["version"] = snapshot_map.get((str(value["template_id"]), value["version"]), value["version"])
             elif not flow_version_config and len(value["version"]) != TEMPLATE_MD5SUM_LENGTH:
                 value["version"] = template_map.get(value["template_id"], {}).get(value["version"], value["version"])
             else:
                 continue
 
     return pipeline_tree
+
+
+def validate_pipeline_tree_constants(constants):
+    """
+    校验流水线常量定义，禁止自引用和循环引用
+    Args:
+        constants: 待校验的参数字典，格式为 {参数名: 参数值或参数字典}
+    Returns:
+        校验通过的参数字典
+    Raises:
+        PipelineException: 当检测到自引用或循环引用时抛出
+    """
+    validation_errors = []
+
+    graph = defaultdict(set)
+    constant_values = {}
+
+    # 首先构建参数值映射表
+    for key, const in constants.items():
+        value = const.get("value") if isinstance(const, dict) else const
+        constant_values[key] = str(value) if value is not None else ""
+
+    # 用于精确提取变量引用（形如 ${var_name}），避免裸子串匹配导致的误报
+    # 例如：value="${ip_list}" 时，只会提取出 "ip_list"，不会误判 "ip" 被引用
+    reference_pattern = re.compile(r"\$\{([^${}]+)\}")
+
+    # 构建依赖关系图
+    for key, value in constant_values.items():
+        if not value:
+            continue
+
+        # 从当前参数值中精确提取所有 ${...} 引用的变量名
+        referenced_names = set(reference_pattern.findall(value))
+        # 只保留确实存在于常量集合中的引用（key 形如 "${name}"）
+        referenced_keys = {"${%s}" % name for name in referenced_names} & set(constant_values.keys())
+
+        # 分离出自引用和其他引用
+        if key in referenced_keys:
+            validation_errors.append(key)
+            referenced_keys.remove(key)
+
+        # 记录非自引用的依赖关系
+        if referenced_keys:
+            graph[key] = referenced_keys
+
+    # 如果发现自引用立即报错
+    if validation_errors:
+        error_message = "常量 {} 的值不能引用自身作为值".format(", ".join(validation_errors))
+        logger.error(error_message)
+        raise PipelineException(error_message)
+
+    # 三色标记：WHITE=未访问，GRAY=递归栈中（当前路径），BLACK=已完成
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {node: WHITE for node in graph}
+
+    def has_cycle(node, path):
+        """深度优先搜索检测环路，使用三色标记法避免跨路径误判"""
+        color[node] = GRAY
+        path = path + [node]
+
+        for neighbor in graph.get(node, set()):
+            if color.get(neighbor, WHITE) == WHITE:
+                # 未访问节点，继续递归
+                cycle_path = has_cycle(neighbor, path)
+                if cycle_path is not None:
+                    return cycle_path
+            elif color.get(neighbor, WHITE) == GRAY:
+                # 邻居在当前递归栈中，发现环路
+                return path + [neighbor]
+            # BLACK 节点：已完全处理，该路径无环，跳过
+
+        color[node] = BLACK
+        return None
+
+    # 对每个未访问的节点进行检查
+    for node in graph:
+        if color.get(node, WHITE) == WHITE:
+            cycle_path = has_cycle(node, [])
+            if cycle_path is not None:
+                error_message = "检测到常量{}存在循环引用".format(", ".join(cycle_path))
+                logger.error(error_message)
+                raise PipelineException(error_message)
+
+    return constants

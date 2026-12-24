@@ -16,10 +16,11 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import re
 from enum import Enum
 
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 
 MAX_LEN_OF_TASK_NAME = 128
 MAX_LEN_OF_TEMPLATE_NAME = 128
@@ -156,3 +157,34 @@ class VariableType(Enum):
 
 
 VARIABLE_TYPES = [VariableType.SPACE.value, VariableType.SCOPE.value]
+
+
+class ValidateType(Enum):
+    TEMPLATE = "template"
+    TASK = "task"
+    GENERAL = "general"
+
+
+class ValidatorCode(Enum):
+    """流程校验器编码，集中管理各校验器的 code 标识，按归属类型分类"""
+
+    # 模板类校验器
+    TEMPLATE_MAKO_KEYWORD = "mako_keyword_validator"
+    TEMPLATE_MUTUAL_EXCLUSION = "mutual_exclusion_validator"
+    TEMPLATE_LOOP_VARIABLE = "loop_variable_validator"
+
+    # 任务类校验器
+    TASK_CONTEXT_HYDRATE = "context_hydrate_validator"
+
+    # 通用类校验器
+    GENERAL_SCHEMA = "schema_validator"
+    GENERAL_CONSTANTS_KEY_PATTERN = "constants_key_pattern_validator"
+    GENERAL_CONSTANTS_SOURCE_INFO = "constants_source_info_validator"
+    GENERAL_OUTPUTS_KEY_PATTERN = "outputs_key_pattern_validator"
+    GENERAL_PIPELINE_TREE = "pipeline_tree_validator"
+    GENERAL_CONSTANTS = "constants_validator"
+
+
+class DraftOperation(Enum):
+    DELETE_OLDEST = "delete_oldest"  # 超过上限则删除最旧的一条，保留最新并保存新草稿
+    CLEAR_KEEP_LATEST = "clear_keep_latest"

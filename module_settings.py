@@ -17,11 +17,16 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import hmac
 import json
 import os
+from base64 import urlsafe_b64encode
+from datetime import timedelta
 from enum import Enum
+from hashlib import sha256
 from urllib.parse import urlparse
 
+from bamboo_engine.config import Settings as BambooSettings
 from blueapps.core.celery.celery import app
 from celery.schedules import crontab
 from django.core.serializers.json import DjangoJSONEncoder
@@ -38,8 +43,33 @@ from config.default import (  # noqa; noqa、
     BKSAAS_DEFAULT_MODULE_NAME,
     INSTALLED_APPS,
     MIDDLEWARE,
+    SECRET_KEY,
     TEMPLATES,
 )
+
+# 仓库历史默认值；生产/预发布拒绝直接使用。
+_KNOWN_CALLBACK_KEYS = {
+    b"jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY=",
+}
+
+
+def _is_prod_or_stag():
+    environment = os.getenv("BKPAAS_ENVIRONMENT")
+    if environment:
+        return environment.lower() in ("prod", "stag", "production", "testing")
+    return os.getenv("BK_ENV", "development").lower() in ("production", "testing")
+
+
+def _resolve_callback_key():
+    """生产/预发布必须显式配置回调密钥；开发和测试从 SECRET_KEY 派生。"""
+    key = env.CALLBACK_KEY
+    if key:
+        if _is_prod_or_stag() and key in _KNOWN_CALLBACK_KEYS and not env.ALLOW_LEGACY_DEPLOY_SECRETS:
+            raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must be rotated outside local development")
+        return key
+    if _is_prod_or_stag():
+        raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY is required in production/staging")
+    return urlsafe_b64encode(sha256(SECRET_KEY.encode("utf-8")).digest())
 
 
 def _parse_crontab(cron_expr: str) -> crontab:
@@ -111,16 +141,32 @@ class BKFLOWModule(BaseModel):
 def check_engine_admin_permission(request, *args, **kwargs):
     from django.conf import settings  # noqa
 
-    if (
-        request.user.is_superuser
-        or (request.app_internal_token and request.app_internal_token == settings.APP_INTERNAL_TOKEN)
-        or settings.APP_INTERNAL_VALIDATION_SKIP
-    ):
+    token = getattr(request, "app_internal_token", None)
+    expected_token = getattr(settings, "APP_INTERNAL_TOKEN", "")
+    token_valid = bool(token and expected_token and hmac.compare_digest(str(token), str(expected_token)))
+
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        if not token_valid:
+            return False
+        space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+        if not space_id or space_id == "0":
+            return False
+        from bkflow.task.models import TaskInstance
+
+        return TaskInstance.objects.filter(instance_id=kwargs.get("instance_id"), space_id=space_id).exists()
+
+    if request.user.is_superuser or token_valid or settings.APP_INTERNAL_VALIDATION_SKIP:
         return True
     return False
 
 
 BKFLOW_MODULE = BKFLOWModule.get_module()
+
+# 系统管理员用户名
+BK_ADMIN_USERNAME = env.BK_ADMIN_USERNAME
+
+# 系统 API 调用账号（使用系统管理员）
+SYSTEM_USE_API_ACCOUNT = env.BK_ADMIN_USERNAME
 
 if env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.engine.value:
 
@@ -152,6 +198,60 @@ if env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.engine.value:
 
     BKAPP_API_PLUGIN_REQUEST_TIMEOUT = env.BKAPP_API_PLUGIN_REQUEST_TIMEOUT
 
+    # 统一开关入口（未配置时为 None，运行时仍消费下面派生的 PIPELINE_DIAGNOSTICS_* 值）。
+    DIAGNOSTICS_DETECTION_ENABLED = env.DIAGNOSTICS_DETECTION_ENABLED
+    DIAGNOSTICS_SCANNERS = env.DIAGNOSTICS_SCANNERS
+    PIPELINE_FENCE_MODE = env.PIPELINE_FENCE_MODE
+    DIAGNOSTICS_RECOVERY_POLICY = env.DIAGNOSTICS_RECOVERY_POLICY
+    DIAGNOSTICS_MANUAL_APPLY_ENABLED = env.DIAGNOSTICS_MANUAL_APPLY_ENABLED
+    DIAGNOSTICS_OBSERVABILITY_MODE = env.DIAGNOSTICS_OBSERVABILITY_MODE
+
+    PIPELINE_DIAGNOSTICS_EVENT_ENABLED = env.DIAGNOSTICS_EVENT_ENABLED
+    PIPELINE_DIAGNOSTICS_SCAN_ENABLED = env.DIAGNOSTICS_SCAN_ENABLED
+    PIPELINE_DIAGNOSTICS_ALERT_ENABLED = env.DIAGNOSTICS_ALERT_ENABLED
+    PIPELINE_DIAGNOSTICS_APPLY_ENABLED = env.DIAGNOSTICS_APPLY_ENABLED
+    PIPELINE_DIAGNOSTICS_STALL_THRESHOLD_SECONDS = env.DIAGNOSTICS_STALL_THRESHOLD_SECONDS
+    PIPELINE_DIAGNOSTICS_SCAN_BATCH = env.DIAGNOSTICS_SCAN_BATCH
+    PIPELINE_DIAGNOSTICS_SCAN_MAX_SILENT_SECONDS = env.DIAGNOSTICS_SCAN_MAX_SILENT_SECONDS
+    PIPELINE_DIAGNOSTICS_SECOND_CONFIRM_SECONDS = env.DIAGNOSTICS_SECOND_CONFIRM_SECONDS
+    PIPELINE_DIAGNOSTICS_EVENT_RETENTION_DAYS = env.DIAGNOSTICS_EVENT_RETENTION_DAYS
+    PIPELINE_DIAGNOSTICS_CASE_RETENTION_DAYS = env.DIAGNOSTICS_CASE_RETENTION_DAYS
+    PIPELINE_DIAGNOSTICS_AUDIT_RETENTION_DAYS = env.DIAGNOSTICS_AUDIT_RETENTION_DAYS
+
+    PIPELINE_DIAGNOSTICS_WINDOW_SCAN_ENABLED = env.DIAGNOSTICS_WINDOW_SCAN_ENABLED
+    PIPELINE_DIAGNOSTICS_WINDOW_TIERS = env.DIAGNOSTICS_WINDOW_TIERS
+    PIPELINE_DIAGNOSTICS_WINDOW_MAX_ROOTS = env.DIAGNOSTICS_WINDOW_MAX_ROOTS
+    PIPELINE_DIAGNOSTICS_SIGNATURE_SCAN_ENABLED = env.DIAGNOSTICS_SIGNATURE_SCAN_ENABLED
+    PIPELINE_DIAGNOSTICS_SIGNATURE_FAST_THRESHOLD_SECONDS = env.DIAGNOSTICS_SIGNATURE_FAST_THRESHOLD_SECONDS
+    PIPELINE_DIAGNOSTICS_SIGNATURE_SLOW_THRESHOLD_SECONDS = env.DIAGNOSTICS_SIGNATURE_SLOW_THRESHOLD_SECONDS
+    PIPELINE_DIAGNOSTICS_POLL_EXCLUDE_CODES = env.DIAGNOSTICS_POLL_EXCLUDE_CODES
+    PIPELINE_DIAGNOSTICS_CALLBACK_SCAN_ENABLED = env.DIAGNOSTICS_CALLBACK_SCAN_ENABLED
+    PIPELINE_DIAGNOSTICS_CALLBACK_CONFIRM_SECONDS = env.DIAGNOSTICS_CALLBACK_CONFIRM_SECONDS
+
+    PIPELINE_FENCE_EMIT_ENABLED = env.PIPELINE_FENCE_EMIT_ENABLED
+    PIPELINE_FENCE_ENFORCE = env.PIPELINE_FENCE_ENFORCE
+    BambooSettings.FENCE_EMIT_ENABLED = PIPELINE_FENCE_EMIT_ENABLED
+    BambooSettings.FENCE_ENFORCE = PIPELINE_FENCE_ENFORCE
+
+    PIPELINE_DIAGNOSTICS_RECOVERY_ENABLED = env.DIAGNOSTICS_RECOVERY_ENABLED
+    PIPELINE_DIAGNOSTICS_RECOVERY_SETTLE_SECONDS = env.DIAGNOSTICS_RECOVERY_SETTLE_SECONDS
+    PIPELINE_DIAGNOSTICS_RECOVERY_BATCH = env.DIAGNOSTICS_RECOVERY_BATCH
+    PIPELINE_DIAGNOSTICS_RECOVERY_MODE = env.DIAGNOSTICS_RECOVERY_MODE
+    PIPELINE_DIAGNOSTICS_AUTO_REPLAY_TYPES = env.DIAGNOSTICS_AUTO_REPLAY_TYPES
+    PIPELINE_DIAGNOSTICS_RECOVERY_SCOPE_RESOLVER = "bkflow.contrib.diagnostics.recovery_scope.in_recovery_scope"
+    PIPELINE_DIAGNOSTICS_RECOVERY_MAX_ATTEMPTS = env.DIAGNOSTICS_RECOVERY_MAX_ATTEMPTS
+    PIPELINE_DIAGNOSTICS_RECOVERY_MAX_PER_ROUND = env.DIAGNOSTICS_RECOVERY_MAX_PER_ROUND
+    PIPELINE_DIAGNOSTICS_RECOVERY_BREAKER_WINDOW_SECONDS = env.DIAGNOSTICS_RECOVERY_BREAKER_WINDOW_SECONDS
+    PIPELINE_DIAGNOSTICS_RECOVERY_BREAKER_THRESHOLD = env.DIAGNOSTICS_RECOVERY_BREAKER_THRESHOLD
+
+    DIAGNOSTICS_SCAN_CRON = env.DIAGNOSTICS_SCAN_CRON
+    DIAGNOSTICS_SIGNATURE_SCAN_CRON = env.DIAGNOSTICS_SIGNATURE_SCAN_CRON
+    DIAGNOSTICS_CALLBACK_SCAN_INTERVAL = env.DIAGNOSTICS_CALLBACK_SCAN_INTERVAL
+    DIAGNOSTICS_RECOVERY_CRON = env.DIAGNOSTICS_RECOVERY_CRON
+    DIAGNOSTICS_CLEANUP_ENABLED = env.DIAGNOSTICS_CLEANUP_ENABLED
+    DIAGNOSTICS_CLEANUP_CRON = env.DIAGNOSTICS_CLEANUP_CRON
+    DIAGNOSTICS_RECOVERY_SCOPES = env.DIAGNOSTICS_RECOVERY_SCOPES
+
     INSTALLED_APPS += (
         "rest_framework",
         "drf_yasg",
@@ -163,6 +263,7 @@ if env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.engine.value:
         "pipeline.log",
         "pipeline.contrib.engine_admin",
         "pipeline.contrib.periodic_task",
+        "pipeline.contrib.diagnostics",
         "pipeline.django_signal_valve",
         "bkflow.task",
         "django_extensions",
@@ -171,14 +272,27 @@ if env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.engine.value:
         "bkflow.contrib.operation_record",
         "django_dbconn_retry",
         "bkflow.contrib.expired_cleaner",
+        "bkflow.contrib.diagnostics",
+        "bkflow.contrib.itsm_workflow",
+        "bkflow.contrib.init_tenant",
         "bkflow.statistics",
+        "bkflow.pipeline_validate",
     )
 
+    clean_task_queue = f"clean_task_{BKFLOW_MODULE.code}"
     BKFLOW_CELERY_ROUTES = {
-        "bkflow.contrib.expired_cleaner.tasks.clean_task": {
-            "queue": f"clean_task_{BKFLOW_MODULE.code}",
-            "routing_key": f"clean_task_{BKFLOW_MODULE.code}",
+        task_path: {
+            "queue": clean_task_queue,
+            "routing_key": clean_task_queue,
         }
+        for task_path in (
+            "bkflow.contrib.expired_cleaner.tasks.clean_task",
+            "bkflow.contrib.diagnostics.tasks.scan_stuck_diagnostics",
+            "bkflow.contrib.diagnostics.tasks.scan_stuck_signatures",
+            "bkflow.contrib.diagnostics.tasks.scan_stuck_callbacks",
+            "bkflow.contrib.diagnostics.tasks.run_stuck_recovery",
+            "bkflow.contrib.diagnostics.tasks.cleanup_diagnostics",
+        )
     }
     CELERY_ROUTES.update(BKFLOW_CELERY_ROUTES)
 
@@ -209,13 +323,32 @@ if env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.engine.value:
             "task": "bkflow.statistics.tasks.summary_tasks.clean_expired_statistics_task",
             "schedule": _parse_crontab(env.STATISTICS_CLEAN_CRONTAB),
         },
+        "scan_stuck_diagnostics": {
+            "task": "bkflow.contrib.diagnostics.tasks.scan_stuck_diagnostics",
+            "schedule": _parse_crontab(env.DIAGNOSTICS_SCAN_CRON),
+        },
+        "scan_stuck_signatures": {
+            "task": "bkflow.contrib.diagnostics.tasks.scan_stuck_signatures",
+            "schedule": _parse_crontab(env.DIAGNOSTICS_SIGNATURE_SCAN_CRON),
+        },
+        "scan_stuck_callbacks": {
+            "task": "bkflow.contrib.diagnostics.tasks.scan_stuck_callbacks",
+            "schedule": timedelta(seconds=env.DIAGNOSTICS_CALLBACK_SCAN_INTERVAL),
+        },
+        "run_stuck_recovery": {
+            "task": "bkflow.contrib.diagnostics.tasks.run_stuck_recovery",
+            "schedule": _parse_crontab(env.DIAGNOSTICS_RECOVERY_CRON),
+        },
+        "cleanup_diagnostics": {
+            "task": "bkflow.contrib.diagnostics.tasks.cleanup_diagnostics",
+            "schedule": _parse_crontab(env.DIAGNOSTICS_CLEANUP_CRON),
+        },
     }
 
     MIDDLEWARE += ("bkflow.permission.middleware.TokenMiddleware",)
 
     REST_FRAMEWORK = {
         "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
-        "DEFAULT_SCHEMA_CLASS": "rest_framework.schemas.coreapi.AutoSchema",
     }
 
     DjangoJSONEncoder.default = json_encoder_default
@@ -276,6 +409,8 @@ elif env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.interface.value:
         "bkflow.api_plugin_demo",
         "plugin_service",
         "bkflow.contrib.operation_record",
+        "bkflow.contrib.itsm_workflow",
+        "bkflow.contrib.init_tenant",
         "django_dbconn_retry",
         "webhook",
         "version_log",
@@ -285,6 +420,7 @@ elif env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.interface.value:
         "bkflow.statistics",
         "bkflow.variable_manager",
         "bkflow.label",
+        "bkflow.pipeline_validate",
     )
 
     TEMPLATES[0]["OPTIONS"]["context_processors"] += ("bkflow.interface.context_processors.bkflow_settings",)
@@ -304,7 +440,9 @@ elif env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.interface.value:
     AUTHENTICATION_BACKENDS += ("bkflow.interface.utils.APIGWUserModelBackend",)
     BK_APIGW_NAME = env.BK_APIGW_NAME
     BK_API_URL_TMPL = env.BK_APIGW_URL_TMPL
-    CALLBACK_KEY = env.CALLBACK_KEY
+    CALLBACK_KEY = _resolve_callback_key()
+    # Fernet 自带签发时间；等待类节点可能跨天，默认 30 天。
+    NODE_CALLBACK_TOKEN_TTL = int(os.getenv("BKFLOW_NODE_CALLBACK_TOKEN_TTL", 30 * 24 * 60 * 60))
     STATICFILES_DIRS = [os.path.join(BASE_DIR, "static")]
     BK_APIGW_REQUIRE_EXEMPT = env.BK_APIGW_REQUIRE_EXEMPT
 

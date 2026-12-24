@@ -30,7 +30,7 @@ from bkflow.pipeline_plugins.query.uniform_api.utils import (
     UniformAPIClient,
     resolve_meta_url,
 )
-from bkflow.pipeline_plugins.query.utils import query_response_handler
+from bkflow.pipeline_plugins.query.utils import QueryResponseError, query_response_handler
 from bkflow.plugin.models import OpenPluginCatalogIndex
 from bkflow.plugin.services.open_plugin_catalog import OpenPluginCatalogService
 from bkflow.space.configs import (
@@ -77,10 +77,12 @@ class UniformAPIListSerializer(UniformAPIBaseSerializer):
 class UniformAPIMetaSerializer(UniformAPIBaseSerializer):
     scope_type = serializers.CharField(required=False)
     scope_value = serializers.CharField(required=False)
+    api_name = serializers.CharField(required=False)
     meta_url = serializers.CharField(required=False, allow_blank=True)
     meta_url_template = serializers.CharField(required=False, allow_blank=True)
     version = serializers.CharField(required=False, allow_blank=True)
     source_key = serializers.CharField(required=False, allow_blank=True)
+    structured_error = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs: dict) -> dict:
         attrs = super().validate(attrs)
@@ -91,6 +93,17 @@ class UniformAPIMetaSerializer(UniformAPIBaseSerializer):
         if attrs.get("meta_url_template") and not attrs.get("source_key"):
             raise serializers.ValidationError({"source_key": "开放插件详情请求必须指定来源"})
         return attrs
+
+
+def _build_structured_meta_error(request_result):
+    """将上游不可用状态转换为不确定性的插件详情错误。"""
+    status_code = getattr(getattr(request_result, "resp", None), "status_code", None)
+    if status_code in (403, 404, 410):
+        return QueryResponseError(
+            "插件详情不可用",
+            error_code="PLUGIN_DETAIL_UNAVAILABLE",
+        )
+    return None
 
 
 def _get_request_scope(space_id: int, template_id: int = None, task_id: int = None):
@@ -234,6 +247,7 @@ def _request_remote_uniform_api_data(
     template_id=None,
     task_id=None,
     request_scope=None,
+    extra_headers=None,
 ):
     client = UniformAPIClient()
     credential_kwargs = {
@@ -245,7 +259,10 @@ def _request_remote_uniform_api_data(
         credential_kwargs["request_scope"] = request_scope
     credential_content = _get_api_credential(**credential_kwargs)
     headers = client.gen_default_apigw_header(
-        app_code=credential_content["bk_app_code"], app_secret=credential_content["bk_app_secret"], username=username
+        app_code=credential_content["bk_app_code"],
+        app_secret=credential_content["bk_app_secret"],
+        username=username,
+        headers=extra_headers,
     )
     request_result: HttpRequestResult = client.request(
         url=url, method="GET", data=request_data, headers=headers, username=username
@@ -311,6 +328,7 @@ def _get_space_uniform_api_list_info(
             config_key=config_key,
             username=username,
             url=url,
+            extra_headers=api_entry.headers,
             template_id=template_id,
             task_id=task_id,
         )
@@ -343,6 +361,7 @@ def _get_space_uniform_api_list_info(
         config_key=config_key,
         username=username,
         url=url,
+        extra_headers=api_entry.headers,
         template_id=template_id,
         task_id=task_id,
         request_scope=request_scope,
@@ -405,15 +424,19 @@ def get_space_uniform_api_meta(requests, space_id):
     """
     获取统一API元数据
     """
+    from bkflow.space.models import SpaceConfig
+
     serializer = UniformAPIMetaSerializer(data=requests.query_params)
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
+    structured_error = data.pop("structured_error", False)
     meta_url_template = data.pop("meta_url_template", "")
     data.pop("source_key", "")
+    version = data.pop("version", "")
     meta_url = resolve_meta_url(
         meta_url=data.pop("meta_url", ""),
         meta_url_template=meta_url_template,
-        version=data.pop("version", ""),
+        version=version,
     )
     username = requests.user.username
 
@@ -423,13 +446,25 @@ def get_space_uniform_api_meta(requests, space_id):
         template_id=data.get("template_id"),
         task_id=data.get("task_id"),
     )
+    uniform_api_config = SpaceConfig.get_config(space_id=space_id, config_name=UniformApiConfig.name)
+    if not uniform_api_config:
+        raise ValidationError("接入平台未注册统一API, 请联系对应接入平台管理员")
+    uniform_api_config = UniformAPIConfigHandler(uniform_api_config).handle()
+    api_name = data.pop("api_name", UniformApiConfig.Keys.DEFAULT_API_KEY.value)
     headers = client.gen_default_apigw_header(
-        app_code=credential_content["bk_app_code"], app_secret=credential_content["bk_app_secret"], username=username
+        app_code=credential_content["bk_app_code"],
+        app_secret=credential_content["bk_app_secret"],
+        username=username,
+        headers=uniform_api_config.api.get(api_name, {}).get("headers", {}),
     )
     request_result: HttpRequestResult = client.request(
         url=meta_url, method="GET", data=data, headers=headers, username=username
     )
     if request_result.result is False:
+        if structured_error:
+            error = _build_structured_meta_error(request_result)
+            if error:
+                raise error
         raise APIResponseError(f"请求统一API元数据失败: {request_result.message}")
     client.validate_response_data(
         request_result.json_resp.get("data", {}), client.UNIFORM_API_META_RESPONSE_DATA_SCHEMA

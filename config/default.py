@@ -20,6 +20,9 @@ to the current version of the project delivered to anyone in the future.
 import base64
 import datetime
 import json
+import os
+import re
+from urllib.parse import urlparse
 
 from bamboo_engine.config import Settings as BambooSettings
 from blueapps.conf.default_settings import *  # noqa
@@ -31,6 +34,8 @@ from bkflow.utils.pipeline import pipeline_gateway_expr_func
 
 # 平台代码
 PLATFORM_CODE = "bkflow"
+BKFLOW_PLATFORM_API_MODE = env.BKFLOW_PLATFORM_API_MODE
+BKFLOW_CREDENTIAL_CIPHER = env.BKFLOW_CREDENTIAL_CIPHER
 
 # 这里是默认的 INSTALLED_APPS，大部分情况下，不需要改动
 # 如果你已经了解每个默认 APP 的作用，确实需要去掉某些 APP，请去掉下面的注释，然后修改
@@ -78,6 +83,8 @@ MIDDLEWARE = (
     "bkflow.utils.middlewares.TraceIDInjectMiddleware",
     "bkflow.utils.middlewares.ExceptionMiddleware",
     "bkflow.utils.middlewares.AppInfoInjectMiddleware",
+    "bkflow.utils.middlewares.TenantAdminBoundaryMiddleware",
+    "bkflow.utils.middlewares.TimezoneMiddleware",
 ) + MIDDLEWARE
 
 if env.USE_PYINSTRUMENT:
@@ -95,8 +102,10 @@ APP_INTERNAL_TOKEN = env.APP_INTERNAL_TOKEN
 APP_INTERNAL_TOKEN_HEADER_KEY = "Bkflow-Internal-Token"
 APP_INTERNAL_SPACE_ID_HEADER_KEY = "Bkflow-Internal-Space-Id"
 APP_INTERNAL_FROM_SUPERUSER_HEADER_KEY = "Bkflow-Internal-From-SuperUser"
+APP_INTERNAL_TIME_ZONE_HEADER_KEY = "Bkflow-Internal-Time-Zone"
 APP_INTERNAL_TOKEN_REQUEST_META_KEY = "HTTP_BKFLOW_INTERNAL_TOKEN"
 TOKEN_RETENTION_TIME = env.TOKEN_RETENTION_TIME
+TOKEN_COMPOSITE_ENABLED = env.TOKEN_COMPOSITE_ENABLED
 # Token 过期时间允许设置的最大值（秒），默认 30 天
 TOKEN_EXPIRATION_MAX_EXPIRATION = env.BKAPP_TOKEN_EXPIRATION_MAX_EXPIRATION
 
@@ -246,11 +255,17 @@ BambooSettings.MAKO_TEMPLATE_NAME_EXTRA_WHITELIST = MAKO_TEMPLATE_NAME_EXTRA_WHI
 # 两个模块公共用到的 settings 变量
 BK_PAAS_ESB_HOST = env.BK_PAAS_ESB_HOST
 SKIP_APIGW_CHECK = env.SKIP_APIGW_CHECK
-BK_APIGW_NETLOC_PATTERN = (
-    env.BK_APIGW_NETLOC_PATTERN
-    if env.BKPAAS_ENGINE_REGION == "ieod"
-    else env.BK_APIGW_NETLOC_PATTERN.format(hostname=env.BKPAAS_DOMAIN)
-)
+_apigw_netloc_pattern = env.BK_APIGW_NETLOC_PATTERN
+if env.BKPAAS_ENGINE_REGION != "ieod" and _apigw_netloc_pattern:
+    _apigw_netloc_pattern = _apigw_netloc_pattern.format(hostname=re.escape(env.BKPAAS_DOMAIN))
+BK_APIGW_NETLOC_PATTERN = _apigw_netloc_pattern
+
+# Interface 和 Engine 共用的 AI 接入配置
+BKFLOW_AI_APP_CODE = env.BKFLOW_AI_APP_CODE
+BKFLOW_AI_APP_SECRET = env.BKFLOW_AI_APP_SECRET
+BKFLOW_AI_APIGW_URL_TMPL = env.BKFLOW_AI_APIGW_URL_TMPL
+BKFLOW_AI_LLM_URL = env.BKFLOW_AI_LLM_URL
+BKFLOW_AI_LLM_MODEL = env.BKFLOW_AI_LLM_MODEL
 
 # 第三方插件
 PAASV3_APIGW_API_HOST = env.BK_APIGW_URL_TMPL.format(
@@ -261,6 +276,18 @@ PLUGIN_APIGW_API_HOST_FORMAT = env.BK_APIGW_URL_TMPL
 # 允许的HTTP插件域名
 ENABLE_HTTP_PLUGIN_DOMAINS_CHECK = env.ENABLE_HTTP_PLUGIN_DOMAINS_CHECK
 ALLOWED_HTTP_PLUGIN_DOMAINS = env.ALLOWED_HTTP_PLUGIN_DOMAINS
+ALLOW_HTTP_PLUGIN_PRIVATE_IP = env.ALLOW_HTTP_PLUGIN_PRIVATE_IP
+ENABLE_BK_PLUGIN_AUTHORIZATION = env.ENABLE_BK_PLUGIN_AUTHORIZATION
+BKFLOW_NO_LIMIT_MAX = env.BKFLOW_NO_LIMIT_MAX
+ENGINE_ADMIN_CROSS_SPACE_COMPAT = env.ENGINE_ADMIN_CROSS_SPACE_COMPAT
+
+# 服务端出站回调/Webhook 地址校验
+SKIP_OUTBOUND_SSL_VERIFY = env.SKIP_OUTBOUND_SSL_VERIFY
+ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK = env.ENABLE_OUTBOUND_CALLBACK_DOMAINS_CHECK
+ALLOWED_OUTBOUND_CALLBACK_DOMAINS = env.ALLOWED_OUTBOUND_CALLBACK_DOMAINS
+ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP = env.ALLOW_OUTBOUND_CALLBACK_PRIVATE_IP
+WEBHOOK_VERIFY_SSL = env.WEBHOOK_VERIFY_SSL
+BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX = env.BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX
 
 # 忽略 example 插件
 ENABLE_EXAMPLE_COMPONENTS = False
@@ -410,7 +437,13 @@ def logging_addition_settings(logging_dict: dict, environment="prod"):
 
 # 初始化管理员列表，列表中的人员将拥有预发布环境和正式环境的管理员权限
 # 注意：请在首次提测和上线前修改，之后的修改将不会生效
-INIT_SUPERUSER = ["admin"]
+INIT_SUPERUSER = [env.BK_ADMIN_USERNAME]
+
+# 系统管理员用户名
+BK_ADMIN_USERNAME = env.BK_ADMIN_USERNAME
+
+# 系统 API 调用账号（使用系统管理员）
+SYSTEM_USE_API_ACCOUNT = env.BK_ADMIN_USERNAME
 
 # AJAX 请求弹窗续期登陆设置
 IS_AJAX_PLAIN_MODE = True
@@ -451,7 +484,7 @@ CORS_ALLOW_METHODS = ["GET", "OPTIONS"]
 # 允许 static、openapi 路径跨域访问
 CORS_URLS_REGEX = r"^/(static\/components|openapi)/.*$"
 
-# BK-Vision 仪表盘嵌入 SDK (仅腾讯内部 PyPI 源提供，未安装时自动跳过)
+# BK-Vision 仪表盘嵌入 SDK（未安装时跳过）
 try:
     import django_bkvision  # noqa: F401
 
@@ -462,6 +495,7 @@ except ImportError:
 
 # 加密字段配置
 PRIVATE_SECRET = env.PRIVATE_SECRET or SECRET_KEY
+ITSM_SYSTEM_TOKEN = env.ITSM_SYSTEM_TOKEN or SECRET_KEY
 
 """
 以下为框架代码 请勿修改
@@ -509,3 +543,62 @@ MAX_WEBHOOK_RETRY_INTERVAL = env.MAX_WEBHOOK_RETRY_INTERVAL
 MAX_WEBHOOK_TIMEOUT = env.MAX_WEBHOOK_TIMEOUT
 
 PLUGIN_LOOP_OUTPUTS_KEY = env.PLUGIN_LOOP_OUTPUTS_KEY
+
+BKPAAS_USER_URL = env.BKPAAS_USER_URL
+BKPAAS_IAM_URL = env.BKPAAS_IAM_URL
+ENABLE_MULTI_TENANT_MODE = env.ENABLE_MULTI_TENANT_MODE
+BK_PLUGIN_SYNC_TENANTS = env.BK_PLUGIN_SYNC_TENANTS
+
+
+# Django 4.2 兼容性配置
+def setup_django42_csrf_origins():
+    """
+    配置 Django 4.2 必需的 CSRF_TRUSTED_ORIGINS
+
+    优先级：
+    1. BKAPP_CSRF_TRUSTED_ORIGINS 环境变量（逗号分隔）
+    2. BK_SAAS_HOSTS 中的应用前端地址（自动提取 scheme://netloc）
+    3. 空列表
+
+    Returns:
+        list: CSRF 可信来源列表
+    """
+    _csrf_origins_str = os.getenv("BKAPP_CSRF_TRUSTED_ORIGINS", "")
+    if _csrf_origins_str:
+        return [origin.strip() for origin in _csrf_origins_str.split(",") if origin.strip()]
+
+    # 从 BK_SAAS_HOSTS 获取应用自身的前端地址
+    _app_host = BK_SAAS_HOSTS.get(APP_CODE, {}).get(BKSAAS_DEFAULT_MODULE_NAME, "")
+    if _app_host:
+        parsed = urlparse(_app_host)
+        if parsed.scheme and parsed.netloc:
+            return [f"{parsed.scheme}://{parsed.netloc}"]
+
+    return []
+
+
+def setup_django42_allowed_hosts():
+    """
+    配置 Django 4.2 的 ALLOWED_HOSTS（可选）
+
+    注意：与现有 ALLOWED_HOSTS 合并而非覆盖，以保持跨模块调用兼容性
+
+    环境变量：
+    - BKAPP_ALLOWED_HOSTS: 逗号分隔的额外主机名列表
+
+    Returns:
+        list or None: 额外的 ALLOWED_HOSTS 列表，None 表示无额外配置
+    """
+    _allowed_hosts_str = os.getenv("BKAPP_ALLOWED_HOSTS", "")
+    if _allowed_hosts_str:
+        return [host.strip() for host in _allowed_hosts_str.split(",") if host.strip()]
+
+    return None
+
+
+MAX_TEMPLATE_DRAFT_COUNT = env.MAX_TEMPLATE_DRAFT_COUNT
+MAX_AUTO_SAVE_SNAPSHOT_COUNT = env.MAX_AUTO_SAVE_SNAPSHOT_COUNT
+AUTO_SAVE_SNAPSHOT_RETENTION_DAYS = env.AUTO_SAVE_SNAPSHOT_RETENTION_DAYS
+AUTO_SAVE_SNAPSHOT_CLEAN_INTERVAL = env.AUTO_SAVE_SNAPSHOT_CLEAN_INTERVAL
+
+AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED = env.AUTO_SAVE_SNAPSHOT_CLEAN_ENABLED

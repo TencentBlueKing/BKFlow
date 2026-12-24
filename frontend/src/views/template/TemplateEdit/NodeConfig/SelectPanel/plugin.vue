@@ -40,7 +40,7 @@
             <i
               v-else
               :class="['group-icon-font', getIconCls(group.type)]" />
-            <span v-html="group.group_name" />
+            <span v-html="filterXSS(group.group_name)" />
             <span>{{ `(${group.list.length})` }}</span>
           </div>
         </div>
@@ -96,7 +96,7 @@
             }]"
             :data-test-id="`templateEdit_thirdList_${group.id}`"
             @click="onSelectThirdGroup(group.id)">
-            <span v-html="group.name" />
+            <span v-html="filterXSS(group.name)" />
           </div>
         </template>
       </div>
@@ -127,7 +127,15 @@
                 {{ plugin.introduction || '--' }}
               </p>
               <p class="plugin-contact">
-                {{ $t('由') + ' ' + plugin.managers && plugin.managers.join(',') + ' ' + $t('提供') }}
+                <span>{{ $t('由') }}&nbsp;</span>
+                <span
+                  v-for="(manager, curIndex) in plugin.managers"
+                  :key="manager"
+                  class="manager-item">
+                  <UserDisplayName :name="manager" />
+                  <span v-if="curIndex < plugin.managers.length - 1">,&nbsp;</span>
+                </span>
+                &nbsp;{{ $t('提供') }}
               </p>
             </div>
           </div>
@@ -158,12 +166,14 @@
   import tools from '@/utils/tools.js';
   import NoData from '@/components/common/base/NoData.vue';
   import ApiPlugin from './apiPlugin.vue';
+  import UserDisplayName from '@/components/common/Individualization/UserDisplayName.vue';
 
   export default {
     name: 'Plugin',
     components: {
       NoData,
       ApiPlugin,
+      UserDisplayName,
     },
     props: {
       isThirdParty: Boolean,
@@ -333,7 +343,7 @@
           const pluginTagIds = [];
           let pluginList = plugins.map((plugin) => {
             if (this.searchStr !== '') {
-              plugin.highlightName = this.filterXSS(plugin.name).replace(reg, `<span style="color: #ff9c01;">${this.searchStr}</span>`);
+              plugin.highlightName = this.filterXSS(plugin.name).replace(reg, `<span style="color: #ff9c01;">${this.filterXSS(this.searchStr)}</span>`);
               pluginTagIds.push(plugin.tag || -1);
             }
             return plugin;
@@ -441,7 +451,7 @@
             const list = [];
 
             if (reg.test(group_name)) { // 分组名称匹配
-              const hglGroupName = this.filterXSS(group_name).replace(reg, `<span style="color: #ff9c01;">${val}</span>`);
+              const hglGroupName = this.filterXSS(group_name).replace(reg, `<span style="color: #ff9c01;">${this.filterXSS(val)}</span>`);
               result.push({
                 ...group,
                 group_name: hglGroupName,
@@ -450,7 +460,7 @@
               group.list.forEach((item) => {
                 if (reg.test(item.name)) {
                   const node = { ...item };
-                  node.highlightName = this.filterXSS(item.name).replace(reg, `<span style="color: #ff9c01;">${val}</span>`);
+                  node.highlightName = this.filterXSS(item.name).replace(reg, `<span style="color: #ff9c01;">${this.filterXSS(val)}</span>`);
                   list.push(node);
                 }
               });

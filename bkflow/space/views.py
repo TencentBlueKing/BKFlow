@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import logging
 
 import django_filters
@@ -50,7 +51,6 @@ from bkflow.space.configs import (
     SpacePluginConfig,
     SuperusersConfig,
 )
-
 from bkflow.space.exceptions import SpaceConfigDefaultValueNotExists
 from bkflow.space.models import (
     Credential,
@@ -72,15 +72,15 @@ from bkflow.space.serializers import (
     SpaceConfigBaseQuerySerializer,
     SpaceConfigBatchApplySerializer,
     SpaceConfigSerializer,
-    SpacePluginConfigQuerySerializer,
-
+    SpaceConfigVerifySerializer,
     SpaceOpenPluginBulkActionSerializer,
     SpaceOpenPluginDisableSourceSerializer,
     SpaceOpenPluginListQuerySerializer,
     SpaceOpenPluginToggleSerializer,
-    SpaceConfigVerifySerializer,
+    SpacePluginConfigQuerySerializer,
     SpaceSerializer,
 )
+from bkflow.space.tenant import TenantScopeMixin
 from bkflow.utils.api_client import ApiGwClient, HttpRequestResult
 from bkflow.utils.mixins import BKFLOWDefaultPagination, BKFlowOrderingFilter
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
@@ -89,7 +89,7 @@ from bkflow.utils.views import AdminModelViewSet, SimpleGenericViewSet
 logger = logging.getLogger("root")
 
 
-class CredentialConfigViewSet(AdminModelViewSet):
+class CredentialConfigViewSet(TenantScopeMixin, AdminModelViewSet):
     """
     凭证接口
     """
@@ -103,12 +103,11 @@ class CredentialConfigViewSet(AdminModelViewSet):
     ordering = ["-create_at"]  # 默认按创建时间倒序
 
     def get_object(self):
-        serializer = CredentialBaseQuerySerializer(data=self.request.query_params)
-        serializer.is_valid(raise_exception=True)
-        space_id = serializer.validated_data.get("space_id")
-
         pk = self.kwargs.get(self.lookup_field)
-        obj = self.queryset.get(pk=pk, space_id=space_id)
+        obj = self.get_queryset().get(pk=pk)
+        # 覆写 get_object 后必须显式执行对象级权限，否则带 pk 的请求会在
+        # has_permission 阶段被放行，跨空间覆写/删除凭证。
+        self.check_object_permissions(self.request, obj)
         return obj
 
     def get_queryset(self):
@@ -251,24 +250,35 @@ class SpaceFilterSet(FilterSet):
         return queryset
 
 
-class SpaceViewSet(AdminModelViewSet):
+class SpaceViewSet(TenantScopeMixin, AdminModelViewSet):
     queryset = Space.objects.filter(is_deleted=False)
     serializer_class = SpaceSerializer
     filter_backends = [DjangoFilterBackend]
-    filter_class = SpaceFilterSet
+    filterset_class = SpaceFilterSet
     pagination_class = BKFLOWDefaultPagination
     permission_classes = [AdminPermission | SpaceSuperuserPermission | SpaceExemptionPermission]
 
     def create(self, request, *args, **kwargs):
         serializer = CreateSpaceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            from bkflow.utils.tenant import get_request_tenant_id
+
+            if serializer.validated_data["tenant_id"] != get_request_tenant_id(request):
+                raise PermissionDenied("空间租户必须与当前用户租户一致")
 
         if not request.user.is_superuser:
             app_code = serializer.validated_data["app_code"]
             url = f'{settings.PAASV3_APIGW_API_HOST.rstrip("/")}/prod/system/uni_applications/query/by_id/'
             client = ApiGwClient()
             try:
-                query_data: HttpRequestResult = client.request(url, method="GET", data={"id": app_code})
+                tenant_id = serializer.validated_data["tenant_id"]
+                query_data: HttpRequestResult = client.request(
+                    url,
+                    method="GET",
+                    data={"id": app_code},
+                    headers={"X-Bk-Tenant-Id": tenant_id} if settings.ENABLE_MULTI_TENANT_MODE else {},
+                )
             except APIRequestError as e:
                 logger.exception(f"SpaceViewSet 创建空间异常, app_code={app_code}, err={e}")
                 raise APIException(e)
@@ -289,6 +299,8 @@ class SpaceViewSet(AdminModelViewSet):
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            queryset = queryset.filter(tenant_id=request.user.tenant_id)
         if not request.user.is_superuser:
             space_ids = SpaceConfig.objects.get_space_ids_of_superuser(request.user.username)
             queryset = queryset.filter(id__in=space_ids)
@@ -312,7 +324,8 @@ class SpaceViewSet(AdminModelViewSet):
 
 
 @method_decorator(login_exempt, name="dispatch")
-class SpaceInternalViewSet(AdminModelViewSet):
+class SpaceInternalViewSet(TenantScopeMixin, AdminModelViewSet):
+    tenant_internal_api = True
     queryset = Space.objects.filter(is_deleted=False)
     serializer_class = SpaceSerializer
     permission_classes = [AdminPermission | AppInternalPermission]
@@ -324,11 +337,12 @@ class SpaceInternalViewSet(AdminModelViewSet):
         # 触发空间级别回调
         scopes = [Scope(type=WebhookScopeType.SPACE.value, code=str(data["space_id"]))]
         event_broadcast_signal.send(sender=data["event"], scopes=scopes, extra_info=data.get("extra_info"))
-        # 触发流程级别回调
-        scopes = [Scope(type=WebhookScopeType.TEMPLATE.value, code=str(data["template_id"]))]
-        extra_info = data.get("extra_info") or {}
-        extra_info["delivery_id"] = data["task_id"]
-        event_broadcast_signal.send(sender=data["event"], scopes=scopes, extra_info=extra_info)
+        if data.get("template_id") and data.get("task_id"):
+            # 触发流程级别回调
+            scopes = [Scope(type=WebhookScopeType.TEMPLATE.value, code=str(data["template_id"]))]
+            extra_info = data.get("extra_info") or {}
+            extra_info["delivery_id"] = data["task_id"]
+            event_broadcast_signal.send(sender=data["event"], scopes=scopes, extra_info=extra_info)
         return Response("success")
 
     def get_credential_config(self, config, space_id, scope):
@@ -350,7 +364,7 @@ class SpaceInternalViewSet(AdminModelViewSet):
     def get_space_infos(self, request, *args, **kwargs):
         data = request.query_params
         configs = {}
-        for config_name in data.get("config_names", "").split(","):
+        for config_name in filter(None, data.get("config_names", "").split(",")):
             if config_name == "credential":
                 value = SpaceConfig.get_config(data["space_id"], ApiGatewayCredentialConfig.name)
                 scope = data.get("scope", self.CREDENTIAL_CONFIG_KEY)
@@ -362,6 +376,8 @@ class SpaceInternalViewSet(AdminModelViewSet):
             "configs": configs,
         }
 
+        if data.get("include_tenant") == "1":
+            infos["tenant_id"] = Space.objects.get(id=data["space_id"]).tenant_id
         return Response(infos)
 
 
@@ -371,7 +387,7 @@ class SpaceConfigFilterSet(FilterSet):
         fields = {"space_id": ["exact"], "name": ["exact"]}
 
 
-class SpaceConfigAdminViewSet(ModelViewSet, SimpleGenericViewSet):
+class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewSet):
     queryset = SpaceConfig.objects.all()
     serializer_class = SpaceConfigSerializer
     permission_classes = [AdminPermission | SpaceSuperuserPermission]
@@ -435,9 +451,7 @@ class SpaceConfigAdminViewSet(ModelViewSet, SimpleGenericViewSet):
             params["operator"] = request.user.username
             params.pop("space_id", None)
             params.pop("value", None)
-            verify_data = config_cls.verify(
-                space_id=data["space_id"], value=data.get("value"), **params
-            )
+            verify_data = config_cls.verify(space_id=data["space_id"], value=data.get("value"), **params)
             return Response({"ok": True, "data": verify_data})
         except SpaceConfigVerifyNotSupported as e:
             return Response({"ok": False, "error": {"message": str(e), "not_supported": True}})
@@ -509,10 +523,13 @@ class SpaceConfigAdminViewSet(ModelViewSet, SimpleGenericViewSet):
         instance = self.get_object()
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
+        # 更新时空间归属以数据库对象为准，禁止通过请求体把配置迁到其他空间。
+        space_id = instance.space_id
+        serializer.validated_data["space_id"] = space_id
 
         try:
             SpaceConfig.objects.update_space_config(
-                space_id=request.data["space_id"], data=serializer.validated_data, instance=instance
+                space_id=space_id, data=serializer.validated_data, instance=instance
             )
             return Response(serializer.validated_data)
         except Exception as e:
@@ -521,21 +538,36 @@ class SpaceConfigAdminViewSet(ModelViewSet, SimpleGenericViewSet):
             return Response(exception=True, data={"detail": err_msg})
 
     def destroy(self, request, *args, **kwargs):
-        pk = kwargs.get("pk")
         try:
-            SpaceConfig.objects.delete_space_config(pk=pk)
-            return Response(pk)
+            instance = self.get_object()
+            SpaceConfig.objects.delete_space_config(pk=instance.pk)
+            return Response(instance.pk)
+        except PermissionDenied:
+            raise
         except Exception as e:
             err_msg = f"删除空间配置失败: {str(e)}"
             logger.error(err_msg)
             return Response(exception=True, data={"detail": err_msg})
 
 
-class SpaceConfigViewSet(ModelViewSet, SimpleGenericViewSet):
+class SpaceConfigViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewSet):
     queryset = SpaceConfig.objects.all()
     serializer_class = SpaceConfigSerializer
     permission_classes = [SpaceConfigExemptionPermission | AdminPermission | SpaceSuperuserPermission]
     pagination_class = BKFLOWDefaultPagination
+    tenant_lookup_as_space_id_actions = ("check_space_config",)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == "list":
+            # 列表只返回请求空间下的配置；权限类校验的是请求 space_id 的超管身份，
+            # 不能让 queryset 继续返回全平台配置。
+            space_id = self.request.query_params.get("space_id")
+            if space_id:
+                queryset = queryset.filter(space_id=space_id)
+            elif not getattr(getattr(self.request, "user", None), "is_superuser", False):
+                return queryset.none()
+        return queryset
 
     def process_config(self, config_dict):
         if not config_dict.get("default_value"):
@@ -571,14 +603,10 @@ class SpaceConfigViewSet(ModelViewSet, SimpleGenericViewSet):
             logger.error(err_msg)
             return Response(exception=True, data={"detail": err_msg})
 
-    @swagger_auto_schema(
-        method="get", operation_summary="获取空间插件配置", query_serializer=SpacePluginConfigQuerySerializer
-    )
+    @swagger_auto_schema(method="get", operation_summary="获取空间插件配置", query_serializer=SpacePluginConfigQuerySerializer)
     @action(detail=False, methods=["GET"])
     def get_space_plugin_config(self, request, *args, **kwargs):
         ser = SpacePluginConfigQuerySerializer(data=request.query_params)
         ser.is_valid(raise_exception=True)
-        value = SpaceConfig.get_config(
-            space_id=ser.validated_data["space_id"], config_name=SpacePluginConfig.name
-        )
+        value = SpaceConfig.get_config(space_id=ser.validated_data["space_id"], config_name=SpacePluginConfig.name)
         return Response({"value": value})

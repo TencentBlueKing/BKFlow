@@ -955,6 +955,7 @@
               meta_url_template: currentBasicInfo.meta_url_template,
               version: currentBasicInfo.version,
               source_key: currentBasicInfo.sourceKey,
+              api_name: currentBasicInfo.apiKey,
             });
             if (!resp.result) return;
             // component.version 保存 uniform_api 包装器版本，业务版本独立保存在隐藏字段中。
@@ -1039,7 +1040,7 @@
           }
           // 获取host
           const { origin } = window.location;
-          const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${plugin}/`;
+          const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${plugin}/`;
           $.context.bk_plugin_api_host[plugin] = hostUrl;
           if (forms.renderform) {
             // 输入参数

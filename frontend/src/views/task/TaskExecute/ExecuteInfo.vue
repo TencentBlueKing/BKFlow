@@ -516,7 +516,7 @@
         }
         return (this.realTimeState.state === 'RUNNING' && !this.isSubProcessNode) || this.isShowRetryBtn || this.isShowSkipBtn;
       },
-            isShowSubflowCanvas() {
+      isShowSubflowCanvas() {
         const subflowParent = this.nodeDetailConfig?.subflowNode?.parent;
         const isSubChildren = subflowParent !== null && subflowParent?.component?.code === 'subprocess_plugin';
         const isSubprocessNode = this.nodeDetailConfig.component_code === 'subprocess_plugin';
@@ -1152,6 +1152,7 @@
                 meta_url_template: apiMeta.meta_url_template,
                 source_key: apiMeta.source_key,
                 version: resolveUniformApiPluginVersion(this.nodeActivity.component),
+                api_name: apiMeta.api_key,
               });
               if (!canApply()) return;
               if (!resp.result) return;
@@ -1195,7 +1196,7 @@
               if (forms.renderform) {
                 // 设置host
                 const { origin } = window.location;
-                const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.thirdPartyNodeCode}/`;
+                const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${this.thirdPartyNodeCode}/`;
                 $.context.bk_plugin_api_host[this.thirdPartyNodeCode] = hostUrl;
                 // 输入参数
                 const renderFrom = forms.renderform;

@@ -1,4 +1,6 @@
 const en = {
+  部署时区: 'Deployment timezone',
+  语言偏好保存失败: 'Failed to save language preference',
   '1. 若子流程中增加了新的变量，在未手动更新子流程版本的情况下，将使用新变量默认值。': '1. If new variables are added to the subprocess and the subprocess version is not manually updated, the default value of the new variables will be used.',
   '2. 若子流程中修改了变量的默认值，在未手动更新子流程版本的情况下，将继续使用修改前变量的原有值。': '2. If the default values of variables are modified in the subprocess and the subprocess version is not manually updated, the original values of the variables before modification will continue to be used.',
   接口数据返回为空: 'Interface data is empty',
@@ -566,8 +568,8 @@ const en = {
   强制终止执行成功: 'Force Termination Execution Successful',
   继续成功: 'Continue Successful',
   '确定重试当前节点？': 'Confirm retry of the current node?',
-  '重新节点将重新执行当前节点（使用最新的参数值）': 'Retrying node will re-execute the current node (using the latest parameter values)',
-  重试成功: 'Retry Successful',
+  '重试后，系统将重新执行当前节点': 'After retry, the system will re-execute the current node',
+  已开始重试: 'Retry started',
   '确定跳过当前节点?': 'Confirm skip of the current node?',
   跳过节点将忽略当前失败节点继续往后执行: 'Skipping the node will ignore the current failed node and continue execution',
   '确定强制终止当前节点?': 'Confirm force termination of the current node?',
@@ -578,6 +580,10 @@ const en = {
   '确定终止当前任务?': 'Confirm terminate the current task?',
   '终止任务将停止执行任务，但执行中节点将运行完成': 'Terminating the task will stop its execution, but nodes already in execution will run to completion',
   节点详情: 'Node Details',
+  '插件已下架，节点参数无法加载': 'Plugin unavailable; node parameters could not be loaded',
+  '插件「{name}」的版本「{version}」已从当前环境下架。执行记录仍可查看；如需重新执行，请先在流程中替换该插件。': 'Plugin "{name}" version "{version}" is no longer available in this environment. Execution records remain available. Replace the plugin in the flow before retrying.',
+  插件详情加载失败: 'Failed to load plugin details',
+  '插件可能已下架或当前无访问权限，请联系管理员确认。': 'The plugin may be unavailable or inaccessible. Contact an administrator to confirm.',
   注入全局变量成功: 'Global Variables Injected Successfully',
   任务执行: 'Task Execution',
   查看流程: 'View Process',
@@ -1354,6 +1360,9 @@ const en = {
   'MAKO 无独立语法站点，以本页与分支条件侧滑说明为准。': 'MAKO has no standalone syntax site; please refer to this page and the branch condition side panel for details.',
   表单结构: 'Form Structure',
   JSON源码: 'JSON Source',
+  权限中心: 'Permission Center',
+  个人中心: 'Personal Center',
+  个人设置: 'Personal Settings',
 };
 
 export default en;

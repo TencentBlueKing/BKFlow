@@ -21,11 +21,17 @@ from unittest.mock import MagicMock
 
 import pytest
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIRequestFactory
 
-from bkflow.permission.models import PermissionType, ResourceType, Token
-from bkflow.template.permissions import TemplateRelatedResourcePermission
+from bkflow.permission.models import ResourceType, TokenPermissionType
+from bkflow.template.models import Template, TemplateSnapshot
+from bkflow.template.permissions import (
+    TemplateRelatedResourcePermission,
+    resolve_scoped_request_data,
+)
 from bkflow.template.views.debug import DebugViewSet
+from tests.utils.token import create_token
 
 
 @pytest.mark.django_db
@@ -43,7 +49,7 @@ class TestDebugTokenPermission:
         return request
 
     def _create_token(self, token, permission_type, resource_id="407"):
-        Token.objects.create(
+        create_token(
             token=token,
             space_id=1,
             user="testuser",
@@ -55,7 +61,7 @@ class TestDebugTokenPermission:
 
     @pytest.mark.parametrize("action", ["context", "input_schema", "history", "reset_impact"])
     def test_mock_token_can_access_debug_read_action(self, action):
-        self._create_token("mock_token", PermissionType.MOCK.value)
+        self._create_token("mock_token", TokenPermissionType.MOCK.value)
         view = DebugViewSet()
         view.action = action
 
@@ -63,15 +69,35 @@ class TestDebugTokenPermission:
 
     @pytest.mark.parametrize("action", ["global_run", "reset", "terminate", "step_run", "node_mock", "context_var"])
     def test_view_token_cannot_access_debug_write_action(self, action):
-        self._create_token("view_token", PermissionType.VIEW.value)
+        self._create_token("view_token", TokenPermissionType.VIEW.value)
         view = DebugViewSet()
         view.action = action
 
         assert self.permission.has_permission(self._request("view_token"), view) is False
 
     def test_mock_token_cannot_access_another_template(self):
-        self._create_token("other_template_token", PermissionType.MOCK.value, resource_id="408")
+        self._create_token("other_template_token", TokenPermissionType.MOCK.value, resource_id="408")
         view = DebugViewSet()
         view.action = "context"
 
         assert self.permission.has_permission(self._request("other_template_token"), view) is False
+
+    def test_debug_service_rejects_template_from_other_space(self):
+        """请求空间与模板归属不一致时，不能构造调试服务。"""
+        snapshot = TemplateSnapshot.objects.create(template_id=0, data={}, md5sum="", version="v1")
+        template = Template.objects.create(name="other-space", space_id=2, snapshot_id=snapshot.id)
+        request = self.factory.post("/debug/global_run/", {"space_id": 1, "template_id": template.id}, format="json")
+        request.user = MagicMock(username="testuser", is_superuser=False)
+
+        view = DebugViewSet()
+        with pytest.raises(PermissionDenied):
+            view._build_service(request, template.id)
+
+    def test_scoped_request_rejects_query_body_mismatch(self):
+        """query 与 body 指向不同空间/模板时直接拒绝。"""
+        request = MagicMock()
+        request.query_params = {"space_id": "1", "template_id": "407"}
+        request.data = {"space_id": 2, "template_id": 408}
+
+        with pytest.raises(PermissionDenied):
+            resolve_scoped_request_data(request)

@@ -13,6 +13,7 @@
       :enable-version-management="isEnableVersionManage"
       :flow-version="compVersion"
       :on-execute-success="onFlowExecuteSuccess"
+      :on-label-manage="onLabelManage"
       @update:flow-version="compVersion = $event"
       @back="handleBack" />
   </div>
@@ -60,6 +61,7 @@
           scopeData: {
             scope_type: 'space',
             scope_value: this.spaceId,
+            space_id: this.spaceId,
           },
           ...canvasEditorApi,
           // 覆盖 executeFlowTask：不启动任务，直接返回成功
@@ -144,6 +146,17 @@
         }
         const route = await getTaskExecuteRoute(taskId, this.spaceId);
         const { href } = this.$router.resolve(route);
+        window.open(href, '_blank');
+      },
+      // SDK 标签管理入口
+      onLabelManage() {
+        const { href } = this.$router.resolve({
+          name: 'spaceAdmin',
+          query: {
+            space_id: this.spaceId,
+            activeTab: 'labelManage',
+          },
+        });
         window.open(href, '_blank');
       },
       handleBack() {

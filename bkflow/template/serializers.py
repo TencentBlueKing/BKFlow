@@ -14,13 +14,15 @@ specific language governing permissions and limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
+
 import logging
 
 from django.db import transaction
-from django.utils.translation import ugettext_lazy as _
-from pipeline.validators import validate_pipeline_tree
+from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
+from bkflow.constants import ValidateType
+from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.space.configs import FlowVersioning
 from bkflow.space.models import Space, SpaceConfig
 from bkflow.template.models import Template, TemplateSnapshot
@@ -45,7 +47,7 @@ class TemplateSerializers(serializers.ModelSerializer):
     def validate_pipeline_tree(self, pipeline_tree):
         # 校验树的合法性
         try:
-            validate_pipeline_tree(pipeline_tree)
+            ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TEMPLATE)
         except Exception as e:
             logger.exception("CreateTemplateSerializer pipeline validate error, err = {}".format(e))
             raise serializers.ValidationError(_("参数校验失败，pipeline校验不通过, err={msg}").format(msg=e))
@@ -56,7 +58,9 @@ class TemplateSerializers(serializers.ModelSerializer):
     def create(self, validated_data):
         pipeline_tree = validated_data.pop("pipeline_tree", None)
         if SpaceConfig.get_config(space_id=validated_data["space_id"], config_name=FlowVersioning.name) == "true":
-            snapshot = TemplateSnapshot.create_draft_snapshot(pipeline_tree, validated_data["creator"])
+            snapshot = TemplateSnapshot.create_unpublished_snapshot(
+                pipeline_tree, validated_data["creator"], draft=True
+            )
         else:
             snapshot = TemplateSnapshot.create_snapshot(pipeline_tree, validated_data["creator"], "1.0.0")
         validated_data["snapshot_id"] = snapshot.id

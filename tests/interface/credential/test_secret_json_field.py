@@ -16,12 +16,13 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import pytest
 from django.conf import settings
 from django.db import connection
 
 from bkflow.space.models import Credential, CredentialType, Space
-from bkflow.utils.crypt import BaseCrypt
+from bkflow.utils.crypt import CredentialCrypt
 
 
 @pytest.mark.django_db
@@ -38,7 +39,7 @@ class TestSecretSingleJsonField:
     @pytest.fixture
     def crypt(self):
         """创建加密器"""
-        return BaseCrypt(instance_key=settings.PRIVATE_SECRET)
+        return CredentialCrypt(instance_key=settings.PRIVATE_SECRET)
 
     def test_encrypt_on_save(self, test_space, crypt):
         """测试保存时自动加密"""

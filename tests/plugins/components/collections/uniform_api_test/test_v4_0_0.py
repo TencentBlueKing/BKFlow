@@ -10,6 +10,7 @@ from bkflow.pipeline_plugins.components.collections.uniform_api.v4_0_0 import (
     build_open_plugin_client_request_id,
     build_open_plugin_execute_payload,
 )
+from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
 from bkflow.task.open_plugin_callback import (
     issue_open_plugin_callback_token,
     parse_open_plugin_callback_token,
@@ -261,38 +262,31 @@ def test_open_plugin_standard_callback_finishes_with_outputs():
     assert data.outputs.data == {"value": "callback-done"}
 
 
-def test_open_plugin_execute_branch_passes_runtime_context(monkeypatch, settings):
-    """开放插件 execute 分支把运行时 scope/operator 透传给标准运维。"""
+@pytest.mark.parametrize("multi_tenant", [False, True], ids=["single-tenant", "multi-tenant"])
+def test_open_plugin_execute_branch_passes_runtime_context(monkeypatch, settings, multi_tenant):
+    """开放插件 execute 分支透传运行时上下文，并在多租户模式发送任务租户。"""
 
     settings.BKAPP_API_PLUGIN_REQUEST_TIMEOUT = 30
+    settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
     captured = {}
 
     class FakeInterfaceClient:
         def get_space_infos(self, params):
             return {"result": True, "data": {"configs": {"uniform_api": {}}}}
 
-    class FakeUniformAPIClient:
-        def gen_default_apigw_header(self, app_code, app_secret, username):
-            return {"X-Bkapi-Authorization": username}
-
-        def request(self, url, method, data, headers, timeout):
-            captured["url"] = url
-            captured["method"] = method
-            captured["data"] = data
-            captured["headers"] = headers
-            return SimpleNamespace(
-                resp=SimpleNamespace(status_code=200),
-                json_resp={"result": True, "data": {"open_plugin_run_id": "run-001", "status": "RUNNING"}},
-            )
+    def fake_request(self, url, method, data, headers, timeout):
+        captured["data"] = data
+        captured["headers"] = headers
+        return SimpleNamespace(
+            resp=SimpleNamespace(status_code=200),
+            json_resp={"result": True, "data": {"open_plugin_run_id": "run-001", "status": "RUNNING"}},
+        )
 
     monkeypatch.setattr(
         "bkflow.pipeline_plugins.components.collections.uniform_api.v4_0_0.InterfaceModuleClient",
         lambda: FakeInterfaceClient(),
     )
-    monkeypatch.setattr(
-        "bkflow.pipeline_plugins.components.collections.uniform_api.v4_0_0.UniformAPIClient",
-        lambda: FakeUniformAPIClient(),
-    )
+    monkeypatch.setattr(UniformAPIClient, "request", fake_request)
     monkeypatch.setattr(
         "bkflow.pipeline_plugins.components.collections.uniform_api.v4_0_0.UniformAPIConfigHandler",
         lambda config: SimpleNamespace(
@@ -348,10 +342,15 @@ def test_open_plugin_execute_branch_passes_runtime_context(monkeypatch, settings
             "task_scope_value": "2",
             "task_id": 123,
             "task_name": "全量插件联调",
+            "tenant_id": "tenant-a",
         }
     )
 
     assert service._dispatch_schedule_trigger(data, parent_data) is True
+    if multi_tenant:
+        assert captured["headers"]["X-Bk-Tenant-Id"] == "tenant-a"
+    else:
+        assert "X-Bk-Tenant-Id" not in captured["headers"]
     assert captured["data"]["context"] == {
         "scope_type": "biz",
         "scope_value": "2",

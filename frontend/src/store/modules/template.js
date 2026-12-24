@@ -352,6 +352,7 @@ const template = {
         triggers,
         webhook_configs: webhookConfigs,
         enable_webhook: enableWebhook,
+        labels,
       } = data;
 
       const {
@@ -369,6 +370,7 @@ const template = {
       state.category = category;
       state.subprocess_info = subprocessInfo;
       state.default_flow_type = defaultFlowType;
+      state.template_labels = labels;
       state.spaceId = spaceId;
       state.scopeInfo = {
         scope_type,
@@ -1195,9 +1197,13 @@ const template = {
     },
     // 批量获取模板最新版本信息
     batchGetTemplateVersion({}, data) {
-      const { templateIds } = data;
+      const { templateIds, spaceId } = data;
+      const params = { template_ids: templateIds };
+      if (spaceId) {
+        params.space_id = spaceId;
+      }
       return axios.get('api/template/batch_get_template_version/', {
-        params: { template_ids: templateIds },
+        params,
       }).then(response => response.data);
     },
     loadCustomVarCollection() {
@@ -1401,7 +1407,7 @@ const template = {
     },
     // api插件请求详情
     loadUniformApiMeta({ state }, data) {
-      const { spaceId, taskId, templateId } = data;
+      const { spaceId, taskId, templateId, businessErrorFormatter } = data;
       const paramsData = buildUniformApiMetaParams(data);
       if (taskId) {
         paramsData.task_id = taskId;
@@ -1412,6 +1418,7 @@ const template = {
         params: {
           ...paramsData,
         },
+        businessErrorFormatter,
       }).then(response => response.data);
     },
     // 空间相关配置

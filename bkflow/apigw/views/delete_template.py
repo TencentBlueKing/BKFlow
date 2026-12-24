@@ -20,7 +20,7 @@ to the current version of the project delivered to anyone in the future.
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.db import transaction
-from django.utils.translation import ugettext_lazy as _
+from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -38,6 +38,17 @@ from bkflow.utils.webhook import clear_scope_webhooks
 @check_jwt_and_space
 @return_json_response
 def delete_template(request, space_id, template_id):
+    template = Template.objects.filter(space_id=space_id, id=template_id).only("is_deleted").first()
+    if template is None:
+        return {
+            "result": False,
+            "data": {},
+            "code": err_code.VALIDATION_ERROR.code,
+            "message": _("模板不存在或不属于当前空间"),
+        }
+    if template.is_deleted:
+        return {"result": True, "data": {}, "code": err_code.SUCCESS.code}
+
     failed_data = {}
     decision_templates = DecisionTable.objects.filter(space_id=space_id, template_id=template_id, is_deleted=False)
     template_references = TemplateReference.objects.filter(subprocess_template_id=template_id)
