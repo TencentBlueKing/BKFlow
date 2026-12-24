@@ -46,6 +46,7 @@ from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.parser.context import get_pipeline_context
 from pydantic import BaseModel, validator
 
+from bkflow.ai_decision.graph import ROUTES
 from bkflow.constants import (
     PipelineContextObjType,
     RecordType,
@@ -410,6 +411,11 @@ class TaskOperation:
     @uniform_task_operation_result
     def start(self, operator: str, *args, **kwargs) -> OperationResult:
         self._ensure_open_plugins_ready_for_start()
+        routes = (self.task_instance.extra_info or {}).get(ROUTES)
+        if routes:
+            from bkflow.task.decision import check_ready
+
+            check_ready(self.task_instance, routes)
         # CAS
         update_success = TaskInstance.objects.filter(id=self.task_instance.id, is_started=False).update(
             start_time=timezone.now(), is_started=True, executor=operator
@@ -669,6 +675,10 @@ class TaskOperation:
                 else:
                     task_states["ex_data"][node_id] = data_result.data.get("ex_data")
 
+        if (self.task_instance.extra_info or {}).get(ROUTES):
+            from bkflow.task.decision import project_states
+
+            project_states(self.task_instance, task_states)
         return OperationResult(result=True, data=task_states)
 
     @uniform_task_operation_result
@@ -692,6 +702,11 @@ class TaskOperation:
             )
 
         # 对渲染后的上下文进行脱敏处理（如 credentials）
+        if (self.task_instance.extra_info or {}).get(ROUTES):
+            from bkflow.ai_decision.graph import bindings
+
+            for _, _, gateway in bindings(self.task_instance.execution_data):
+                hydrated_context.pop(gateway["decision_var"], None)
         masked_context = mask_sensitive_data_for_display(hydrated_context)
         data = [{"key": key, "value": value} for key, value in masked_context.items()]
         return OperationResult(result=True, data=data)
@@ -761,12 +776,30 @@ class TaskNodeOperation:
         self.node_id = node_id
         self.runtime = BambooDjangoRuntime()
 
+    def _is_decision(self):
+        routes = (self.task_instance.extra_info or {}).get(ROUTES, {})
+        return self.node_id in routes or self.node_id in routes.values()
+
     @trace_task_operation("retry", operation_type="task_node")
     @record_operation(RecordType.task_node.name, TaskOperationType.retry.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def retry(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._is_decision():
+            from bkflow.task.decision import retry_decision
+
+            try:
+                return retry_decision(self.task_instance, self.node_id, kwargs, self.runtime)
+            except ValueError as error:
+                return OperationResult(result=False, message=str(error))
         api_result = bamboo_engine_api.get_data(runtime=self.runtime, node_id=self.node_id)
         if not api_result.result:
+            # Exclusive gateways have no activity data. Preserve normal activity errors and input handling.
+            if isinstance(api_result.exc, bamboo_engine_exceptions.NotFoundError) and not (
+                kwargs.get("inputs") or kwargs.get("loop")
+            ):
+                gate = (self.task_instance.execution_data or {}).get("gateways", {}).get(self.node_id, {})
+                if gate.get("type") == "ExclusiveGateway":
+                    return bamboo_engine_api.retry_node(runtime=self.runtime, node_id=self.node_id)
             return api_result
         loop_retry = kwargs.get("loop", False)
         return bamboo_engine_api.retry_node(
@@ -777,6 +810,8 @@ class TaskNodeOperation:
     @record_operation(RecordType.task_node.name, TaskOperationType.skip.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def skip(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._is_decision():
+            return OperationResult(result=False, message="AI 决策不支持跳过")
         loop_skip = kwargs.get("loop", False)
         return bamboo_engine_api.skip_node(runtime=self.runtime, node_id=self.node_id, loop_skip=loop_skip)
 
@@ -861,6 +896,8 @@ class TaskNodeOperation:
     @record_operation(RecordType.task_node.name, TaskOperationType.skip_exg.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def skip_exg(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._is_decision():
+            return OperationResult(result=False, message="AI 决策不支持跳过")
         return bamboo_engine_api.skip_exclusive_gateway(
             runtime=self.runtime, node_id=self.node_id, flow_id=kwargs["flow_id"]
         )
@@ -869,6 +906,8 @@ class TaskNodeOperation:
     @record_operation(RecordType.task_node.name, TaskOperationType.skip_cpg.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def skip_cpg(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._is_decision():
+            return OperationResult(result=False, message="AI 决策不支持跳过")
         return bamboo_engine_api.skip_conditional_parallel_gateway(
             runtime=self.runtime,
             node_id=self.node_id,

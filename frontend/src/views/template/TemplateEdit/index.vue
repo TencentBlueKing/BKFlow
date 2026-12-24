@@ -220,10 +220,25 @@
           </div>
         </div>
       </bk-dialog>
+      <ai-decision-config
+        v-if="decisionId && gateways[decisionId]"
+        :key="decisionId"
+        :gateway="gateways[decisionId]"
+        :available="decisionAvailable"
+        :saved-gateway="(lastedPipelineTree.gateways || {})[decisionId]"
+        :readonly="isViewMode || isNeedToProhibitEdit"
+        :constants="constants"
+        :locations="locations"
+        :lines="lines"
+        :template-id="templateId"
+        :space-id="spaceId"
+        @close="decisionId = ''"
+        @save="saveDecision" />
     </div>
   </div>
 </template>
 <script>
+  import AiDecisionConfig from './AiDecisionConfig.vue';
   import nodeDoubleClickGuideUrl from '@/assets/images/node-double-click-guide.gif';
   import i18n from '@/config/i18n/index.js';
   import { mapState, mapGetters, mapActions, mapMutations } from 'vuex';
@@ -257,6 +272,7 @@
   export default {
     name: 'TemplateEdit',
     components: {
+      AiDecisionConfig,
       TemplateHeader,
       // TaskSelectNode,
       NodeConfig,
@@ -291,6 +307,8 @@
     },
     data() {
       return {
+        decisionId: '',
+        decisionAvailable: false,
         isSchemaListChange: false,
         executeSchemeSaving: false,
         taskSchemeList: [],
@@ -603,6 +621,7 @@
         'setPipelineTree',
         'setInternalVariable',
         'setConstants',
+        'deleteVariable',
         'editLoopInnerVariable',
         'addLoopInnerVariable',
         'deleteLoopInnerVariable',
@@ -835,6 +854,7 @@
           const templateData = await this.loadTemplateData(data);
           await this.checkoutSpace(templateData.space_id);
           this.checkPluginScope(templateData.space_id);
+          this.decisionAvailable = !!templateData.ai_decision_available;
           this.lastedPipelineTree = tools.deepClone(templateData.pipeline_tree);
           // 保存最新版本的流程树数据
           this.tplActions = templateData.auth;
@@ -1501,7 +1521,25 @@
       /**
        * 打开节点配置面板
        */
+      saveDecision(gateway, constants) {
+        const current = this.gateways[gateway.id];
+        const renamed = gateway.outgoing.filter(id => current.conditions[id].name !== gateway.conditions[id].name);
+        Object.keys(this.constants).forEach((key) => {
+          if (!constants[key] && this.constants[key].source_info?.[gateway.id]) this.deleteVariable(key);
+        });
+        this.setGateways({ type: 'edit', location: gateway });
+        const location = this.locations.find(item => item.id === gateway.id);
+        this.setLocation({ type: 'edit', location: { ...location, name: gateway.name, isDecision: true } });
+        this.setConstants(constants);
+        this.$refs.processCanvas.onUpdateNodeInfo(gateway.id, { name: gateway.name, isDecision: true });
+        renamed.forEach(id => this.$refs.processCanvas.updateConditionCanvasData({ id }));
+        this.decisionId = '';
+      },
       async onShowNodeConfig(id) {
+        if ((this.gateways[id] || {}).ai_decision) {
+          this.decisionId = id;
+          return;
+        }
         // 判断节点配置的插件是否存在
         const nodeConfig = this.getActivityById(id);
         const isDefaultPlugin = nodeConfig && nodeConfig.component ? !['remote_plugin', 'uniform_api'].includes(nodeConfig.component.code) : true ;

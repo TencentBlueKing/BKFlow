@@ -45,7 +45,7 @@ def test_node_detail_renders_without_mutating_execution_data(value, expected):
     request = APIRequestFactory().get(path, {"component_code": "python_code"}, HTTP_BKFLOW_INTERNAL_SPACE_ID="1")
     force_authenticate(request, user=SimpleNamespace(is_superuser=False, username="tester"))
     request.app_internal_token = settings.APP_INTERNAL_TOKEN
-    task = Mock(space_id=1)
+    task = Mock(space_id=1, extra_info={})
     task.has_node.return_value = True
 
     with patch.object(TaskInstanceViewSet, "get_object", return_value=task), patch(

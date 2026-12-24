@@ -30,6 +30,7 @@ from rest_framework import mixins, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from bkflow.ai_decision.graph import OUTPUTS, ROUTES
 from bkflow.constants import (
     OPERATE_EVENT_MAP,
     RecordType,
@@ -158,6 +159,12 @@ def validate_task_info(func):
     return wrapper
 
 
+def decision_outputs(info):
+    if info.get("phase") != "routed":
+        return []
+    return [{"key": key, "value": info[key]} for key in OUTPUTS if key in info]
+
+
 @method_decorator(login_exempt, name="dispatch")
 class TaskInstanceViewSet(
     EngineTenantScopeMixin,
@@ -177,7 +184,7 @@ class TaskInstanceViewSet(
     filterset_class = TaskInstanceFilterSet
 
     def task_response_wrapper(self, data):
-        if all([key in data for key in ["result", "data", "message"]]):
+        if isinstance(data, dict) and all(key in data for key in ("result", "data", "message")):
             return data
         else:
             return self.default_response_wrapper(data)
@@ -365,6 +372,9 @@ class TaskInstanceViewSet(
             raise ValidationError("node operation not allowed")
         task_instance = self.get_object()
 
+        routes = (task_instance.extra_info or {}).get(ROUTES, {})
+        if node_id in routes.values() or (node_id in routes and operation != "retry"):
+            raise ValidationError("请通过 AI 决策节点重试")
         with start_trace(
             "operate_task_node_engine",
             propagate=True,
@@ -374,10 +384,15 @@ class TaskInstanceViewSet(
             template_id=task_instance.template_id,
             executor=task_instance.executor,
         ):
-            if task_instance.trigger_method in [
-                TaskTriggerMethod.subprocess.name,
-                TaskTriggerMethod.sub_canvas.name,
-            ] and operation in ["skip", "retry"]:
+            if (
+                task_instance.trigger_method
+                in [
+                    TaskTriggerMethod.subprocess.name,
+                    TaskTriggerMethod.sub_canvas.name,
+                ]
+                and operation in ["skip", "retry"]
+                and node_id not in routes
+            ):
                 task_instance.change_parent_task_node_state_to_running()
             node_operation = TaskNodeOperation(task_instance=task_instance, node_id=node_id)
             operation_method = getattr(node_operation, operation, None)
@@ -458,7 +473,9 @@ class TaskInstanceViewSet(
     @validate_task_info
     def get_node_id_map(self, request, *args, **kwargs):
         task_instance = self.get_object()
-        execution_data = task_instance.execution_data or {}
+        from bkflow.ai_decision.graph import fold
+
+        execution_data = fold(task_instance.execution_data or {})
         mapping = {}
         for node_type in ("activities", "gateways"):
             for node_id, node in execution_data.get(node_type, {}).items():
@@ -586,10 +603,25 @@ class TaskInstanceViewSet(
         for node_id in node_ids:
             if not task_instance.has_node(node_id):
                 return Response({"result": False, "data": None, "message": "node_id should be in task"})
-        node_outputs = [
-            {node_id: TaskNodeOperation(task_instance=task_instance, node_id=node_id).get_node_outputs().data}
-            for node_id in node_ids
-        ]
+        routes = (task_instance.extra_info or {}).get(ROUTES, {})
+        if set(node_ids).intersection(routes.values()):
+            raise ValidationError("请查询 AI 决策节点")
+        children = {}
+        if set(node_ids).intersection(routes):
+            states = TaskOperation(task_instance).get_task_states()
+            if not states.result:
+                return Response(dict(states))
+            children = states.data.get("children", {})
+        node_outputs = []
+        for node_id in node_ids:
+            if node_id in routes:
+                info = children.get(node_id, {}).get("ai_decision", {})
+                output = {item["key"]: item["value"] for item in decision_outputs(info)}
+                node_outputs.append({node_id: [output] if output else []})
+            else:
+                node_outputs.append(
+                    {node_id: TaskNodeOperation(task_instance=task_instance, node_id=node_id).get_node_outputs().data}
+                )
         return Response(node_outputs)
 
     @swagger_auto_schema(
@@ -609,6 +641,18 @@ class TaskInstanceViewSet(
         if not task_instance.has_node(node_id):
             raise ValidationError(f"node {node_id} not found")
 
+        routes = (task_instance.extra_info or {}).get(ROUTES, {})
+        if node_id in routes.values():
+            raise ValidationError("请查询 AI 决策节点")
+        if node_id in routes:
+            states = TaskOperation(task_instance).get_task_states()
+            if not states.result:
+                return Response(dict(states))
+            child = states.data.get("children", {}).get(node_id, {})
+            info = child.get("ai_decision", {})
+            return Response(
+                {**child, "inputs": {}, "outputs": decision_outputs(info), "ex_data": info.get("error", "")}
+            )
         node_data = {}
         node_operation = TaskNodeOperation(task_instance=task_instance, node_id=node_id)
         if query_ser.validated_data["include_data"]:
@@ -642,6 +686,16 @@ class TaskInstanceViewSet(
         query_ser = GetNodeLogDetailSerializer(data=request.query_params)
         query_ser.is_valid(raise_exception=True)
         page, page_size = query_ser.validated_data["page"], query_ser.validated_data["page_size"]
+        task = self.get_object()
+        routes = (task.extra_info or {}).get(ROUTES, {})
+        if node_id in routes.values():
+            raise ValidationError("请查询 AI 决策节点")
+        if node_id in routes:
+            from pipeline.eri.models import State
+
+            route = routes[node_id]
+            if State.objects.filter(node_id=route, root_id=task.instance_id, version=version).exists():
+                node_id = route
         data_source = NodeLogDataSourceFactory(settings.NODE_LOG_DATA_SOURCE).data_source
         result = data_source.fetch_node_logs(node_id, version, page=page, page_size=page_size)
         if not result["result"]:

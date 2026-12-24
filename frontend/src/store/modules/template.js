@@ -604,6 +604,8 @@ const template = {
         const newLine = Object.assign({}, line, { id });
         const sourceNode = newLine.source.id;
         const targetNode = newLine.target.id;
+        if ((state.gateways[sourceNode] || {}).ai_decision && state.flows[id]
+          && state.flows[id].source === sourceNode && state.flows[id].target === targetNode) return;
 
         Vue.set(state.flows, id, {
           id,
@@ -689,6 +691,19 @@ const template = {
                 name,
                 tag: `branch_${sourceNode}_${targetNode}`,
               };
+              if (gatewayNode.ai_decision) {
+                const { branches } = gatewayNode.ai_decision;
+                const previous = line.oldSouceId
+                  ? state.gateways[state.flows[line.oldSouceId].source].conditions[line.oldSouceId]
+                  : line.condition;
+                const free = branches.filter(b => !Object.values(conditions).some(c => c.decision_key === b.key));
+                const branch = free.find(b => b.key === (previous || {}).decision_key) || free[0];
+                if (branch) {
+                  conditionItem.name = branch.name;
+                  conditionItem.decision_key = branch.key;
+                }
+                conditionItem.evaluate = line.parseLang === 'FEEL' ? '1 = 0' : '1 == 0';
+              }
               Vue.set(conditions, id, conditionItem);
             }
           } else {
@@ -975,6 +990,17 @@ const template = {
             // 网关分支表达式解析类型字段
             let { parseLang } = location;
             const oldGatewayInfo = state.gateways[location.oldSouceId];
+            if (location.isDecision || (oldGatewayInfo || {}).ai_decision) {
+              state.gateways[location.id].ai_decision = tools.deepClone((oldGatewayInfo || {}).ai_decision || {
+                goal: '',
+                context: [],
+                branches: [
+                  { key: 'branch_1', name: `${i18n.t('分支')} 1`, when: '' },
+                  { key: 'branch_2', name: `${i18n.t('分支')} 2`, when: '' },
+                  { key: 'review', name: i18n.t('转人工') },
+                ],
+              });
+            }
             if (oldGatewayInfo) {
               const { parse_lang: oldParseLang } = oldGatewayInfo.extra_info || {};
               parseLang = oldParseLang;
@@ -991,6 +1017,11 @@ const template = {
           }
         }
       } else if (type === 'delete') {
+        if ((state.gateways[location.id] || {}).ai_decision) {
+          Object.keys(state.constants).forEach((key) => {
+            if (state.constants[key].source_info?.[location.id]) this.commit('template/deleteVariable', key);
+          });
+        }
         Vue.delete(state.gateways, location.id);
         // 如果删除的是汇聚网关则需要清除其他并行网关与之配置的converge_gateway_id
         if (location.type === 'convergegateway') {

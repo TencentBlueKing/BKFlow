@@ -93,7 +93,7 @@
     </div>
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
-      :width="960"
+      :width="decisionGate.ai_decision && nodeInfoType === 'executeInfo' ? 1225 : 960"
       :quick-close="true"
       :before-close="onBeforeClose"
       @hidden="onHiddenSideslider">
@@ -150,7 +150,20 @@
           @onModifyTimeClick="onModifyTimeClick"
           @onTaskNodeResumeClick="onTaskNodeResumeClick"
           @onApprovalClick="onApprovalClick"
-          @onClickTreeNode="onClickTreeNode" />
+          @onClickTreeNode="onClickTreeNode">
+          <DecisionRecord
+            v-if="decisionGate.ai_decision"
+            slot="decision"
+            :key="decisionNode"
+            :gate="decisionGate"
+            :pipeline="pipelineData"
+            :step="(instanceStatus.children || {})[decisionNode] || {}"
+            :node-config="nodeDetailConfig"
+            :phase="decisionPhase"
+            :busy="decisionBusy"
+            :can-retry="hasOperatePerm && state !== 'REVOKED'"
+            @retry="retryDecision" />
+        </ExecuteInfo>
         <RetryNode
           v-if="nodeInfoType === 'retryNode'"
           ref="retryNode"
@@ -250,6 +263,7 @@
   import tools from '@/utils/tools.js';
   import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js';
   import ModifyParams from './ModifyParams.vue';
+  import DecisionRecord from './DecisionRecord.vue';
   import ExecuteInfo from './SideDrawerExecuteInfo.vue';
   import RetryNode from './RetryNode.vue';
   import ModifyTime from './ModifyTime.vue';
@@ -306,6 +320,7 @@
   export default {
     name: 'TaskOperation',
     components: {
+      DecisionRecord,
       ModifyParams,
       ExecuteInfo,
       RetryNode,
@@ -415,6 +430,7 @@
         selectedNodeId: '',
         selectedFlowPath: path, // 选择面包屑路径
         cacheStatus: undefined, // 总任务缓存状态信息；只有总任务完成、终止时才存在
+        decisionBusy: false,
         instanceStatus: {},
         taskParamsType: '',
         timer: null,
@@ -494,6 +510,18 @@
       };
     },
     computed: {
+      decisionNode() {
+        return this.nodeDetailConfig.node_id;
+      },
+      decisionGate() {
+        return this.pipelineData?.gateways?.[this.decisionNode] || {};
+      },
+      decisionInfo() {
+        return (this.instanceStatus.children?.[this.decisionNode] || {}).ai_decision || {};
+      },
+      decisionPhase() {
+        return this.decisionPhaseText(this.decisionInfo.phase);
+      },
       ...mapState({
         view_mode: state => state.view_mode,
         isIframe: state => state.isIframe,
@@ -527,6 +555,7 @@
           return { ...item, mode, checked: true, code, ready: true };
         });
         return graphToJson({
+          gateways: this.pipelineData.gateways,
           locations,
           lines: line,
           activities,
@@ -647,6 +676,19 @@
       this.isTaskOperationDestroyed = true;
     },
     methods: {
+      decisionPhaseText(phase) {
+        return ({
+          paused: this.$t('已暂停'),
+          revoked: this.$t('已撤销'),
+          syncing: this.$t('正在同步决策结果'),
+          analyzing: this.$t('分析中'),
+          routing: this.$t('选路中'),
+          routed: this.$t('选路成功'),
+          analysis_failed: this.$t('分析失败'),
+          route_failed: this.$t('选路失败'),
+          inconsistent: this.$t('决策结果与分支不一致'),
+        })[phase] || this.$t('未执行');
+      },
       ...mapActions('task/', [
         'getTaskMockData',
         'getInstanceStatus',
@@ -1311,6 +1353,11 @@
             task_state: this.state, // 任务状态
           };
 
+          if (currentNode.ai_decision) {
+            data.isDecision = true;
+            data.selectedFlows = currentNode.ai_decision.selected_flow_ids;
+            data.decisionPhase = this.decisionPhaseText(currentNode.ai_decision.phase);
+          }
           this.setTaskNodeStatus(id, data);
         });
       },
@@ -1436,6 +1483,7 @@
       },
       // eslint-disable-next-line no-unused-vars
       async onRetryClick(id, subflowInfo, isTopSubflow = false, isLoopOperate) {
+        if ((this.pipelineData?.gateways?.[id] || {}).ai_decision) return this.onNodeClick(id);
         try {
           const h = this.$createElement;
           this.$bkInfo({
@@ -1824,10 +1872,10 @@
           if (gateway) {
             const gatewayClone = tools.deepClone(gateway);
             copyOrdered.push(gatewayClone);
-            const name = NODE_DICT[gateway.type.toLowerCase()];
+            const name = gateway.ai_decision ? gateway.name : NODE_DICT[gateway.type.toLowerCase()];
             gateway.title = name;
             gateway.name = name;
-            gateway.expanded = false;
+            gateway.expanded = !!gateway.ai_decision;
             gateway.children = [];
             // 条件网关处理（包含条件分支和默认分支）
             if (isAt && (gateway.conditions || gateway.default_condition)) {
@@ -2143,7 +2191,32 @@
         const nodeType = location?.type;
         this.onNodeClick(nodeId, nodeType);
       },
-      // type表示第一个节点的类型
+      retryDecision() {
+        const { action, version } = this.decisionInfo;
+        const id = this.decisionNode;
+        this.$bkInfo({
+          title: action === 'redecide' ? this.$t('确认重新决策？') : this.$t('确认重试选路？'),
+          subTitle: action === 'redecide' ? this.$t('将使用相同输入再次调用 BKFlow 智能体，结果可能变化。')
+            : this.$t('保留本次分析结果，仅重试选路，不会再次调用智能体。'),
+          confirmFnText: action === 'redecide' ? this.$t('重新决策') : this.$t('重试选路'),
+          confirmFn: async () => {
+            this.decisionBusy = true;
+            try {
+              const res = await this.instanceNodeOperate({
+                node_id: id, instance_id: this.instanceId, operation: 'retry',
+                data: { decision_action: action, decision_version: version },
+              });
+              if (res.result) {
+                this.isNodeInfoPanelShow = false;
+                this.$bkMessage({ theme: 'success', message: this.$t('已开始重试') });
+                this.updateExecuteInfo();
+              }
+            } finally {
+              this.decisionBusy = false;
+            }
+          },
+        });
+      },
       async onNodeClick(id, type, conditionData) {
         this.defaultActiveId = id;
         await this.setNodeDetailConfig(id, null, null, this.translateNodeType[type] ?? type, conditionData);

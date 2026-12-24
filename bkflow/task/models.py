@@ -38,6 +38,7 @@ from pipeline.models import CompressJSONField
 from pipeline.parser.utils import replace_all_id
 from pipeline.utils.uniqid import node_uniqid, uniqid
 
+from bkflow.ai_decision.graph import ROUTES, bindings, compile_tree
 from bkflow.constants import (
     MAX_LEN_OF_TASK_NAME,
     TaskOperationSource,
@@ -50,7 +51,7 @@ from bkflow.pipeline_plugins.components.collections.converter import (
 )
 from bkflow.task.auto_retry import AutoRetryNodeStrategyCreator
 from bkflow.task.utils import parse_node_timeout_configs
-from bkflow.utils.models import CommonSnapshot, CommonSnapshotManager
+from bkflow.utils.models import CommonSnapshot, CommonSnapshotManager, SecretTextField
 
 logger = logging.getLogger("root")
 
@@ -113,10 +114,17 @@ class TaskInstanceManager(models.Manager):
         pipeline_tree["id"] = instance_id
         with transaction.atomic():
             snapshot = TaskSnapshot.objects.get_or_create_snapshot(pipeline_tree)
+            pipeline_tree = compile_tree(pipeline_tree)
             self.inject_template_node_id(pipeline_tree)
             converter = PipelineTreeSubprocessConverter(pipeline_tree)
             converter.convert()
             node_mappings = replace_all_id(pipeline_tree)
+            extra_info = dict(kwargs.get("extra_info") or {})
+            extra_info.pop(ROUTES, None)
+            routes = {node: route for node, route, _ in bindings(pipeline_tree)}
+            if routes:
+                extra_info[ROUTES] = routes
+            kwargs["extra_info"] = extra_info
             execution_snapshot = TaskExecutionSnapshot.objects.create_snapshot(pipeline_tree)
             instance = self.create(
                 space_id=space_id,
@@ -137,6 +145,10 @@ class TaskInstanceManager(models.Manager):
                     new_mock_data["fail_nodes"] = [act_mappings[nid] for nid in mock_data["fail_nodes"]]
                 if mock_data.get("errors"):
                     new_mock_data["errors"] = {act_mappings[nid]: msg for nid, msg in mock_data["errors"].items()}
+                if routes:
+                    from bkflow.task.decision import prepare_mock
+
+                    prepare_mock(pipeline_tree, new_mock_data)
                 TaskMockData.objects.create(
                     taskflow_id=instance.id, data=new_mock_data, mock_data_ids=mock_data.get("mock_data_ids", {})
                 )
@@ -259,7 +271,12 @@ class TaskInstance(models.Model):
         self._replace_id(exec_data)
         # replace root id
         exec_data["id"] = instance_id
-        new_snapshot = TaskSnapshot.objects.create_snapshot(exec_data)
+        extra_info = dict(self.extra_info or {})
+        if ROUTES in extra_info:
+            extra_info[ROUTES] = {node: route for node, route, _ in bindings(exec_data)}
+            new_snapshot = TaskExecutionSnapshot.objects.create_snapshot(exec_data)
+        else:
+            new_snapshot = TaskSnapshot.objects.create_snapshot(exec_data)
 
         return self.__class__.objects.create(
             space_id=self.space_id,
@@ -272,7 +289,7 @@ class TaskInstance(models.Model):
             description=self.description,
             snapshot_id=self.snapshot_id,
             execution_snapshot_id=new_snapshot.id,
-            extra_info=self.extra_info,
+            extra_info=extra_info,
         )
 
     def _get_node_id_set(self, node_id_set, data):
@@ -723,3 +740,21 @@ class TaskLabelRelation(models.Model):
         verbose_name = _("任务标签关系 TaskLabelRelation")
         verbose_name_plural = _("任务标签关系 TaskLabelRelation")
         unique_together = ("task_id", "label_id")
+
+
+class DecisionAttempt(models.Model):
+    """One durable inference per engine activity version. No input in broker messages."""
+
+    task = models.ForeignKey(TaskInstance, on_delete=models.CASCADE)
+    node_id = models.CharField(max_length=64)
+    version = models.CharField(max_length=64)
+    status = models.CharField(max_length=16, default="pending")
+    payload = SecretTextField(default="")
+    result = models.JSONField(default=dict)
+    error = models.CharField(max_length=128, default="")
+    deadline = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True)
+
+    class Meta:
+        unique_together = ("task", "node_id", "version")
