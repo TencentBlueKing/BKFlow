@@ -497,8 +497,6 @@ class AiClassifyService:
         }
         return {"result": result["result"], "patch": patch, "message": result.get("message", "")}
 
-    # ---------------------------------------------- 08 目录批量管理（AI 整理） ----
-
     @classmethod
     def classify_for_directory_manage(
         cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None

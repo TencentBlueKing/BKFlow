@@ -262,8 +262,8 @@ class ApiSourceCollector:
             credential_name = SpaceConfig.get_config(
                 space_id=self.space_id, config_name=ApiGatewayCredentialConfig.name
             )
-            if isinstance(credential_name,dict):
-                credential_name=credential_name.get("default")
+            if isinstance(credential_name, dict):
+                credential_name = credential_name.get("default")
             if credential_name:
                 self._credential = Credential.objects.filter(space_id=self.space_id, name=credential_name).first()
         return self._credential

@@ -10,8 +10,6 @@ to the current version of the project delivered to you for any purpose.
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from bkflow.plugin_catalog.services.ai_agent_client import AiLlmClient
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
 

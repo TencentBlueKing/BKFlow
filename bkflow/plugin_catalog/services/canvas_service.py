@@ -34,6 +34,7 @@ from bkflow.utils.strings import pinyin_sort_key
 
 logger = logging.getLogger(__name__)
 
+
 class PluginCanvasService:
     """
     画布统一选择列表：供流程画布「选择插件」面板使用，只返回可用(visible)的插件。
@@ -186,8 +187,8 @@ class PluginCanvasService:
         else:
             results.sort(key=lambda item: pinyin_sort_key(item["plugin_name"]), reverse=reverse)
 
-
     # 插件目录的 plugin_type -> PluginSchemaService 内部的 plugin_type
+
     SCHEMA_TYPE_MAP = {
         PluginType.BUILTIN: "component",
         PluginType.BK_PLUGIN: "remote_plugin",
@@ -318,8 +319,6 @@ class PluginCanvasService:
 
         # bk_plugin：蓝鲸标准插件没有本地版本模型，只回状态
         return cls._versions_result(versions=[], status=status, disable_reason=disable_reason)
-
-    # ------------------------------------------------------------------ 内部方法 ----
 
     @staticmethod
     def _get_catalog_entry(space_id, plugin_type, source_key, plugin_code):

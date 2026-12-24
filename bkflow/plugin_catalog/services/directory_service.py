@@ -51,7 +51,6 @@ class DirectoryService:
 
     REVISION_CONFIG = PluginCatalogRevisionConfig
 
-
     @classmethod
     def get_manage_data(cls, space_id):
         revision = (cls._get_revision_value(space_id) or {}).get("directory_revision", 0)
@@ -94,7 +93,6 @@ class DirectoryService:
     @classmethod
     def _get_revision_value(cls, space_id):
         return SpaceConfig.get_config(space_id=space_id, config_name=cls.REVISION_CONFIG.name)
-
 
     @classmethod
     def save_manage_data(
@@ -577,8 +575,6 @@ class DirectoryService:
         if directory is None:
             raise ValidationError(f"目录 {directory_id} 不存在")
         return directory
-
-    # ---------------------------------------------------------------- AI 分类 ----
 
     @classmethod
     def ai_classify(cls, space_id, content=None, thread_id=None, directories=None, assignments=None):
