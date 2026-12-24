@@ -218,7 +218,7 @@ class PluginMigrationService:
 
         builtin_seed = cls._seed_builtin(space_id)
         bk_plugin_seed = cls._seed_bk_plugin(space_id)
-        api_seed = cls._seed_api(space_id)
+        # api_seed = cls._seed_api(space_id)
 
         # api插件初始化暂时不处理，都等后面定时同步再初始化
         api_seed=[]

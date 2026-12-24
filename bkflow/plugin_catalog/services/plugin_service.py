@@ -521,6 +521,9 @@ class PluginService:
         source_values = sorted(
             {SourceGroupService.display_source_key(entry_type, key) for entry_type, key in source_pairs}
         )
+        # 来源筛选项返回 {来源 id: 中文名} 字典，前端可直接拿到展示名，无需自己映射
+        source_names = SourceGroupService.source_display_names(space_id)
+        source_options = {key: source_names.get(key, key) for key in source_values}
         updated_by_values = sorted(
             build_queryset(skip={"keyword"})
             .exclude(updated_by__isnull=True)
@@ -530,7 +533,7 @@ class PluginService:
         )
         options = {
             "plugin_type": type_values,
-            "source_key": source_values,
+            "source_key": source_options,
             "updated_by": updated_by_values,
         }
         return options
