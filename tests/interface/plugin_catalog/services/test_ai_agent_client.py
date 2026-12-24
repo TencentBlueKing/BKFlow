@@ -106,3 +106,20 @@ class TestAiAgentClientChat:
 
         assert resp["thread_id"]
         assert mock_post.call_args.kwargs["json"]["thread_id"] == resp["thread_id"]
+
+    @patch("bkflow.plugin_catalog.services.ai_agent_client.requests.post")
+    @patch.object(AiAgentClient, "build_url", return_value="http://gw.example.com/chat")
+    @patch.object(AiAgentClient, "get_config", return_value={"app_code": "a", "app_secret": "s", "username": "u"})
+    def test_chat_uses_configured_timeout(self, mock_get_config, mock_build_url, mock_post, settings):
+        """默认超时来自 settings.PLUGIN_CATALOG_AI_AGENT_TIMEOUT，不再写死 120。"""
+        mock_post.return_value = MagicMock(
+            content=json.dumps({"result": True, "data": {"choices": [{"delta": {"content": "x"}}]}}).encode("utf-8")
+        )
+
+        AiAgentClient.chat("prompt")
+
+        assert mock_post.call_args.kwargs["timeout"] == settings.PLUGIN_CATALOG_AI_AGENT_TIMEOUT
+
+    def test_default_timeout_matches_settings(self, settings):
+        """类默认超时与配置项一致（默认值 290，略小于网关 300s）。"""
+        assert AiAgentClient.DEFAULT_TIMEOUT == settings.PLUGIN_CATALOG_AI_AGENT_TIMEOUT

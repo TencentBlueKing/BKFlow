@@ -66,7 +66,8 @@ class TestFetchApiList:
         assert next(item for item in api_list if item["id"] == "shared")["name"] == "from-c1"
 
         list_requests = [data for url, data in requests if url == META_URL]
-        assert [data["category"] for data in list_requests] == ["c1", "c2"]
+        # 分类并发拉取，完成顺序不保证，只校验集合
+        assert {data["category"] for data in list_requests} == {"c1", "c2"}
         category_requests = [url for url, _ in requests if url == CATEGORY_URL]
         assert len(category_requests) == 1
 
@@ -194,3 +195,46 @@ class TestFetchApiList:
         with patch.object(ApiSourceCollector, "_get_credential", return_value=None):
             with pytest.raises(ValidationError):
                 collector.fetch_api_list({"meta_apis": META_URL})
+
+    def test_concurrent_fetch_respects_worker_limit(self, collector, settings):
+        """分类并发拉取受 PLUGIN_CATALOG_SYNC_CATEGORY_MAX_WORKERS 限制，结果顺序与串行一致。"""
+        settings.PLUGIN_CATALOG_SYNC_CATEGORY_MAX_WORKERS = 2
+        categories = [{"id": "c{}".format(i), "name": "分类{}".format(i)} for i in range(6)]
+        active = {"count": 0, "peak": 0}
+
+        def fake_request(self, url, method, data=None, **kwargs):
+            if url == CATEGORY_URL:
+                return make_result(categories)
+            active["count"] += 1
+            active["peak"] = max(active["peak"], active["count"])
+            try:
+                return make_result({"total": 1, "apis": [make_api("p-" + data["category"])]})
+            finally:
+                active["count"] -= 1
+
+        with patch.object(UniformAPIClient, "request", new=fake_request):
+            api_list = collector.fetch_api_list({"meta_apis": META_URL, "api_categories": CATEGORY_URL})
+
+        assert active["peak"] <= 2
+        assert [item["id"] for item in api_list] == ["p-c0", "p-c1", "p-c2", "p-c3", "p-c4", "p-c5"]
+
+
+class TestListSourcesUsesApiKey:
+    """list_sources 按 api_key 过滤，不再按配置里的 source_key 匹配。"""
+
+    def test_filter_by_api_key_not_source_key(self, collector):
+        """传入 api_key 命中对应来源；传入配置里的 source_key 不命中。"""
+        config = {
+            "api": {
+                "sops_builtin": {
+                    "meta_apis": META_URL,
+                    "api_categories": CATEGORY_URL,
+                    "display_name": "标准运维内置插件",
+                    "source_key": "bkfara",
+                }
+            }
+        }
+        with patch("bkflow.plugin_catalog.services.api_source_collector.SpaceConfig.get_config", return_value=config):
+            assert "sops_builtin" in collector.list_sources(source_key="sops_builtin")
+            assert collector.list_sources(source_key="bkfara") == {}
+            assert "sops_builtin" in collector.list_sources()

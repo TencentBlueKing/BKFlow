@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -26,6 +27,15 @@ from bkflow.plugin_catalog.services.source_group_service import SourceGroupServi
 SPACE_ID = 1
 RESTRICTED_CODE = "job_fast_execute_script"
 NORMAL_CODE = "bk_notify"
+
+
+def mock_api_entries(entries):
+    """mock `_load_api_entries`，返回 `{api_key: api_entry}`。"""
+    return patch.object(SourceGroupService, "_load_api_entries", return_value=entries)
+
+
+def make_api_entry(display_name=None, source_key=None):
+    return SimpleNamespace(display_name=display_name, source_key=source_key)
 
 
 @pytest.fixture
@@ -122,3 +132,41 @@ class TestCollectBuiltinMetadata:
 
         assert NORMAL_CODE not in metadata
         assert RESTRICTED_CODE in metadata
+
+
+class TestApiGroupUsesApiKey:
+    """插件目录管理统一以 api_key 作为来源标识，配置里的 source_key 只用于老链路。"""
+
+    def test_api_group_children_use_api_key_as_id_and_display_name_as_name(self):
+        """来源分组 id 取 api_key，展示名取 display_name；两个来源共用同一 source_key 也不冲突。"""
+        entries = {
+            "sops_builtin": make_api_entry(display_name="标准运维内置插件", source_key="bkfara"),
+            "sops_third_party": make_api_entry(display_name="标准运维第三方插件", source_key="bkfara"),
+            "no_display": make_api_entry(display_name=None, source_key=None),
+        }
+        with mock_api_entries(entries):
+            group = SourceGroupService._api_group(SPACE_ID)
+
+        assert group["id"] == "api"
+        children = {child["id"]: child["name"] for child in group["children"]}
+        assert children == {
+            "sops_builtin": "标准运维内置插件",
+            "sops_third_party": "标准运维第三方插件",
+            "no_display": "no_display",
+        }
+
+    def test_to_legacy_source_key_uses_configured_source_key(self):
+        """有显式 source_key 时转为老口径；未配置时原样返回 api_key。"""
+        entries = {
+            "sops_builtin": make_api_entry(source_key="bkfara"),
+            "default": make_api_entry(source_key=None),
+        }
+        with mock_api_entries(entries):
+            assert SourceGroupService.to_legacy_source_key(SPACE_ID, "sops_builtin") == "bkfara"
+            assert SourceGroupService.to_legacy_source_key(SPACE_ID, "default") == "default"
+
+    def test_to_legacy_source_key_falls_back_when_api_key_not_found(self):
+        """找不到配置（如已删除来源）时原样返回，空值同样原样返回。"""
+        with mock_api_entries({}):
+            assert SourceGroupService.to_legacy_source_key(SPACE_ID, "unknown") == "unknown"
+            assert SourceGroupService.to_legacy_source_key(SPACE_ID, "") == ""

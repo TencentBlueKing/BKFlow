@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 # 未提供该参数（区别于显式传 None="未分类"）的哨兵值
 UNSET = object()
 
+
 def _filter_options_key(
     space_id,
     directory_id=None,
@@ -94,6 +95,7 @@ ALLOWED_TRANSITIONS = {
     PluginCatalogStatus.DISABLED: {PluginCatalogStatus.ENABLE},
     PluginCatalogStatus.EXPIRED: set(),
 }
+
 
 class PluginService:
     """
@@ -215,8 +217,6 @@ class PluginService:
         if is_naive(dt):
             return dt.strftime("%Y-%m-%d %H:%M:%S")
         return localtime(dt).strftime("%Y-%m-%d %H:%M:%S")
-
-    # ------------------------------------------------------------------- 筛选 ----
 
     @classmethod
     def _directory_scope_ids(cls, space_id, directory_id):
@@ -611,9 +611,6 @@ class PluginService:
             counts[parent_id] = counts.get(parent_id, 0) + sum(counts.get(cid, 0) for cid in children)
         return counts
 
-
-    # --------------------------------------------------------------- 基础工具 ----
-
     @staticmethod
     def _get_entry_or_404(space_id, entry_id, for_update=False):
         queryset = SpacePluginCatalogEntry.objects.filter(space_id=space_id, pk=entry_id)
@@ -649,8 +646,6 @@ class PluginService:
             plugin_name = replace_entry.plugin_name
             raise ValidationError(f"建议替换插件「{plugin_name}」当前不是可用状态，不能作为替换建议")
         return replace_entry
-
-    # ----------------------------------------------------------- 编辑单条(01) ----
 
     @classmethod
     def update_entry(
@@ -689,8 +684,6 @@ class PluginService:
                 request_id=request_id,
             )
         return cls._get_entry_or_404(space_id, entry_id)
-
-    # --------------------------------------------------------- 状态流转(01/02/03) ----
 
     @classmethod
     def transition_status(

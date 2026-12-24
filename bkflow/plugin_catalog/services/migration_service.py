@@ -221,7 +221,7 @@ class PluginMigrationService:
         # api_seed = cls._seed_api(space_id)
 
         # api插件初始化暂时不处理，都等后面定时同步再初始化
-        api_seed=[]
+        api_seed = []
         seeds = builtin_seed + bk_plugin_seed + api_seed
 
         # 存量流程的插件引用同样属于初始化范围：目录条目 + 统一引用一起提交，
@@ -397,8 +397,6 @@ class PluginMigrationService:
         if to_create:
             SpacePluginCatalogEntry.objects.bulk_create(to_create)
 
-    # ------------------------------------------------------------------ 存量流程引用回填 ----
-
     @classmethod
     def backfill_references(cls, space_id, operator="admin", dry_run=False):
         """给已完成迁移的空间补写存量流程的插件引用记录。
@@ -498,8 +496,6 @@ class PluginMigrationService:
             .order_by("-id")
             .first()
         )
-
-    # ------------------------------------------------------------------ 旧配置快照 ----
 
     @classmethod
     def _build_legacy_snapshot(cls, space_id):

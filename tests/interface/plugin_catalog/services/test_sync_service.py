@@ -278,3 +278,25 @@ class TestSyncApi:
         active_state = SourceSyncState.objects.get(space_id=1, source_key="sops")
         assert active_state.last_synced_at is not None
         assert active_state.last_synced_at > removed_time
+
+    @pytest.mark.django_db
+    def test_collect_api_sources_uses_api_key_as_source_identity(self):
+        """采集结果按 api_key 归集，而不是配置里的 source_key。"""
+        api_entry = {"meta_apis": "https://bkapi.example.com/api/meta/", "source_key": "bkfara"}
+        with (
+            patch(
+                "bkflow.plugin_catalog.services.api_source_collector.ApiSourceCollector.list_sources",
+                return_value={"sops_builtin": api_entry},
+            ),
+            patch(
+                "bkflow.plugin_catalog.services.api_source_collector.ApiSourceCollector.fetch_api_list",
+                return_value=[{"id": "p1", "name": "插件1"}],
+            ),
+            patch.object(PluginSyncService, "begin_collect", return_value=1),
+        ):
+            result = PluginSyncService._collect_api_sources(space_id=1, username="admin")
+
+        assert "sops_builtin" in result["sources"]
+        assert "bkfara" not in result["sources"]
+        assert "sops_builtin" in result["generations"]
+        assert "p1" in result["sources"]["sops_builtin"]

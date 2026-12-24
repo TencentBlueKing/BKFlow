@@ -191,7 +191,6 @@ class PluginSyncService:
 
         return {"created": created, "invalidated": invalidated}
 
-
     @classmethod
     def _collect_api_sources(cls, space_id, source_key=None, username=None):
         """采集空间各来源当前的 api 插件清单（**插件目录管理专用**）。
@@ -691,7 +690,6 @@ class PluginSyncService:
             if isinstance(space_config.json_value, dict) and space_config.json_value.get("ready"):
                 yield space_config.space_id
 
-
     @classmethod
     def current_config_generation(cls, space_id):
         """
@@ -705,8 +703,6 @@ class PluginSyncService:
         except (TypeError, ValueError):
             raw = str(config)
         return hashlib.md5(raw.encode("utf-8")).hexdigest()[:32]
-
-    # ------------------------------------------------------------------ 采集 ----
 
     @classmethod
     def begin_collect(cls, space_id, source_key, config_generation=None):
@@ -752,8 +748,6 @@ class PluginSyncService:
             )
             return True
         return False
-
-    # -------------------------------------------------------------- 成功/失败 ----
 
     @classmethod
     def mark_success(cls, space_id, source_key):
@@ -838,8 +832,6 @@ class PluginSyncService:
         jitter = base * cls.RETRY_JITTER_RATIO
         delay = base + random.uniform(-jitter, jitter)
         return max(1, min(int(delay), cls.MAX_RETRY_WINDOW))
-
-    # ---------------------------------------------------------------- 重试判定 ----
 
     @classmethod
     def pending_retry_sources(cls, space_id):

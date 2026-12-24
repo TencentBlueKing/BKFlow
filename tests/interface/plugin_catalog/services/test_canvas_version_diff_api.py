@@ -160,3 +160,39 @@ class TestVersionDiffResult:
 
         assert result["kept"] == ["a"]
         assert result["added"] == []
+
+
+class TestGetSchemaConvertsApiKey:
+    """`_get_schema` 调 `get_plugin_schema` 前把插件管理口径的 api_key 转成老口径 source_key。"""
+
+    @patch.object(PluginSchemaService, "get_plugin_schema")
+    @patch(
+        "bkflow.plugin_catalog.services.canvas_service.SourceGroupService.to_legacy_source_key",
+        return_value="bkfara",
+    )
+    def test_api_plugin_source_key_is_converted(self, mock_convert, mock_get_schema):
+        mock_get_schema.return_value = {"inputs": [], "outputs": []}
+
+        PluginCanvasService._get_schema(
+            SPACE_ID,
+            {
+                "plugin_type": PluginType.API,
+                "source_key": "sops_builtin",
+                "plugin_code": "p_api",
+                "plugin_version": "1.0",
+            },
+        )
+
+        mock_convert.assert_called_once_with(SPACE_ID, "sops_builtin")
+        assert mock_get_schema.call_args.kwargs["source_key"] == "bkfara"
+        assert mock_get_schema.call_args.kwargs["plugin_type"] == "uniform_api"
+
+    @patch.object(PluginSchemaService, "get_plugin_schema")
+    @patch("bkflow.plugin_catalog.services.canvas_service.SourceGroupService.to_legacy_source_key")
+    def test_non_api_plugin_does_not_convert(self, mock_convert, mock_get_schema):
+        mock_get_schema.return_value = {"inputs": [], "outputs": []}
+
+        PluginCanvasService._get_schema(SPACE_ID, identity("p_builtin"))
+
+        mock_convert.assert_not_called()
+        assert mock_get_schema.call_args.kwargs["source_key"] is None

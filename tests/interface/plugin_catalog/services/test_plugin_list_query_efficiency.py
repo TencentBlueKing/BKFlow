@@ -231,8 +231,9 @@ class TestCatalogCache:
         builtin_options = PluginService.get_filter_options(space_id=SPACE_ID, plugin_type=[PluginType.BUILTIN])
         api_options = PluginService.get_filter_options(space_id=SPACE_ID, plugin_type=[PluginType.API])
 
-        assert builtin_options["source_key"] == [PluginType.BUILTIN]
-        assert api_options["source_key"] == ["s1"]
+        # source_key 筛选项返回 {来源 id: 中文名} 字典
+        assert builtin_options["source_key"] == {PluginType.BUILTIN: "BKFlow"}
+        assert api_options["source_key"] == {"s1": "s1"}
 
     def test_directory_cache_is_cleared_after_directory_change(self):
         """目录结构变更后清缓存，列表页不会继续显示旧路径。"""
