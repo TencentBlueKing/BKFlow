@@ -326,7 +326,13 @@ class BKPluginAuthorization(models.Model):
         raw_white_list = self.config.get(WHITE_LIST, [])
         if not isinstance(raw_white_list, list):
             return []
-        return [str(item["id"]) if isinstance(item, dict) and "id" in item else str(item) for item in raw_white_list]
+        result = []
+        for item in raw_white_list:
+            value = item.get("id") if isinstance(item, dict) else item
+            if value is None or value == "":
+                continue
+            result.append(str(value))
+        return result
 
     def to_json(self):
         return {

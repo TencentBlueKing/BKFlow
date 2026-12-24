@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from blueapps.account.models import User
+from django.contrib.auth.models import AnonymousUser
 from django.db import IntegrityError
 from django.test import override_settings
 from django.utils import timezone
@@ -189,16 +190,36 @@ class TestBKPlugin(TestCase):
         with override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False):
             BKPluginAuthorization.objects.batch_check_authorization(exist_codes, 2)
 
-    def test_non_manager_cannot_list_authorization(self):
-        """非插件负责人（且非超管）不能访问我的插件授权列表。"""
+    def test_non_manager_and_anonymous_list_authorization(self):
+        """已登录非负责人查询我的插件列表返回空列表；未认证用户返回 403。"""
         url = "/api/bk_plugin/manager/"
-        request = self.factory.get(url)
-        request.user = self.visitor_user
         view_func = BKPluginManagerViewSet.as_view({"get": "list"})
 
+        request = self.factory.get(url)
+        request.user = self.visitor_user
         response = view_func(request=request)
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["data"]["count"] == 0
+        assert response.data["data"]["plugins"] == []
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN
+        anon_request = self.factory.get(url)
+        anon_request.user = AnonymousUser()
+        anon_response = view_func(request=anon_request)
+        assert anon_response.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_is_authorized_for_space_and_white_list_sanitization(self):
+        """单插件点查支持开关、int/str space_id，且 white_list 忽略 None 和空串。"""
+        assert BKPluginAuthorization.objects.is_authorized_for_space(self.plugin_one.code, 2) is True
+        assert BKPluginAuthorization.objects.is_authorized_for_space(self.plugin_two.code, 1) is True
+        assert BKPluginAuthorization.objects.is_authorized_for_space(self.plugin_two.code, 2) is False
+        assert BKPluginAuthorization.objects.is_authorized_for_space("missing_plugin", 1) is False
+
+        with override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False):
+            assert BKPluginAuthorization.objects.is_authorized_for_space(self.plugin_two.code, 2) is True
+            assert BKPluginAuthorization.objects.is_authorized_for_space("missing_plugin", 1) is True
+
+        dirty_auth = BKPluginAuthorization(code="dirty", config={WHITE_LIST: [None, "", 1, {"id": "2"}, {"id": None}]})
+        assert dirty_auth.white_list == ["1", "2"]
 
     def test_authorization_code_unique_constraint(self):
         """授权记录 code 唯一约束生效，不允许插入重复记录。"""

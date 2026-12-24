@@ -28,6 +28,8 @@ class BKPluginManagerPermission(permissions.BasePermission):
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return False
+        if getattr(view, "action", None) == "list":
+            return True
         queryset = view.get_queryset() if hasattr(view, "get_queryset") else BKPlugin.objects.all()
         return BKPlugin.objects.filter_by_manager(queryset, user.username).exists()
 

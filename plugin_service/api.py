@@ -442,8 +442,7 @@ def get_plugin_api_data(request: Request, space_id: str, plugin_code: str, data_
     if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
         from bkflow.bk_plugin.models import BKPluginAuthorization
 
-        authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id))
-        if safe_plugin_code not in authorized_codes:
+        if not BKPluginAuthorization.objects.is_authorized_for_space(safe_plugin_code, space_id):
             return JsonResponse(
                 {"message": "plugin is not authorized for the space", "result": False, "data": None},
                 status=403,
