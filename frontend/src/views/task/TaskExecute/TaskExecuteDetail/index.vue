@@ -5,7 +5,9 @@
     <FlowExecuteBridge
       v-if="!pageLoading"
       :task-id="String(instanceId)"
+      :show-header="showHeader"
       :api-config="canvasEditorApiConfig"
+      @action-success="$emit('action-success', $event)"
       @back="handleBack"
       @view-flow="onViewFlow" />
   </div>
@@ -23,6 +25,10 @@
       FlowExecuteBridge,
     },
     props: {
+      showHeader: {
+        type: Boolean,
+        default: true,
+      },
       spaceId: {
         type: [Number, String],
         default: '',
@@ -62,6 +68,7 @@
       },
     },
     created() {
+      if (!this.showHeader) return;
       this.setSpaceId(Number(this.spaceId));
       this.setPageTitle();
     },
