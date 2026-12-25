@@ -186,6 +186,8 @@ class OpenPluginSnapshotService:
                 "outputs": schema.get("outputs", []),
                 "description": schema.get("description", ""),
             }
+            if "output_schema" in schema:
+                snapshots[ref["node_id"]]["output_schema"] = schema["output_schema"]
         return snapshots
 
     @classmethod

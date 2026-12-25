@@ -1942,6 +1942,10 @@ paths:
                           items:
                             type: object
                             additionalProperties: true
+                        output_schema:
+                          type: object
+                          additionalProperties: true
+                          description: V4 完整输出结构（with_detail=true 且提供方已声明时返回）
                         outputs:
                           type: array
                           description: 输出参数列表（with_detail=true 时返回）
@@ -2115,6 +2119,10 @@ paths:
                             description:
                               type: string
                               description: 参数描述
+                      output_schema:
+                        type: object
+                        additionalProperties: true
+                        description: V4 完整输出结构，本地引用以此为根
                       outputs:
                         type: array
                         description: 输出参数列表
@@ -2133,6 +2141,10 @@ paths:
                             description:
                               type: string
                               description: 参数描述
+                            schema:
+                              type: object
+                              additionalProperties: true
+                              description: 原始字段定义，包含嵌套结构和说明
                   message:
                     type: string
                     description: result=false 时错误信息

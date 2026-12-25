@@ -57,7 +57,8 @@ def extract_uniform_api_meta_data(result, requested_version=None, catalog_wrappe
         raise UniformAPIMetaError("请求统一API元数据失败: 响应体缺少 data 对象")
 
     provider_version = data.get("plugin_version")
-    if is_v4_wrapper_version(catalog_wrapper_version, data.get("wrapper_version")) and not provider_version:
+    is_v4 = is_v4_wrapper_version(catalog_wrapper_version, data.get("wrapper_version"))
+    if is_v4 and not provider_version:
         raise UniformAPIMetaError("V4 统一API响应缺少 plugin_version，无法校验请求版本 [{}]".format(requested_version))
     if (
         provider_version is not None
@@ -76,4 +77,27 @@ def extract_uniform_api_meta_data(result, requested_version=None, catalog_wrappe
     except ValidationError as exc:
         raise UniformAPIMetaError(str(exc)) from exc
 
+    if is_v4:
+        return _with_output_metadata(data)
     return data
+
+
+def _with_output_metadata(data):
+    """补全 V4 字段级声明，保留根文档供本地引用解析，不修改提供方响应。"""
+    root = data.get("output_schema")
+    properties = root.get("properties") if isinstance(root, dict) else None
+    outputs = []
+    for field in data.get("outputs", []):
+        item = field.copy()
+        schema = item.get("schema")
+        if not isinstance(schema, dict) and isinstance(properties, dict) and isinstance(item["key"], str):
+            schema = properties.get(item["key"])
+        if isinstance(schema, dict):
+            item["schema"] = schema
+            if not item.get("type") and isinstance(schema.get("type"), str):
+                item["type"] = schema["type"]
+            description = schema.get("description") or schema.get("desc")
+            if isinstance(description, str) and description and not (item.get("description") or item.get("desc")):
+                item["description"] = description
+        outputs.append(item)
+    return dict(data, outputs=outputs)

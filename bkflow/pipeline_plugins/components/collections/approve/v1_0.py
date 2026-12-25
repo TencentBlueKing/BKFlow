@@ -22,7 +22,7 @@ import traceback
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from pipeline.component_framework.component import Component
-from pipeline.core.flow.io import StringItemSchema
+from pipeline.core.flow.io import IntItemSchema, StringItemSchema
 
 from bkflow.utils.tenant import get_task_tenant_id
 
@@ -64,6 +64,12 @@ class ApproveService(BKFlowBaseService):
 
     def outputs_format(self):
         return [
+            self.OutputItem(
+                name=_("工单 ID"),
+                key="id",
+                type="int",
+                schema=IntItemSchema(description=_("ITSM 创建审批工单后返回的数字 ID")),
+            ),
             self.OutputItem(name=_("单据sn"), key="sn", type="string", schema=StringItemSchema(description=_("单据sn"))),
             self.OutputItem(
                 name=_("审核结果"),

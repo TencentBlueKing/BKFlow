@@ -31,6 +31,7 @@ EXPECTED_DETAIL_KEYS = {
     "description",
     "inputs",
     "outputs",
+    "output_schema",
     "credentials",
     "forms",
     "form_schema",

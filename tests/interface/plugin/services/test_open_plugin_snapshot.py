@@ -524,13 +524,15 @@ def test_build_schema_snapshot_passes_source_key_to_schema_query(mock_get_schema
         "inputs": [],
         "outputs": [],
         "description": "from-b",
+        "output_schema": {"properties": {"hosts": {"items": {"$ref": "#/$defs/Host"}}}, "$defs": {"Host": {}}},
     }
 
-    OpenPluginSnapshotService.build_schema_snapshot(
+    snapshots = OpenPluginSnapshotService.build_schema_snapshot(
         space_id=1,
         pipeline_tree=build_open_plugin_pipeline_tree(source_key="source-b"),
     )
 
+    assert snapshots["node1"]["output_schema"] == mock_get_schema.return_value["output_schema"]
     mock_get_schema.assert_called_once()
     assert mock_get_schema.call_args.kwargs["code"] == "open_plugin_001"
     assert mock_get_schema.call_args.kwargs["version"] == "1.2.0"
