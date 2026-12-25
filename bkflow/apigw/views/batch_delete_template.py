@@ -43,8 +43,8 @@ from bkflow.utils.webhook import clear_scope_webhooks
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def batch_delete_template(request, space_id):
     data = json.loads(request.body)
     ser = BatchDeleteTemplateSerializer(data=data)

@@ -421,7 +421,7 @@ class TaskInstanceViewSet(
                     raise PermissionDenied("自动操作来源无效")
             operation_result = operation_method(operator=operator, **data)
 
-            if operation in ["pause", "resume", "revoke"]:
+            if operation_result.result and operation in OPERATE_EVENT_MAP:
                 interface_client = InterfaceModuleClient()
                 event_data = {
                     "space_id": task_instance.space_id,
@@ -429,7 +429,7 @@ class TaskInstanceViewSet(
                     "extra_info": {
                         "task_id": task_instance.id,
                         "operation": operation,
-                        "username": request.user.username,
+                        "username": operator,
                     },
                 }
                 if settings.ENABLE_MULTI_TENANT_MODE:

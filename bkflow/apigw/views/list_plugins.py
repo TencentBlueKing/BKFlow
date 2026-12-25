@@ -33,8 +33,8 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def list_plugins(request, space_id):
     """查询空间可用插件列表"""
     ser = ListPluginsSerializer(data=request.GET)

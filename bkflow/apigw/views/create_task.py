@@ -27,8 +27,10 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from webhook.signals import event_broadcast_signal
 
-from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
+from bkflow.apigw.decorators import check_jwt_and_space, is_global_gateway_request, return_json_response
+from bkflow.apigw.exceptions import GatewayResourceNotFound
 from bkflow.apigw.serializers.task import CreateTaskSerializer
+from bkflow.apigw.utils import global_task_result
 from bkflow.constants import TaskTriggerMethod, WebhookEventType
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.exceptions import ValidationError
@@ -51,8 +53,8 @@ from bkflow.utils.trace import CallFrom, trace_view
 @require_POST
 @apigw_require
 @trace_view(attr_keys=["space_id"], call_from=CallFrom.APIGW.value)
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def create_task(request, space_id):
     data = json.loads(request.body)
     ser = CreateTaskSerializer(data=data, context={"space_id": int(space_id)})
@@ -68,6 +70,8 @@ def create_task(request, space_id):
         else:
             template = Template.objects.get(id=ser.data["template_id"], space_id=space_id, is_deleted=False)
     except Template.DoesNotExist:
+        if is_global_gateway_request(request):
+            raise GatewayResourceNotFound() from None
         raise ValidationError(
             _("模版不存在，space_id={space_id}, template_id={template_id}").format(
                 space_id=space_id, template_id=ser.data["template_id"]
@@ -76,6 +80,8 @@ def create_task(request, space_id):
 
     # 模板仅存在草稿版本、没有正式版本时不允许创建任务
     if not template.has_published_version():
+        if is_global_gateway_request(request):
+            raise GatewayResourceNotFound()
         raise ValidationError(_("模版没有正式版本，不允许创建任务"))
     if settings.ENABLE_MULTI_TENANT_MODE:
         pipeline_tree = get_template_read_pipeline_tree(template, request_tenant)
@@ -119,9 +125,9 @@ def create_task(request, space_id):
     create_task_data["extra_info"]["template_version"] = template.version
 
     client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
-    result = client.create_task(create_task_data)
+    result = global_task_result(request, client.create_task(create_task_data))
 
-    if result.get("result") and isinstance(result.get("data"), dict):
+    if result.get("result") is True and isinstance(result.get("data"), dict):
         label_ids = ser.data.get("label_ids") or []
         label_ids = list(dict.fromkeys(label_ids))
         if label_ids:

@@ -37,8 +37,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def revoke_token(request, space_id):
     """
     data : {

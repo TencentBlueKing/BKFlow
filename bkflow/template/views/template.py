@@ -67,6 +67,7 @@ from bkflow.space.configs import (
     UniformApiConfig,
     UniformAPIConfigHandler,
 )
+from bkflow.space.credential.resolver import is_space_credential_allowed
 from bkflow.space.credential.scope_validator import filter_credentials_by_scope
 from bkflow.space.exceptions import SpaceConfigDefaultValueNotExists
 from bkflow.space.models import Credential, SpaceConfig
@@ -699,10 +700,14 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         except SpaceConfigDefaultValueNotExists as e:
             logger.error(f"space_id={template.space_id}, config_name={GatewayExpressionConfig.name}, error={e}")
             raise
-        # 增加 uniform api 的配置项返回
-        uniform_api_config = SpaceConfig.get_config(space_id=template.space_id, config_name=UniformApiConfig.name)
-        if uniform_api_config:
-            uniform_api_config = UniformAPIConfigHandler(uniform_api_config).handle().dict()
+        # 增加 uniform api 的配置项返回；共享模板的使用方不能读取空间归属租户的私有配置
+        uniform_api_config = {}
+        if not settings.ENABLE_MULTI_TENANT_MODE or is_space_credential_allowed(
+            template.space_id, resolve_internal_tenant_id(request)
+        ):
+            uniform_api_config = SpaceConfig.get_config(space_id=template.space_id, config_name=UniformApiConfig.name)
+            if uniform_api_config:
+                uniform_api_config = UniformAPIConfigHandler(uniform_api_config).handle().dict()
         data.update({UniformApiConfig.name: uniform_api_config})
         return Response(data)
 
@@ -731,7 +736,9 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
                     )
                     pipeline_tree = draft_snapshot.data
                 else:
-                    pipeline_tree = template.get_pipeline_tree_by_version(version)
+                    pipeline_tree = get_template_read_pipeline_tree(
+                        template, resolve_internal_tenant_id(request), version
+                    )
             except Exception as e:
                 message = f"[preview task tree] error: {e}"
                 logger.exception(message)
@@ -1016,6 +1023,11 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         根据 Template 的 scope_type 和 scope_value 来过滤凭证
         """
         template = self.get_object()
+        if settings.ENABLE_MULTI_TENANT_MODE and not is_space_credential_allowed(
+            template.space_id, resolve_internal_tenant_id(request)
+        ):
+            # 共享模板的使用方不能读取空间归属租户的全局凭证配置。
+            return Response({"results": [], "count": 0})
 
         # 获取当前空间下的所有凭证
         credentials_queryset = Credential.objects.filter(space_id=template.space_id, is_deleted=False)

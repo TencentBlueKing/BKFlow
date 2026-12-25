@@ -39,8 +39,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def renew_space_config(request, space_id):
     data = json.loads(request.body)
 

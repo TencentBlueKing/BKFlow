@@ -23,6 +23,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from bkflow.apigw.decorators import check_task_bk_app_code, return_json_response
+from bkflow.apigw.utils import global_task_result, validate_global_operation
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
@@ -32,8 +33,8 @@ from bkflow.utils.trace import CallFrom, append_attributes, start_trace
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_task_bk_app_code
 @return_json_response
+@check_task_bk_app_code
 def operate_task_by_app(request, task_id, operation):
     """
     通过 bk_app_code 权限校验执行任务操作
@@ -44,6 +45,7 @@ def operate_task_by_app(request, task_id, operation):
     space_id = request.space_id
     # 从网关认证的用户信息中获取操作人
     operator = request.user.username
+    validate_global_operation(request, operation)
 
     with start_trace(
         "operate_task_interface", True, space_id=space_id, task_id=task_id, call_from=CallFrom.APIGW.value
@@ -51,4 +53,4 @@ def operate_task_by_app(request, task_id, operation):
         append_attributes({"operation": operation})
         client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
         result = client.operate_task(task_id, operation, data={"operator": operator})
-        return result
+        return global_task_result(request, result)

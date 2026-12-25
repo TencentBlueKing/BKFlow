@@ -40,8 +40,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def validate_a2flow(request, space_id):
     """预校验 a2flow v2 流程定义（dry-run，不创建模板）"""
     data = json.loads(request.body)

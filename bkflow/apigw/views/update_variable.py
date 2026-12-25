@@ -34,8 +34,8 @@ from bkflow.variable_manager.serializers import VariableManagerSerializer
 @csrf_exempt
 @require_http_methods(["PUT", "PATCH"])
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def update_variable(request, space_id, variable_id):
     try:
         data = json.loads(request.body)

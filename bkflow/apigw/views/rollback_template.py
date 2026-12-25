@@ -42,8 +42,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def rollback_template(request, space_id, template_id):
     ensure_operator_identity(request, request.user.username, space_id)
     try:

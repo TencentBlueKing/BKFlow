@@ -4,6 +4,10 @@ With multi-tenancy enabled, a global application selects the request tenant with
 
 For a `single` space, the request tenant must own the space. For a `global` space owned by `system`, use its bound global application. Resource access is scoped to the request tenant and existing grants. Space and template bindings still apply.
 
+In global spaces, missing or inaccessible tasks return not_found with null data.
+
+Failed application or tenant checks return HTTP 403.
+
 ### Resource description
 
 Get task status
@@ -92,7 +96,7 @@ Get task status
 | Field      | Type     | Description                    |
 |---------|--------|-----------------------|
 | result  | bool   | Operation result: true for success, false for failure |
-| code    | int    | Response code: 0 for success, any other value for failure     |
+| code    | int / string | Response code: 0 for success, any other value for failure     |
 | message | string | Error message                  |
 | data    | dict   | Response data                  |
 

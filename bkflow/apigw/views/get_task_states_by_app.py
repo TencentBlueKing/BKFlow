@@ -30,8 +30,8 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_task_bk_app_code
 @return_json_response
+@check_task_bk_app_code
 def get_task_states_by_app(request, task_id):
     """
     通过 bk_app_code 权限校验获取任务状态

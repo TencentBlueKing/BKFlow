@@ -6,6 +6,10 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 Global spaces require a verified user. The creator or operator must match that user. The task belongs to the request tenant.
 
+In global spaces, missing, inaccessible or unpublished templates return not_found without creating a task.
+
+Failed application, tenant or required user identity checks return HTTP 403. Failed requests do not emit a task creation event.
+
 ### Resource description
 
 Create a task
@@ -196,7 +200,7 @@ Failure example when an open plugin is not enabled:
 | Field      | Type     | Description                    |
 |---------|--------|-----------------------|
 | result  | bool   | Operation result: true for success, false for failure |
-| code    | int    | Response code: 0 for success, any other value for failure     |
+| code    | int / string | Response code: 0 for success, any other value for failure     |
 | message | string | Error message                  |
 | data    | dict   | Response data                  |
 

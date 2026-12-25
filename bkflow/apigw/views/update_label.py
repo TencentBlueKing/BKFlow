@@ -18,8 +18,8 @@ from bkflow.utils import err_code
 @csrf_exempt
 @require_http_methods(["PUT", "PATCH"])
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def update_label(request, space_id, label_id):
     data = json.loads(request.body or "{}")
 

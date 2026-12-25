@@ -18,8 +18,8 @@ from bkflow.utils import err_code
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def create_label(request, space_id):
     data = json.loads(request.body or "{}")
     data["space_id"] = int(space_id)
