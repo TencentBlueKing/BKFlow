@@ -86,7 +86,7 @@
   // 配置项分组
   const GROUP_DEFS = [
     { key: 'access_security', title: i18n.t('权限与安全') }, // superusers、token_expiration、token_auto_renewal、api_gateway_credential_name
-    { key: 'flow_canvas', title: i18n.t('流程与画布行为') }, // flow_versioning、allow_multiple_triggers、gateway_expression、canvas_mode
+    { key: 'flow_canvas', title: i18n.t('流程与画布行为') }, // flow_versioning、allow_multiple_triggers、gateway_expression、canvas_mode、enable_new_canvas
     { key: 'api_integration', title: i18n.t('API 与插件集成') }, // uniform_api、space_plugin_config、engine_space_config
     { key: 'other', title: i18n.t('未分类') },
   ];
@@ -222,8 +222,7 @@
             message: this.$t('修改成功！'),
             theme: 'success',
           });
-          // 画布类型变更后直接写入 store 缓存，保证查看流程入口分流立即生效
-          this.syncCanvasModeCache(payload);
+          await this.refreshCanvasRoute(payload.name, payload.space_id);
           this.loadConfigs();
         } catch (error) {
           console.warn(error);
@@ -236,30 +235,25 @@
         this.pendingResetRow = row;
         this.resetDialogVisible = true;
       },
-      // 画布类型（canvas_mode）变更后同步 store 缓存：保存时直接写入新值；恢复默认时失效重拉
-      syncCanvasModeCache(payload) {
-        if (payload.name !== 'canvas_mode' || !this.spaceId) return;
-        const { value } = payload;
-        if (value !== undefined) {
-          this.$store.commit('setCanvasMode', { spaceId: this.spaceId, value });
-        } else {
-          this.$store.commit('removeCanvasMode', this.spaceId);
-          this.$store.dispatch('loadCanvasMode', this.spaceId);
+      refreshCanvasRoute(name, spaceId) {
+        if (spaceId && ['enable_new_canvas', 'canvas_mode'].includes(name)) {
+          this.$store.commit('removeCanvasMode', spaceId);
+          return this.$store.dispatch('loadCanvasMode', spaceId);
         }
       },
       async confirmReset() {
         if (!this.pendingResetRow) return;
+        const { spaceId, pendingResetRow } = this;
         try {
           this.resetLoading = true;
-          const resp = await this.deleteSpaceConfig({ id: this.pendingResetRow.id });
+          const resp = await this.deleteSpaceConfig({ id: pendingResetRow.id });
           if (resp.result === false) return;
-          this.$delete(this.errorConfigs, this.pendingResetRow.name);
+          this.$delete(this.errorConfigs, pendingResetRow.name);
           this.$bkMessage({
             message: this.$t('已恢复默认值'),
             theme: 'success',
           });
-          // 画布类型恢复默认后失效缓存（默认值需重新查询）
-          this.syncCanvasModeCache({ name: this.pendingResetRow.name });
+          await this.refreshCanvasRoute(pendingResetRow.name, spaceId);
           this.resetDialogVisible = false;
           this.loadConfigs();
         } catch (error) {

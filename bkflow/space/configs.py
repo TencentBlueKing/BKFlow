@@ -676,6 +676,7 @@ class CanvasModeConfig(BaseSpaceConfig):
     desc = _("画布模式")
     default_value = "horizontal"
     choices = ["horizontal", "vertical"]
+    control = True
 
     group = "flow_canvas"
     help = {
@@ -700,6 +701,31 @@ class CanvasModeConfig(BaseSpaceConfig):
             raise ValidationError(
                 f"[validate canvas mode error]: canvas mode only support 'horizontal' or 'vertical', value: {value}"
             )
+        return True
+
+
+class EnableNewCanvasConfig(BaseSpaceConfig):
+    """按空间启用新版横向画布。"""
+
+    name = "enable_new_canvas"
+    desc = _("启用新版画布")
+    default_value = "false"
+    choices = ["true", "false"]
+    control = True
+    group = "flow_canvas"
+    help = {
+        "summary": _("开启后，横向布局的空间在查看流程和任务时使用新版画布。"),
+        "effect": _("对已有流程和任务同样生效。纵向布局仍使用经典画布。"),
+        "media": [{"type": "image", "src": "", "caption": _("关闭（经典画布） vs 开启（新版画布）")}],
+        "doc_link": "",
+    }
+    ui = {"control": "switch", "label": desc, "true_value": "true", "false_value": "false"}
+
+    @classmethod
+    def validate(cls, value: str):
+        """检查空间开关的文本值。"""
+        if value not in cls.choices:
+            raise ValidationError("enable_new_canvas only supports 'true' or 'false'")
         return True
 
 

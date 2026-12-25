@@ -1666,6 +1666,41 @@ class TestSpaceConfigViewSet:
         data = response.data.get("data", response.data)
         assert isinstance(data, dict) and ("detail" in data or any("detail" in str(v) for v in data.values()))
 
+    def test_canvas_settings_for_normal_user(self):
+        """普通用户可读取画布开关和布局，恢复默认后回到旧版。"""
+        view = SpaceConfigViewSet.as_view({"get": "check_space_config"})
+        member = User.objects.create(username="canvas_user")
+
+        def read_config(name):
+            request = self.factory.get(f"/space_configs/{self.space.id}/check_space_config/", {"name": name})
+            force_authenticate(request, user=member)
+            response = view(request, pk=self.space.id)
+            return response.data["data"]["value"]
+
+        assert read_config("enable_new_canvas") == "false"
+        assert read_config("canvas_mode") == "horizontal"
+        payload = {"space_id": self.space.id, "name": "enable_new_canvas", "value_type": "TEXT", "text_value": "true"}
+        request = self.factory.post("/space_configs/", payload, format="json")
+        force_authenticate(request, user=self.user)
+        response = SpaceConfigAdminViewSet.as_view({"post": "create"})(request)
+        assert response.data["result"] is True
+        switch = SpaceConfig.objects.get(space_id=self.space.id, name="enable_new_canvas")
+        SpaceConfig.objects.create(space_id=self.space.id, name="canvas_mode", text_value="vertical")
+        assert read_config("enable_new_canvas") == "true"
+        assert read_config("canvas_mode") == "vertical"
+        for value in ("false", "true"):
+            payload["text_value"] = value
+            request = self.factory.patch(f"/space_configs/{switch.pk}/", payload, format="json")
+            force_authenticate(request, user=self.user)
+            response = SpaceConfigAdminViewSet.as_view({"patch": "partial_update"})(request, pk=switch.pk)
+            assert response.data["result"] is True
+            assert read_config("enable_new_canvas") == value
+        request = self.factory.delete(f"/space_configs/{switch.pk}/")
+        force_authenticate(request, user=self.user)
+        response = SpaceConfigAdminViewSet.as_view({"delete": "destroy"})(request, pk=switch.pk)
+        assert response.data["result"] is True
+        assert read_config("enable_new_canvas") == "false"
+
     def test_check_space_config_exception(self):
         """Test check_space_config with exception"""
         view = SpaceConfigViewSet.as_view({"get": "check_space_config"})

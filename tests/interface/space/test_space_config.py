@@ -47,9 +47,9 @@ from bkflow.space.configs import (
 class TestSpaceConfigHandler:
     def test_get_all_configs(self):
         configs = SpaceConfigHandler.get_all_configs()
-        assert len(configs) == 12
+        assert len(configs) == 13
         configs = SpaceConfigHandler.get_all_configs(only_public=True)
-        assert len(configs) == 10
+        assert len(configs) == 11
 
     def test_get_config(self):
         # valid cases
@@ -132,6 +132,21 @@ class TestSpaceConfigHandler:
         assert SpaceConfigHandler.validate(name="canvas_mode", value="vertical")
         with pytest.raises(ValidationError):
             config_cls.validate("a")
+
+    def test_enable_new_canvas(self):
+        """新版画布默认关闭，仅接受空间开关的文本值。"""
+        controls = SpaceConfigHandler.get_control_configs(only_public=True)
+        assert controls["canvas_mode"] == CanvasModeConfig
+        config = controls["enable_new_canvas"]
+        assert config.default_value == "false"
+        assert config.group == "flow_canvas"
+        assert config.ui["control"] == "switch"
+        assert config.help["media"][0]["caption"]
+        for value in ("true", "false"):
+            assert config.validate(value)
+        for value in (True, False, "1", "", None):
+            with pytest.raises(ValidationError):
+                config.validate(value)
 
     def test_gateway_expression(self):
         config_cls = SpaceConfigHandler.get_config("gateway_expression")

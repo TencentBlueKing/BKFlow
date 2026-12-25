@@ -141,7 +141,7 @@
   import { mapState } from 'vuex';
   import i18n from '@/config/i18n/index.js';
   import JumpLinkBKFlowOrExternal from '@/components/common/JumpLinkBKFlowOrExternal.vue';
-  import { getCanvasRoute } from '@/utils/canvasRoute.js';
+  import { getCanvasRoute, getTaskExecuteRoute } from '@/utils/canvasRoute.js';
 
   export default {
     name: 'TaskOperationHeader',
@@ -324,16 +324,9 @@
           window.parent.postMessage({ eventName: 'jump-to-flow' }, '*');
         }
       },
-      onViewFatherProcessExecute() {
-        const { href } = this.$router.resolve({
-            name: 'taskExecute',
-            params: {
-              spaceId: this.spaceId,
-            },
-            query: {
-              instanceId: this.parentTaskInfo.task_id,
-            },
-        });
+      async onViewFatherProcessExecute() {
+        const route = await getTaskExecuteRoute(this.parentTaskInfo.task_id, this.spaceId);
+        const { href } = this.$router.resolve(route);
         return href;
       },
     },

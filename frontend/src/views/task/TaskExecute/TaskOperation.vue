@@ -50,9 +50,16 @@
     </bk-alert>
     <div class="task-container">
       <div class="pipeline-nodes">
+        <TaskExecuteDetail
+          v-if="useCanvasEditor"
+          :key="iframeCanvasKey"
+          :space-id="spaceId"
+          :instance-id="instanceId"
+          :show-header="false"
+          @action-success="loadTaskStatus" />
         <component
           :is="templateComponentName"
-          v-if="!nodeSwitching"
+          v-else-if="!nodeSwitching"
           :key="subcanvasPipelineChangeKey"
           ref="processCanvas"
           class="canvas-comp-wrapper"
@@ -255,7 +262,7 @@
   import StageCanvas from '@/components/canvas/StageCanvas/MainStageCanvas.vue';
   import { checkConditionLoop, findLoopTarget, findNearestGatewayByIncoming } from '@/utils/orderCanvasNodeToNodeTree.js';
 
-  import '@blueking/bkflow-canvas-editor-vue2/style';
+  import { useIframeCanvas } from '@/utils/canvasRoute.js';
   import WebhookCallback from './WebhookCallback.vue';
 
   const { CancelToken } = axios;
@@ -307,6 +314,7 @@
       ProcessCanvas,
       VerticalCanvas,
       StageCanvas,
+      TaskExecuteDetail: () => import('./TaskExecuteDetail/index.vue'),
       WebhookCallback,
     },
     mixins: [permission, tplPerspective],
@@ -478,6 +486,7 @@
         subflowInfo: {}, // 子流程根节点id和任务id
         webhookHistory: [],
         subcanvasPipelineChangeKey: '',
+        iframeCanvasKey: 0, // 旧头部操作成功后让 SDK 重新获取任务快照
       };
     },
     computed: {
@@ -498,6 +507,9 @@
       },
       isBreadcrumbShow() {
         return this.completePipelineData.location.some(item => item.type === 'subflow');
+      },
+      useCanvasEditor() {
+        return useIframeCanvas(this.isIframe, this.$route.query);
       },
       canvasData() {
         const { line, location } = { ... tools.deepClone(this.instanceFlow) };
@@ -912,6 +924,7 @@
        * 标记任务节点的生命周期
        */
       markNodesPhase() {
+        if (this.useCanvasEditor) return;
         Object.keys(this.pipelineData.activities).forEach((id) => {
           const node = this.pipelineData.activities[id];
           if (node.type === 'ServiceActivity') {
@@ -978,6 +991,7 @@
           });
           if (res.result) {
             this.state = 'RUNNING';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.setTaskStatusTimer();
             this.$bkMessage({
               message: i18n.t('任务开始执行'),
@@ -1007,6 +1021,7 @@
           }
           if (res.result) {
             this.state = 'SUSPENDED';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.$bkMessage({
               message: i18n.t('任务已暂停执行'),
               theme: 'success',
@@ -1035,6 +1050,7 @@
           }
           if (res.result) {
             this.state = 'RUNNING';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.setTaskStatusTimer();
             this.$bkMessage({
               message: i18n.t('任务已继续执行'),
@@ -1056,6 +1072,7 @@
           });
           if (res.result) {
             this.state = 'REVOKED';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.$bkMessage({
               message: i18n.t('任务终止成功'),
               theme: 'success',
@@ -1235,7 +1252,7 @@
         this.timer = setTimeout(() => {
           this.loadTaskStatus();
         }, time);
-        this.canvasMode === 'stage' && this.$refs.processCanvas.setRefreshTaskStageCanvasData();
+        !this.useCanvasEditor && this.canvasMode === 'stage' && this.$refs.processCanvas.setRefreshTaskStageCanvasData();
       },
       cancelTaskStatusTimer() {
         if (this.timer) {
@@ -1250,6 +1267,7 @@
       },
       // 更新节点状态
       updateNodeInfo() {
+        if (this.useCanvasEditor) return;
         const nodes = this.instanceStatus.children;
         const allActivities = Object.assign({}, this.pipelineData.activities);
         Object.keys(this.pipelineData.activities || {}).forEach((key) => {
@@ -2037,6 +2055,7 @@
         }
       },
       updateNodeActived(id, isActived) {
+        if (this.useCanvasEditor) return;
         this.$refs.processCanvas.onUpdateNodeInfo(id, { isActived });
       },
       // 查看参数、修改参数 （侧滑面板 标题 点击遮罩关闭）
