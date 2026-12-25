@@ -44,6 +44,20 @@ for (const [file, fields] of cases) {
   });
 }
 
+test('Space config maps each canvas setting to its own comparison image', () => {
+  const load = createLoader({
+    './controls/index.js': {},
+    './controls/JsonEditorControl.vue': {},
+    '@/utils/tools.js': { deepClone: value => value },
+    '@/assets/images/horizontal-vs-vertical-canvas.png': assetModule('layout.png'),
+    '@/assets/images/classic-vs-new-canvas.png': assetModule('version.png'),
+  });
+  const detail = load('views/admin/Space/SpaceConfig/ConfigDetail.vue').default;
+  const { canvasImages } = detail.data.call(detail.methods);
+  assert.equal(canvasImages.canvas_mode, '/static/layout.png');
+  assert.equal(canvasImages.enable_new_canvas, '/static/version.png');
+});
+
 for (const file of [
   'components/common/Individualization/cronRuleSelect.vue',
   'components/common/Individualization/loopRuleSelect.vue',

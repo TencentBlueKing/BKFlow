@@ -350,7 +350,10 @@ export default {
                 if (!this.spaceId) return;
                 this.listLoading = true;
                 const data = this.getQueryData();
-                const resp = await this.loadTaskList(data);
+                const [resp] = await Promise.all([
+                    this.loadTaskList(data),
+                    this.$store.dispatch('loadCanvasMode', this.spaceId),
+                ]);
                 const list = await this.setFillTaskField(resp.data.results);
                 // 设置level初始值
                 list.forEach((item) => {
