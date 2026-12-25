@@ -83,13 +83,15 @@ paths:
       description: 申请token。仅为当前已认证用户签发。多租户下网关用户名、登录用户名和请求租户须与本人身份一致。
       tags: []
       responses: &apply_token_responses
+        '403':
+          description: 应用、用户或请求租户校验失败，或 global 空间的共享模板不允许编辑或调试。
         default:
           description: ''
           content:
             application/json:
               schema: {}
         '200':
-          description: HTTP 200 包含业务成功或原错误包装（result=false，code=400/500，data=null）。成功；返回形态取决于请求格式。相同用户、空间和完整授权集合才复用；grants 去重后仅一项可与旧格式请求复用同一票据，授权统一存于 TokenGrant，响应仍含 grants。旧格式请求不复用包含该项的多项票据；并发允许多张完整等价票据。
+          description: global 空间资源不可见或不存在时返回 not_found。参数错误返回 400，内部错误返回 500。返回形态取决于请求格式。相同用户、空间和完整授权集合才复用；grants 去重后仅一项可与旧格式请求复用同一票据，授权统一存于 TokenGrant，响应仍含 grants。旧格式请求不复用包含该项的多项票据；并发允许多张完整等价票据。
           content:
             application/json:
               schema:
@@ -216,11 +218,12 @@ paths:
                     message:
                       type: string
                     code:
-                      type: integer
-                      enum:
-                      - 400
-                      - 500
-                      description: 参数校验400，其他业务异常500；HTTP状态仍为200
+                      oneOf:
+                      - type: integer
+                        enum: [400, 500]
+                      - type: string
+                        enum: [not_found]
+                      description: 参数错误、服务异常或资源不可见，HTTP 状态仍为 200
                     trace_id:
                       type: string
                   example:
@@ -353,12 +356,12 @@ paths:
   /space/{space_id}/apply_token_by_app/:
     post:
       operationId: apply_token_by_app
-      description: 应用为指定用户申请 BKFLOW-TOKEN。仅支持 single 空间。global 空间尚未接入可信用户目录，暂不支持应用代申请，请由本人使用 apply_token。
+      description: 应用为指定用户申请 BKFLOW-TOKEN。global 空间仅允许绑定应用为已核实的请求租户内启用用户代申请。签发或复用前由 BKFlow 调用 bk-user 的 retrieve_user。
       tags: []
       responses:
         <<: *apply_token_responses
         '403':
-          description: 应用缺少网关认证、资源调用权限或目标空间权限，或请求租户不匹配。
+          description: 应用或租户校验失败、无法核实同租户启用用户、共享模板编辑或调试被拒绝。
       parameters: *apply_token_parameters
       x-bk-apigateway-resource:
         isPublic: false
@@ -375,7 +378,7 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         disabledStages: []
-        descriptionEn: Apply for a BKFLOW-TOKEN for a specified user as an application
+        descriptionEn: In global spaces the bound app may request grants only for a verified active user in the request tenant
         enableWebsocket: false
         pluginConfigs: []
       requestBody:
@@ -391,7 +394,7 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 32
-                  description: 被授予权限的用户名。去除首尾空白后必须非空。
+                  description: 被授予权限的用户名。global 空间传请求租户内有效用户的 bk_username，不能传展示名。
   /space/{space_id}/revoke_token/:
     post:
       operationId: revoke_token
@@ -1402,8 +1405,10 @@ paths:
       description: 创建任务（包含开放插件治理校验与快照固化）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。任务归属本次请求租户。
       tags: []
       responses:
+        '403':
+          description: 应用、请求租户或所需的用户身份校验失败。
         '200':
-          description: ''
+          description: global 空间的模板不存在、不可见或缺少正式版时返回 not_found，不创建任务。
           content:
             application/json:
               schema:
@@ -1414,6 +1419,7 @@ paths:
                     description: true/false 操作是否成功
                   data:
                     type: object
+                    nullable: true
                     properties:
                       id:
                         type: integer
@@ -1487,8 +1493,10 @@ paths:
                     type: string
                     description: result=false 时错误信息
                   code:
-                    type: integer
-                    description: 错误码
+                    oneOf:
+                    - type: integer
+                    - type: string
+                    description: 沿用原业务码，global 空间资源不可见时可返回 not_found
                   trace_id:
                     type: string
                     description: open telemetry trace_id
@@ -2974,8 +2982,10 @@ paths:
       description: 获取任务详情
       tags: []
       responses:
+        '403':
+          description: 应用或请求租户校验失败。
         '200':
-          description: ''
+          description: global 空间的任务不可见或不存在时返回 not_found，data 为 null。
           content:
             application/json:
               schema:
@@ -2986,6 +2996,7 @@ paths:
                     description: true/false 查询成功与否
                   data:
                     type: object
+                    nullable: true
                     properties:
                       id:
                         type: integer
@@ -3063,8 +3074,10 @@ paths:
                     type: string
                     description: result=false 时错误信息
                   code:
-                    type: integer
-                    description: 错误码
+                    oneOf:
+                    - type: integer
+                    - type: string
+                    description: 沿用原业务码，global 空间资源不可见时可返回 not_found
                   trace_id:
                     type: string
                     description: open telemetry trace_id
@@ -3206,8 +3219,10 @@ paths:
       description: 获取任务状态
       tags: []
       responses:
+        '403':
+          description: 应用或请求租户校验失败。
         '200':
-          description: ''
+          description: global 空间的任务不可见或不存在时返回 not_found，data 为 null。
           content:
             application/json:
               schema:
@@ -3218,6 +3233,7 @@ paths:
                     description: true/false 查询成功与否
                   data:
                     type: object
+                    nullable: true
                     properties:
                       id:
                         type: string
@@ -3267,8 +3283,10 @@ paths:
                     type: string
                     description: result=false 时错误信息
                   code:
-                    type: integer
-                    description: 错误码
+                    oneOf:
+                    - type: integer
+                    - type: string
+                    description: 沿用原业务码，global 空间资源不可见时可返回 not_found
                   trace_id:
                     type: string
                     description: open telemetry trace_id
@@ -3545,8 +3563,10 @@ paths:
       description: 操作任务（start 操作会在运行前再次校验开放插件是否仍可执行）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。
       tags: []
       responses:
+        '403':
+          description: 应用、请求租户或所需的用户身份校验失败。
         '200':
-          description: ''
+          description: global 空间仅支持 start、pause、resume、revoke。非法动作返回业务码 400，任务不可见时返回 not_found。拒绝时不下发操作，不发送成功事件。
           content:
             application/json:
               schema:
@@ -3557,14 +3577,17 @@ paths:
                     description: true/false 操作是否成功
                   data:
                     type: object
+                    nullable: true
                     x-nullable: true
                     description: 返回数据
                   message:
                     type: string
                     description: result=false 时错误信息
                   code:
-                    type: integer
-                    description: 错误码
+                    oneOf:
+                    - type: integer
+                    - type: string
+                    description: 沿用原业务码，global 空间资源不可见时可返回 not_found
                   trace_id:
                     type: string
                     description: open telemetry trace_id
@@ -3631,6 +3654,8 @@ paths:
       description: 操作任务节点（开放插件 callback 需携带 X-Callback-Token，并校验回调字段）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。
       tags: []
       responses:
+        '403':
+          description: 应用、请求租户或所需的用户身份校验失败。
         default:
           description: ''
           content:
@@ -5225,7 +5250,7 @@ paths:
   /sdk/task/operate_task/{task_id}/{action}/:
     post:
       operationId: sdk_operate_task
-      description: 操作任务
+      description: 操作任务（SDK 接口）。服务端以已认证用户覆盖操作人。
       tags: []
       responses:
         default:
@@ -5252,6 +5277,17 @@ paths:
         schema:
           type: string
         required: true
+        description: ''
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operator:
+                  type: string
+                  description: 操作人，由服务端使用已认证用户覆盖，调用方无需指定
+        required: false
         description: ''
       x-bk-apigateway-resource:
         isPublic: true
@@ -6362,8 +6398,10 @@ paths:
       description: 通过 bk_app_code 权限校验创建任务（包含开放插件治理校验与快照固化）。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。
       tags: []
       responses:
+        '403':
+          description: 应用、请求租户或所需的用户身份校验失败。
         '200':
-          description: ''
+          description: global 空间创建失败时不发送创建成功事件。任务服务异常时隐藏内部错误详情。
           content:
             application/json:
               schema:
@@ -6374,6 +6412,7 @@ paths:
                     description: true/false 操作是否成功
                   data:
                     type: object
+                    nullable: true
                     properties:
                       id:
                         type: integer
@@ -6447,8 +6486,10 @@ paths:
                     type: string
                     description: result=false 时错误信息
                   code:
-                    type: integer
-                    description: 错误码
+                    oneOf:
+                    - type: integer
+                    - type: string
+                    description: 沿用原业务码，global 空间资源不可见时可返回 not_found
                   trace_id:
                     type: string
                     description: open telemetry trace_id
@@ -6508,8 +6549,10 @@ paths:
       description: 通过 bk_app_code 权限校验执行任务操作（start 时校验开放插件治理状态）。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。
       tags: []
       responses:
+        '403':
+          description: 应用、请求租户或所需的用户身份校验失败。
         '200':
-          description: ''
+          description: global 空间仅支持 start、pause、resume、revoke。通过应用及资源检查后，非法动作返回业务码 400，不下发操作。
           content:
             application/json:
               schema:
@@ -6520,14 +6563,17 @@ paths:
                     description: true/false 操作是否成功
                   data:
                     type: object
+                    nullable: true
                     x-nullable: true
                     description: 返回数据
                   message:
                     type: string
                     description: result=false 时错误信息
                   code:
-                    type: integer
-                    description: 错误码
+                    oneOf:
+                    - type: integer
+                    - type: string
+                    description: 沿用原业务码，global 空间资源不可见时可返回 not_found
                   trace_id:
                     type: string
                     description: open telemetry trace_id
@@ -6860,6 +6906,7 @@ paths:
     post:
       operationId: sdk_create_mock_task
       summary: 创建MOCK任务
+      description: 创建 mock 任务。
       parameters:
       - in: header
         name: X-Bk-Tenant-Id
@@ -6868,6 +6915,44 @@ paths:
           type: string
           maxLength: 32
         description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
+      - in: path
+        name: template_id
+        schema:
+          type: string
+        required: true
+        description: 模板id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              - creator
+              properties:
+                name:
+                  type: string
+                  description: 任务名
+                creator:
+                  type: string
+                  description: 创建者
+                description:
+                  type: string
+                  description: 描述
+                constants:
+                  type: object
+                  description: 任务启动参数
+                credentials:
+                  type: object
+                  description: 凭证字典，用于传递 API 调用所需的凭证信息
+                custom_span_attributes:
+                  type: object
+                  description: 自定义 Span 属性
+                mock_data:
+                  type: object
+                  description: mock 数据，包含 nodes、outputs、mock_data_ids
+        required: true
+        description: ''
       tags: []
       responses:
         default:
@@ -7615,7 +7700,7 @@ paths:
   /sdk/task/operate_node/{task_id}/node/{node_id}/{operation}/:
     post:
       operationId: sdk_operate_task_node
-      description: 操作任务节点
+      description: 操作任务节点（SDK 接口）。服务端以已认证用户覆盖操作人。
       parameters:
       - in: header
         name: X-Bk-Tenant-Id
@@ -7624,6 +7709,35 @@ paths:
           type: string
           maxLength: 32
         description: 多租户下全租户应用须指定请求租户，单租户应用默认使用已认证的应用租户。已认证用户须属于请求租户。single 空间须匹配空间归属，global 空间须匹配绑定的全租户应用并按请求租户授权。关闭多租户时忽略。
+      - in: path
+        name: task_id
+        schema:
+          type: string
+        required: true
+        description: ''
+      - in: path
+        name: node_id
+        schema:
+          type: string
+        required: true
+        description: ''
+      - in: path
+        name: operation
+        schema:
+          type: string
+        required: true
+        description: ''
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operator:
+                  type: string
+                  description: 操作人，由服务端使用已认证用户覆盖，调用方无需指定
+        required: false
+        description: ''
       tags: [ ]
       responses:
         default:

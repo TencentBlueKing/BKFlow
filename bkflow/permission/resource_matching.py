@@ -22,6 +22,7 @@ import logging
 from django.conf import settings
 
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.space.models import Space
 from bkflow.template.models import Template
 from bkflow.template.tenant import is_template_readable
 
@@ -70,7 +71,9 @@ def _matches_task_ancestor(grant, space_id, task_id, tenant_id=None):
     return False
 
 
-def _matches_scope(grant, space_id, resource_id, target_resource_type, is_composite, tenant_id=None):
+def _matches_scope(
+    grant, space_id, resource_id, target_resource_type, is_composite, tenant_id=None, *, for_task_operation=False
+):
     """按明确目标类型匹配 scope；旧内部调用保留模板优先回退。"""
     if target_resource_type is None:
         if is_composite:
@@ -97,7 +100,17 @@ def _matches_scope(grant, space_id, resource_id, target_resource_type, is_compos
     task = _task_detail(space_id, resource_id, tenant_id)
     if task is None or not _task_matches_tenant(task, space_id, tenant_id):
         return False
-    return task.get("scope_type") == scope_type and task.get("scope_value") == scope_value
+    if task.get("scope_type") != scope_type or task.get("scope_value") != scope_value:
+        return False
+    # 复用本次匹配的任务详情，只有已核实的 single 空间兼容 MOCK 操作普通任务。
+    if (
+        settings.ENABLE_MULTI_TENANT_MODE
+        and for_task_operation
+        and grant.permission_type == "MOCK"
+        and task.get("create_method") != "MOCK"
+    ):
+        return Space.objects.filter(pk=space_id, is_deleted=False, tenant_mode="single", tenant_id=tenant_id).exists()
+    return True
 
 
 def _matches_direct_resource(grant, space_id, resource_id, tenant_id=None):
@@ -117,11 +130,26 @@ def _matches_direct_resource(grant, space_id, resource_id, tenant_id=None):
 
 
 def matches_resource(
-    grant, space_id, resource_id, target_resource_type=None, is_composite=False, tenant_id=None
+    grant,
+    space_id,
+    resource_id,
+    target_resource_type=None,
+    is_composite=False,
+    tenant_id=None,
+    *,
+    for_task_operation=False,
 ) -> bool:
     """匹配一项完整授权的资源范围，不合并不同明细的资源与动作。"""
     if grant.resource_type == "SCOPE":
-        return _matches_scope(grant, space_id, resource_id, target_resource_type, is_composite, tenant_id=tenant_id)
+        return _matches_scope(
+            grant,
+            space_id,
+            resource_id,
+            target_resource_type,
+            is_composite,
+            tenant_id=tenant_id,
+            for_task_operation=for_task_operation,
+        )
     if grant.resource_id == str(resource_id):
         if target_resource_type == "TASK" and grant.resource_type == "TASK":
             return _matches_direct_resource(grant, space_id, resource_id, tenant_id)

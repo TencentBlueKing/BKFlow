@@ -1,6 +1,8 @@
 ### 资源描述
 
-仅支持 single 空间。global 空间尚未接入可信用户目录，暂不支持应用代申请，请由本人使用 apply_token。
+在 global 空间，绑定的全租户应用可为请求租户内的其他启用用户申请权限。本人签发仍使用 `apply_token`。single 空间保持原有协议。
+
+BKFlow 服务应用需获准调用用户管理 `bk-user` 的 `retrieve_user`。每次签发或复用前，BKFlow 按请求租户查询目标用户，核对 `bk_username`、`tenant_id` 及 `status=enabled`。目标用户不可用、跨租户、目录超时或无法核实均拒绝，不使用本地历史登录记录兜底。
 
 调用应用为指定用户申请 BKFLOW-TOKEN。请求路径为 `POST /space/{space_id}/apply_token_by_app/`。网关校验应用身份及该接口的调用权限，BKFlow 校验应用与目标空间的绑定。调用应用应先确认目标用户有权访问对应资源并执行所申请的操作。
 
@@ -18,8 +20,8 @@
 | 参数 | 位置 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- | --- |
 | space_id | 路径 | string | 是 | 目标空间 ID |
-| X-Bk-Tenant-Id | 请求头 | string | 条件必填 | 开启多租户时，全租户应用必填。单租户应用省略时使用应用租户，显式传入时须与应用租户一致。请求租户须与空间租户一致 |
-| user | 请求体 | string | 是 | 被授权用户名，去除首尾空白后须非空，最长 32 字符 |
+| X-Bk-Tenant-Id | 请求头 | string | 条件必填 | 开启多租户时全租户应用必填。single 空间要求请求租户与空间归属一致。global 空间要求请求租户与目标用户租户一致 |
+| user | 请求体 | string | 是 | 被授权用户名，去除首尾空白后须非空，最长 32 字符。global 空间传用户唯一标识 bk_username，不传显示名 |
 | resource_type | 请求体 | string | 单项必填 | `TEMPLATE`、`TASK`、`SCOPE` |
 | resource_id | 请求体 | string | 单项必填 | 资源 ID，最长 32 字符。`SCOPE` 使用 `scope_type_scope_value`，例如 `biz_100` |
 | permission_type | 请求体 | string | 单项必填 | `VIEW`、`EDIT`、`OPERATE`、`MOCK` |
@@ -29,7 +31,7 @@
 
 传入任一顶层资源字段时按单项处理。使用组合申请时仅传顶层 `user` 和 `grants`，且环境须启用 `TOKEN_COMPOSITE_ENABLED`。全部授权的资源均通过校验后才会签发或续期。
 
-相同用户、空间和完整授权集合可复用有效 Token。有效期和自动续期由空间配置决定。调用 SDK 用户态接口时，认证用户必须与被授权用户名一致。
+相同租户、用户、空间和完整授权集合可复用有效 Token。有效期和自动续期由空间配置决定。调用 SDK 用户态接口时，认证用户必须与被授权用户名一致。
 
 ### 请求参数示例
 
@@ -86,7 +88,7 @@
 }
 ```
 
-调用应用不匹配或请求租户不匹配时返回 HTTP 403。
+调用应用或租户不匹配时返回 HTTP 403。global 空间无法核实目标用户或请求共享模板 EDIT、MOCK 时也返回 HTTP 403。资源不可见或不存在时返回 HTTP 200、业务码 `not_found`、空数据。组合申请任一授权不通过，整组拒绝。
 
 ### 返回结果参数说明
 

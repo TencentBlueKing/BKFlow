@@ -6,6 +6,8 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 Global spaces require a verified user. The creator or operator must match that user. Open plugin callbacks retain their callback authentication.
 
+Failed application, tenant or required user identity checks return HTTP 403.
+
 ### Resource description
 
 Operate on a task node

@@ -474,8 +474,11 @@ class TestTaskInterfaceViewSet:
         request.query_params = {}
         request.data = {}
 
-        with pytest.raises(APIRequestError):
+        with pytest.raises(APIRequestError) as exc_info:
             view.get_space_id(request)
+        message = str(exc_info.value)
+        assert "invalid_token" not in message
+        assert "normaluser" not in message
 
     def test_get_space_id_from_data(self):
         """Test get_space_id when space_id comes from request.data"""

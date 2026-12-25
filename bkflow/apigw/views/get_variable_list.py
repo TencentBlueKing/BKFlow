@@ -32,8 +32,8 @@ from bkflow.variable_manager.serializers import VariableManagerSerializer
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_variable_list(request, space_id):
     try:
         data = request.GET

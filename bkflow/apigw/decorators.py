@@ -26,6 +26,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
+from bkflow.apigw.exceptions import GatewayResourceNotFound
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.space.models import Space
 from bkflow.template.models import Template
@@ -48,6 +49,8 @@ def return_json_response(view_func):
     def _wrapped_view(request, *args, **kwargs):
         try:
             result = view_func(request, *args, **kwargs)
+        except GatewayResourceNotFound:
+            result = {"result": False, "message": str(_("资源不存在或不可见")), "code": "not_found", "data": None}
         except PermissionDenied as e:
             return JsonResponse({"result": False, "message": str(e), "code": 403, "data": None}, status=403)
         except serializers.ValidationError as e:
@@ -61,9 +64,11 @@ def return_json_response(view_func):
             }
         except Exception as e:
             logger.exception(f"[return_json_response] exception: {e}")
+            # global 请求不向调用方透传未识别异常的内部细节，仅保留脱敏提示；single 保持原有协议。
+            message = str(_("任务服务请求失败")) if is_global_gateway_request(request) else str(e)
             result = {
                 "result": False,
-                "message": str(e),
+                "message": message,
                 # 需要定义返回code
                 "code": 500,
                 "data": None,
@@ -76,6 +81,12 @@ def return_json_response(view_func):
         return result
 
     return _wrapped_view
+
+
+def is_global_gateway_request(request):
+    """仅对已经过网关与空间校验的 global 请求应用新协议。"""
+    space = getattr(request, "verified_gateway_space", None)
+    return settings.ENABLE_MULTI_TENANT_MODE and getattr(space, "tenant_mode", None) == "global"
 
 
 def check_apigw_space_tenant(request, space_id, *, require_user=False):

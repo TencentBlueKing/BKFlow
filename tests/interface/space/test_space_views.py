@@ -6,6 +6,8 @@ from unittest import mock
 
 import pytest
 from blueapps.account.models import User
+from django.conf import settings
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 from webhook.base_models import Scope
@@ -276,6 +278,47 @@ class TestSpaceInternalViewSet:
         assert calls[1].kwargs["sender"] == "task_created"
         assert calls[1].kwargs["scopes"] == [Scope(type=WebhookScopeType.TEMPLATE.value, code="1")]
         assert calls[1].kwargs["extra_info"]["delivery_id"] == 123
+
+    @mock.patch("bkflow.space.views.event_broadcast_signal")
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_broadcast_task_events_requires_trusted_tenant(self, mock_signal):
+        """多租户下缺少可信租户归属的事件广播必须拒绝。"""
+        view = SpaceInternalViewSet.as_view({"post": "broadcast_task_events"})
+        data = {
+            "space_id": self.space.id,
+            "template_id": 1,
+            "task_id": 123,
+            "event": "task_paused",
+            "extra_info": {},
+        }
+        request = self.factory.post("/spaces/broadcast_task_events/", data, format="json")
+        force_authenticate(request, user=self.user)
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
+        response = view(request)
+        assert response.data["result"] is False
+        assert "事件缺少可信租户归属" in str(response.data)
+        assert mock_signal.send.call_count == 0
+
+    @mock.patch("bkflow.space.views.event_broadcast_signal")
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_broadcast_task_events_rejects_cross_tenant(self, mock_signal):
+        """single 空间拒绝与空间归属不一致的租户事件。"""
+        space = Space.objects.create(name="single-scoped", app_code="test_app", tenant_mode="single", tenant_id="a")
+        view = SpaceInternalViewSet.as_view({"post": "broadcast_task_events"})
+        data = {
+            "space_id": space.id,
+            "template_id": 1,
+            "event": "task_paused",
+            "tenant_id": "b",
+            "extra_info": {},
+        }
+        request = self.factory.post("/spaces/broadcast_task_events/", data, format="json")
+        force_authenticate(request, user=self.user)
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
+        response = view(request)
+        assert response.data["result"] is False
+        assert "事件租户与空间归属不一致" in str(response.data)
+        assert mock_signal.send.call_count == 0
 
     def test_get_credential_config(self):
         """Test get_credential_config with existing and non-existing credentials"""

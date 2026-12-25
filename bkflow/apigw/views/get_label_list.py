@@ -18,8 +18,8 @@ from bkflow.utils import err_code
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_label_list(request, space_id):
     ser = LabelListFilterSerializer(data=request.GET)
     ser.is_valid(raise_exception=True)

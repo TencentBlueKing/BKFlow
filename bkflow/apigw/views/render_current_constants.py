@@ -31,8 +31,8 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def render_current_constants(request, space_id, task_id):
     client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     result = client.render_current_constants(task_id)

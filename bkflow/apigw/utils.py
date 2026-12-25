@@ -19,10 +19,37 @@ to the current version of the project delivered to anyone in the future.
 import logging
 import traceback
 
-from bkflow.apigw.exceptions import PaginateParamsException
+from django.utils.translation import gettext_lazy as _
+from rest_framework.exceptions import ValidationError
+
+from bkflow.apigw.decorators import is_global_gateway_request
+from bkflow.apigw.exceptions import GatewayResourceNotFound, PaginateParamsException
 from bkflow.space.models import SpaceConfig
 
 logger = logging.getLogger("root")
+
+
+def global_task_result(request, result):
+    """统一全租户任务不可见响应，避免暴露 Engine 的模型名和内部请求信息。"""
+    if not is_global_gateway_request(request):
+        return result
+    if not isinstance(result, dict):
+        result = {"result": False, "code": 500}
+    if result.get("result") is True:
+        return result
+    if result.get("code") in ("not_found", "404", 404) or result.get("status_code") == 404:
+        raise GatewayResourceNotFound()
+    if result.get("error_type") or result.get("code") in (500, "500") or result.get("exc") or result.get("exc_trace"):
+        return {"result": False, "data": None, "code": 500, "message": str(_("任务服务请求失败"))}
+    # 其余失败响应（未命中 not_found 与内部错误分类，如 Engine 返回的业务失败或无 code 的
+    # result=False）同样统一脱敏，避免向 global 调用方透传业务 data 及可能含内部地址/模型名的 message。
+    return {"result": False, "data": None, "code": 500, "message": str(_("任务服务请求失败"))}
+
+
+def validate_global_operation(request, operation):
+    """全租户非法操作在发送 Engine 指令前拒绝。"""
+    if is_global_gateway_request(request) and operation not in {"start", "pause", "resume", "revoke"}:
+        raise ValidationError({"operation": [_("不支持的任务操作")]})
 
 
 def get_space_config_presentation(space_id: int):

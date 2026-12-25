@@ -31,8 +31,8 @@ from bkflow.variable_manager.models import VariableManager
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def delete_variable(request, space_id, variable_id):
     try:
         try:

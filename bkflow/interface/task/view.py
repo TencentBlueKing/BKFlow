@@ -209,12 +209,8 @@ class TaskInterfaceViewSet(TenantScopeMixin, GenericViewSet):
         if token is not None:
             ensure_space_tenant(request, token.space_id)
             return token.space_id
-        logger.warning("find token is not exist")
-        raise APIRequestError(
-            _("当前token已过期或不存在，token={token}, user={username}").format(
-                token=request.token, username=request.user.username
-            )
-        )
+        logger.warning("Task access token is invalid or expired")
+        raise APIRequestError(_("当前票据已过期或不存在"))
 
     @action(methods=["GET"], detail=False, url_path="get_task_detail/(?P<task_id>\\d+)")
     def get_task_detail(self, request, task_id, *args, **kwargs):

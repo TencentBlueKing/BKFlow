@@ -42,7 +42,13 @@
 
 | 字段      | 类型     | 必选 | 描述       |
 |---------|--------|----|----------|
-| operator | string | 否  | 操作人，默认为当前用户 |
+| operator | string | 否  | 操作人，由服务端使用已认证用户覆盖，调用方无需指定 |
+
+### 权限说明
+
+- 操作 `global` 空间普通任务要求持有该任务的 `OPERATE` 权限（通过 `BKFLOW-TOKEN` 的 TASK OPERATE 票据），仅 VIEW 权限不能操作任务。
+- `MOCK` 权限仅 `single` 空间可操作普通任务；`global` 空间下 `MOCK` 权限仅限操作 MOCK 任务，不自动授权普通任务操作。
+- `single` 空间保留原有 `MOCK` 兼容性。
 
 ### 请求参数示例
 
@@ -50,8 +56,7 @@
 {
     "bk_app_code": "xxxx",
     "bk_app_secret": "xxxx",
-    "bk_username or bk_token": "xxxx",
-    "operator": "admin"
+    "bk_username or bk_token": "xxxx"
 }
 ```
 

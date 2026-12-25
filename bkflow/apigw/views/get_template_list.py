@@ -38,8 +38,8 @@ from bkflow.utils.tenant import get_apigw_request_tenant_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_template_list(request, space_id):
     params_validator = TemplateListFilterSerializer(data=request.GET)
     params_validator.is_valid(raise_exception=True)

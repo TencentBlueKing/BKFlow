@@ -37,8 +37,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_plugin_schema(request, space_id):
     """查询单个插件的完整参数 schema"""
     ser = GetPluginSchemaSerializer(data=request.GET)

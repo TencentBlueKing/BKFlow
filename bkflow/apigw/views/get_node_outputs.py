@@ -34,8 +34,8 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_node_outputs(request, space_id):
     body = json.loads(request.body)
     serializer = GetNodeOutputsSerializer(data=body)
