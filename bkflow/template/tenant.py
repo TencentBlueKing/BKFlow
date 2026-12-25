@@ -245,34 +245,3 @@ def get_task_notify_config(template, task_tenant_id):
         if template_tenant != task_tenant_id:
             return default_config
     return getattr(template, "notify_config", None) or default_config
-
-
-def filter_readable_templates(queryset, tenant_id):
-    """在查询集上应用模板可读集合（供列表/网关/内部接口复用）。"""
-    if not settings.ENABLE_MULTI_TENANT_MODE:
-        return queryset
-    from bkflow.space.models import Space
-    from bkflow.template.models import TemplateSnapshot
-
-    spaces = Space.objects.filter(is_deleted=False)
-    owned_space_ids = list(
-        spaces.filter(tenant_id=tenant_id).values_list("id", flat=True)
-    )
-    global_space_ids = list(
-        spaces.filter(tenant_mode="global", tenant_id=GLOBAL_TENANT_ID).values_list("id", flat=True)
-    )
-    owned_q = Q(tenant_id=tenant_id, space_id__in=owned_space_ids) | Q(
-        tenant_id__isnull=True, space_id__in=owned_space_ids
-    )
-    if tenant_id == GLOBAL_TENANT_ID:
-        return queryset.filter(owned_q)
-    published = TemplateSnapshot.objects.filter(
-        template_id__in=queryset.values("id"), draft=False, auto_save=False, is_deleted=False
-    )
-    shared_ids = queryset.filter(
-        tenant_id=GLOBAL_TENANT_ID,
-        space_id__in=global_space_ids,
-        is_deleted=False,
-        id__in=published.values("template_id"),
-    ).values("id")
-    return queryset.filter(owned_q | Q(id__in=shared_ids))

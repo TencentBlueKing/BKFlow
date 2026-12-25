@@ -65,7 +65,18 @@ class BaseTokenPermission(permissions.BasePermission):
             target_resource_type=target_resource_type,
         )
 
-    def has_mock_permission(self, username, space_id, resource_id, token, request=None, target_resource_type=None):
+    def has_mock_permission(
+        self,
+        username,
+        space_id,
+        resource_id,
+        token,
+        request=None,
+        target_resource_type=None,
+        *,
+        for_task_operation=False,
+    ):
+        """区分调试授权的任务操作与只读访问。"""
         return Token.verify(
             space_id,
             username,
@@ -75,6 +86,7 @@ class BaseTokenPermission(permissions.BasePermission):
             token=token,
             request=request,
             target_resource_type=target_resource_type,
+            for_task_operation=for_task_operation,
         )
 
 

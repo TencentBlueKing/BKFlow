@@ -1,9 +1,13 @@
 """租户身份解析、升级兼容与 Engine 的内部调用边界。"""
 
+import logging
+
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
+
+logger = logging.getLogger(__name__)
 
 # 全租户空间固定所有者，也是 system 共享资源的归属租户。
 GLOBAL_TENANT_ID = "system"
@@ -148,18 +152,20 @@ def verified_gateway_username(request, tenant_id):
     identity = _get_jwt_user(request)
     username = identity.get("bk_username") or identity.get("username")
     user = getattr(request, "user", None)
-    if (
-        identity.get("verified") is not True
-        or identity.get("tenant_id") != tenant_id
-        or not isinstance(username, str)
-        or not username
-        or username != username.strip()
-        or any(identity[key] != username for key in ("username", "bk_username") if key in identity)
-        or getattr(user, "is_authenticated", False) is not True
-        or getattr(user, "is_active", True) is not True
-        or getattr(user, "tenant_id", None) != tenant_id
-        or getattr(user, "username", None) != username
-    ):
+    name_valid = isinstance(username, str) and bool(username) and username == username.strip()
+    checks = {
+        "verified": identity.get("verified") is True,
+        "jwt_tenant_match": identity.get("tenant_id") == tenant_id,
+        "name_valid": name_valid,
+        "aliases_match": all(identity[key] == username for key in ("username", "bk_username") if key in identity),
+        "authenticated": getattr(user, "is_authenticated", False) is True,
+        "active": getattr(user, "is_active", True) is True,
+        "user_tenant_match": getattr(user, "tenant_id", None) == tenant_id,
+        "user_name_match": name_valid and getattr(user, "username", None) == username,
+    }
+    if not all(checks.values()):
+        # 仅输出校验布尔值，不记录网关载荷、租户或用户标识。
+        logger.warning("Gateway user identity check failed: %s", checks)
         raise PermissionDenied(_("网关用户与当前身份不一致或未通过验证"))
     return username
 

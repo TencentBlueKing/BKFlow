@@ -155,6 +155,20 @@ def test_gateway_identity_must_match(owner_space, change):
         _resolve_apply_tenant(request, True)
 
 
+@pytest.mark.parametrize("change,failed", [({"verified": False}, "verified"), ({"username": "bob"}, "user_name_match")])
+def test_gateway_denial_logs_only_boolean_checks(owner_space, change, failed):
+    """相同的拒绝响应可用布尔值定位不同失败条件，日志不得带身份原文。"""
+    request = gateway_request(*owner_space)
+    request.jwt.payload["user"].update(change)
+    with patch("bkflow.utils.tenant.logger.warning") as warning, pytest.raises(PermissionDenied):
+        _resolve_apply_tenant(request, True)
+    warning.assert_called_once()
+    message, checks = warning.call_args.args
+    assert message == "Gateway user identity check failed: %s"
+    assert checks[failed] is False
+    assert all(type(value) is bool for value in checks.values())
+
+
 def test_creator_must_be_authenticated_user(owner_space):
     """无法确认代办人时拒绝向 Engine 下发任务。"""
     request = gateway_request(*owner_space)

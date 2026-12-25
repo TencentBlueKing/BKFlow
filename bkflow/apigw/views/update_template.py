@@ -63,8 +63,8 @@ from bkflow.utils.webhook import apply_webhook_configs, clear_scope_webhooks
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def update_template(request, space_id, template_id):
     data = json.loads(request.body)
 
@@ -226,8 +226,8 @@ def update_template(request, space_id, template_id):
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def update_template_labels(request, space_id, template_id):
     data = json.loads(request.body or "{}")
     ser = UpdateTemplateLabelsSerializer(data=data, context={"space_id": int(space_id)})

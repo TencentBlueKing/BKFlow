@@ -31,8 +31,8 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_task_node_detail(request, space_id, task_id, node_id):
     ser = GetTaskNodeDetailSerializer(data=request.GET)
     ser.is_valid(raise_exception=True)

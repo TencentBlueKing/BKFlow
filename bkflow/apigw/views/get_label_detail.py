@@ -17,8 +17,8 @@ from bkflow.utils import err_code
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_label_detail(request, space_id, label_id):
     label = Label.objects.filter(id=label_id, space_id__in=[-1, int(space_id)]).first()
     if label is None:

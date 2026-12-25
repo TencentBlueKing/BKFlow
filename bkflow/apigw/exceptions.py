@@ -22,6 +22,10 @@ from django.utils.translation import gettext_lazy as _
 from bkflow.exceptions import BKFLOWException
 
 
+class GatewayResourceNotFound(Exception):
+    """全租户网关资源不存在或不可见，对外不区分拒绝原因。"""
+
+
 class CreateTokenException(BKFLOWException):
     CODE = None
     MESSAGE = _("创建Token失败")

@@ -40,8 +40,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def grant_apigw_permissions_to_app(request):
     """限制接口：用于平台级应用给其他应用进行授权"""
     app = getattr(request, "app", None)

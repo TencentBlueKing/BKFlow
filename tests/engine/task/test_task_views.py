@@ -34,6 +34,7 @@ from bkflow.task.models import (
     TaskMockData,
     TaskOperationRecord,
 )
+from bkflow.task.operations import OperationResult
 from bkflow.task.views import (
     PeriodicTaskViewSet,
     TaskInstanceFilterSet,
@@ -221,6 +222,35 @@ class TestTaskInstanceViewSet:
 
         response = view(request, pk=task_instance.id, operation="start")
         assert response.status_code == status.HTTP_200_OK
+
+    @patch("bkflow.task.views.TaskOperation")
+    @patch("bkflow.task.views.InterfaceModuleClient")
+    def test_failed_pause_skips_event(self, mock_interface_client, mock_task_operation):
+        """暂停失败时 Engine 不得广播成功事件。"""
+        task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        self._start_task_instance(task)
+        mock_task_operation.return_value.pause.return_value = OperationResult(result=False)
+        request = self._create_request_with_auth("post", f"/task/{task.id}/operate/pause/", {})
+        response = TaskInstanceViewSet.as_view({"post": "operate"})(request, pk=task.id, operation="pause")
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["result"] is False
+        mock_task_operation.return_value.pause.assert_called_once()
+        mock_interface_client.return_value.broadcast_task_events.assert_not_called()
+
+    @patch("bkflow.task.views.TaskOperation")
+    @patch("bkflow.task.views.InterfaceModuleClient")
+    def test_pause_broadcasts_operator_identity_once(self, mock_interface_client, mock_task_operation):
+        """暂停成功后 Engine 只广播一次，且 username 取实际 operator 而非请求用户名。"""
+        task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        self._start_task_instance(task)
+        mock_task_operation.return_value.pause.return_value = OperationResult(result=True, data={}, message="success")
+        request = self._create_request_with_auth("post", f"/task/{task.id}/operate/pause/", {"operator": "real_user"})
+        response = TaskInstanceViewSet.as_view({"post": "operate"})(request, pk=task.id, operation="pause")
+        assert response.status_code == status.HTTP_200_OK
+        mock_interface_client.return_value.broadcast_task_events.assert_called_once()
+        event_data = mock_interface_client.return_value.broadcast_task_events.call_args.kwargs["data"]
+        assert event_data["extra_info"]["username"] == "real_user"
+        assert event_data["extra_info"]["operation"] == "pause"
 
     @patch("bkflow.task.views.TaskOperation")
     @patch("bkflow.task.views.InterfaceModuleClient")

@@ -6,6 +6,10 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 Global spaces require a verified user. The creator or operator must match that user.
 
+Global spaces accept start, pause, resume and revoke. Invalid actions return business code 400. Missing or inaccessible tasks return not_found. Rejection does not dispatch the action or emit a success event.
+
+Failed application, tenant or required user identity checks return HTTP 403.
+
 ### Resource description
 
 Task operations
@@ -78,6 +82,6 @@ Open plugin governance failure example:
 | Field      | Type     | Description                    |
 | ------- | ------ | --------------------- |
 | result  | bool   | Operation result: true for success, false for failure |
-| code    | int    | Response code: 0 for success, any other value for failure     |
+| code    | int / string | Response code: 0 for success, any other value for failure     |
 | message | string | Error message                  |
 | data    | dict  | Response data                    |

@@ -16,8 +16,8 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def delete_label(request, space_id, label_id):
     label = Label.objects.filter(id=label_id, space_id=int(space_id)).first()
     if label:

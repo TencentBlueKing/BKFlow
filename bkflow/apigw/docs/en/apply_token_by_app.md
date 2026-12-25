@@ -1,6 +1,8 @@
 ### Description
 
-Only single spaces support delegation. Global spaces require a trusted user directory for delegation. Use apply_token with the verified user instead.
+In global spaces the bound global application can request grants for another active user in the request tenant. Use `apply_token` for the authenticated caller. Single spaces retain their existing behavior.
+
+The BKFlow service application needs permission to call `retrieve_user` on `bk-user`. Before issuance or reuse, BKFlow verifies the target's exact `bk_username`, matching `tenant_id` and `status=enabled` in the directory. A failed or inconclusive lookup denies the request.
 
 `POST /space/{space_id}/apply_token_by_app/` lets an application request a BKFLOW-TOKEN for a specified user. The gateway verifies the application and its permission to call the endpoint. BKFlow checks that the calling application is bound to the target space. The calling application must establish that the user is entitled to the requested access before requesting a token.
 
@@ -11,8 +13,8 @@ Only single spaces support delegation. Global spaces require a trusted user dire
 | bk_app_code | Gateway credentials | Yes | Calling application ID |
 | bk_app_secret | Gateway credentials | Yes | Calling application secret |
 | space_id | Path | Yes | Target space ID |
-| X-Bk-Tenant-Id | Header | Conditional | Required for global applications in multi-tenant mode. Single-tenant applications default to their verified tenant. The request tenant must match the space tenant |
-| user | JSON body | Yes | Username receiving the grant. Up to 32 characters and must be nonempty after trimming whitespace |
+| X-Bk-Tenant-Id | Header | Conditional | Required for global applications in multi-tenant mode. The request tenant must match the target user in global spaces and the space owner in single spaces |
+| user | JSON body | Yes | Target username, up to 32 characters, nonempty after trimming. Global spaces require the unique bk_username, not the display name |
 | resource_type | JSON body | Single grant | `TEMPLATE`, `TASK`, or `SCOPE` |
 | resource_id | JSON body | Single grant | Resource ID, up to 32 characters. Use `scope_type_scope_value` for `SCOPE` |
 | permission_type | JSON body | Single grant | `VIEW`, `EDIT`, `OPERATE`, or `MOCK` |
@@ -49,6 +51,8 @@ When `TOKEN_COMPOSITE_ENABLED` is enabled, a request with no top-level resource 
 }
 ```
 
-Composite responses include the complete `grants` array in place of the top-level resource fields inside `data`. An active token can be reused for the same user, space, and complete grant set. Expiration and automatic renewal follow the space configuration.
+Composite responses include the complete `grants` array in place of the top-level resource fields inside `data`. An active token can be reused for the same tenant, user, space, and complete grant set. Expiration and automatic renewal follow the space configuration.
 
 Invalid usernames return HTTP 200 with `result: false`, `code: 400`, and `data: null`. A caller or tenant mismatch returns HTTP 403.
+
+In global spaces an unverified target or an EDIT or MOCK request for a shared template returns HTTP 403. Missing or inaccessible resources return HTTP 200 with business code `not_found` and null data. If any grant fails, the whole request is denied.

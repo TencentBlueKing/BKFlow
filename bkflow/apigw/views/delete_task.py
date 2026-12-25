@@ -36,8 +36,8 @@ from bkflow.utils.trace import CallFrom, trace_view
 @require_POST
 @apigw_require
 @trace_view(attr_keys=["space_id"], call_from=CallFrom.APIGW.value)
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def delete_task(request, space_id):
     """删除任务"""
     data = json.loads(request.body)
