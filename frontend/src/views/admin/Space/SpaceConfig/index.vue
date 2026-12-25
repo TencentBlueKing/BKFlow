@@ -1,14 +1,14 @@
 <template>
-  <div class="space-config-center">
+  <div
+    v-bkloading="{ isLoading: pageLoading, immediate: true }"
+    class="space-config-center">
     <div class="config-sidebar">
       <bk-input
         v-model="keyword"
         class="config-search"
         :placeholder="$t('搜索配置')"
         right-icon="bk-icon icon-search" />
-      <div
-        v-bkloading="{ isLoading: listLoading }"
-        class="config-groups">
+      <div class="config-groups">
         <bk-collapse
           v-model="activeName"
           class="config-collapse">
@@ -27,6 +27,9 @@
                   <div class="item-status-inner" />
                 </div>
                 <span class="item-label">{{ item.desc }}</span>
+                <span
+                  v-if="isDeprecatedItem(item)"
+                  class="item-migrated-tag">{{ $t('已迁移') }}</span>
               </div>
             </div>
           </bk-collapse-item>
@@ -39,6 +42,7 @@
         :config="selectedConfig"
         :space-id="spaceId"
         :saving="saving"
+        :migration-info="pluginCatalogMigration"
         :save-error="!!errorConfigs[selectedName]"
         @save="handleSave"
         @reset="handleReset" />
@@ -100,7 +104,7 @@
     },
     data() {
       return {
-        listLoading: false,
+        pageLoading: false,
         saving: false,
         configList: [],
         selectedName: '',
@@ -112,6 +116,7 @@
         resetDialogVisible: false,
         resetLoading: false,
         pendingResetRow: null,
+        pluginCatalogMigration: null,
       };
     },
     computed: {
@@ -163,14 +168,28 @@
         'updateSpaceConfig',
         'deleteSpaceConfig',
         'getSpaceConfigMeta',
+        'getPluginCatalogMigration',
       ]),
-      async loadConfigs() {
+      // 查询空间插件目录迁移状态
+      async loadPluginCatalogMigration() {
         if (!this.spaceId) return;
         try {
-          this.listLoading = true;
+          this.pluginCatalogMigration = await this.getPluginCatalogMigration(this.spaceId);
+        } catch (error) {
+          console.warn(error);
+          this.pluginCatalogMigration = null;
+        }
+      },
+      async loadConfigs() {
+        if (!this.spaceId) return;
+        // 重置上一空间的迁移状态，避免切换间隙沿用旧值误导子组件
+        this.pluginCatalogMigration = null;
+        this.pageLoading = true;
+        try {
           const [dataResp, metaResp] = await Promise.all([
             this.getSpaceConfigData({ space_id: this.spaceId }),
             this.getSpaceConfigMeta({ space_id: this.spaceId }),
+            this.loadPluginCatalogMigration(),
           ]);
           const stored = dataResp.data || [];
           this.configList = Object.values(metaResp.data).map((meta) => {
@@ -195,7 +214,7 @@
         } catch (error) {
           console.warn(error);
         } finally {
-          this.listLoading = false;
+          this.pageLoading = false;
         }
       },
       selectItem(item) {
@@ -206,8 +225,14 @@
       },
       itemStatus(item) {
         if (!item) return 'default';
+        if (this.isDeprecatedItem(item)) return 'migrated';
         if (this.errorConfigs[item.name]) return 'error';
         return item.isDefault ? 'default' : 'configured';
+      },
+      isDeprecatedItem(item) {
+        return !!item
+          && item.name === 'space_plugin_config'
+          && !!(this.pluginCatalogMigration && this.pluginCatalogMigration.ready);
       },
       async handleSave(payload) {
         try {
@@ -258,9 +283,11 @@
 </script>
 <style lang="scss" scoped>
   .space-config-center {
+    position: relative;
     display: flex;
     background: #fff;
     max-height: calc(100vh - 145px);
+    min-height: calc(100vh - 145px);
   }
   .config-sidebar {
     width: 240px;
@@ -332,6 +359,10 @@
           background: #fce6e6;
           .item-status-inner { background: #ea3636; }
         }
+        &.is-migrated {
+          background: #e5edff;
+          .item-status-inner { background: #3069f0; }
+        }
       }
       .item-status-inner {
         width: 5px;
@@ -361,6 +392,22 @@
         &.is-error {
           color: #ea3636;
         }
+        &.is-migrated {
+          color: #3069f0;
+        }
+      }
+      .item-migrated-tag {
+        flex-shrink: 0;
+        margin-left: 8px;
+        padding: 0 6px;
+        border-radius: 8px;
+        background: var(--Brand-6, #E5EDFF);
+        font-family: "PingFang SC";
+        font-size: 12px;
+        font-weight: 400;
+        line-height: 20px;
+        color: var(--Brand-1, #3069F0);
+        white-space: nowrap;
       }
     }
   }
