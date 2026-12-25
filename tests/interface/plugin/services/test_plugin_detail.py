@@ -463,7 +463,7 @@ def test_component_adapter_rejects_missing_exact_version(component_class, compon
 @pytest.fixture
 def authorized_remote_plugin():
     with patch("bkflow.plugin.services.plugin_detail.BKPluginAuthorization") as authorization:
-        authorization.objects.get_codes_by_space_id.return_value = ["demo"]
+        authorization.objects.is_authorized_for_space.return_value = True
         yield authorization
 
 
@@ -511,7 +511,7 @@ def test_remote_adapter_preserves_renderform(client_cls, authorized_remote_plugi
 def test_remote_adapter_rejects_plugin_without_space_grant(service):
     """远程插件未授权给当前空间时不得查询远端详情。"""
     with patch("bkflow.plugin.services.plugin_detail.BKPluginAuthorization") as authorization:
-        authorization.objects.get_codes_by_space_id.return_value = []
+        authorization.objects.is_authorized_for_space.return_value = False
 
         with pytest.raises(PermissionDenied):
             service.get_detail(

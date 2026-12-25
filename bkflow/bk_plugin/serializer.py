@@ -16,9 +16,9 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
-from datetime import datetime
 
 from django.conf import settings
+from django.utils import timezone
 from rest_framework import serializers
 
 from bkflow.bk_plugin.models import (
@@ -52,7 +52,7 @@ class PluginConfigSerializer(serializers.Serializer):
             logger.exception(f"{WHITE_LIST}参数校验失败，{WHITE_LIST}不能为空")
             raise serializers.ValidationError(f"{WHITE_LIST}不能为空")
         for space_id in value:
-            if space_id is ALL_SPACE and len(value) > 1:
+            if space_id == ALL_SPACE and len(value) > 1:
                 logger.exception(f"{WHITE_LIST}参数校验失败，{ALL_SPACE}不能与其他空间ID同时存在")
                 raise serializers.ValidationError(f"{ALL_SPACE}不能与其他空间ID同时存在")
         return value
@@ -76,10 +76,11 @@ class BKPluginAuthSerializer(serializers.ModelSerializer):
             instance.config = validated_data["config"]
         if "status" in validated_data:
             instance.status = validated_data["status"]
-            instance.status_update_time = datetime.now()
+            instance.status_update_time = timezone.now()
             instance.status_updator = self.context.get("username", "")
             update_fields.extend(["status", "status_updator", "status_update_time"])
-        instance.save(update_fields=update_fields)
+        if update_fields:
+            instance.save(update_fields=update_fields)
         return instance
 
     class Meta:

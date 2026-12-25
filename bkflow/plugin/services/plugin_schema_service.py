@@ -237,16 +237,19 @@ class PluginSchemaService:
 
     def _list_remote_plugins(self, keyword=None):
         plugins = BKPlugin.objects.for_space(self.space_id)
-        authorized = BKPluginAuthorization.objects.filter(status=AuthStatus.authorized.value)
-        auth_map = {a.code: a.white_list for a in authorized}
+        auth_map = None
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+            authorized = BKPluginAuthorization.objects.filter(status=AuthStatus.authorized.value)
+            auth_map = {a.code: a.white_list for a in authorized}
 
         results = []
         for plugin in plugins:
-            white_list = auth_map.get(plugin.code)
-            if white_list is None:
-                continue
-            if ALL_SPACE not in white_list and str(self.space_id) not in white_list:
-                continue
+            if auth_map is not None:
+                white_list = auth_map.get(plugin.code)
+                if white_list is None:
+                    continue
+                if ALL_SPACE not in white_list and str(self.space_id) not in white_list:
+                    continue
 
             info = {
                 "code": plugin.code,
@@ -501,6 +504,20 @@ class PluginSchemaService:
             return None
         return Credential.objects.filter(space_id=self.space_id, name=credential_name).first()
 
+    def _find_remote_plugin(self, code):
+        """显式查询与自动识别共用相同的租户和空间授权范围。"""
+        obj = BKPlugin.objects.for_space(self.space_id).filter(code=code).first()
+        if not obj or not BKPluginAuthorization.objects.is_authorized_for_space(obj.code, self.space_id):
+            return None
+        return {
+            "code": obj.code,
+            "name": obj.name,
+            "plugin_type": "remote_plugin",
+            "version": "",
+            "description": obj.introduction or "",
+            "group_name": "",
+        }
+
     def _get_single_by_type(self, code, plugin_type, version=None, source_key=None, plugin_source=None):
         if plugin_type == "component":
             obj = ComponentModel.objects.filter(code=code, status=True).first()
@@ -517,17 +534,10 @@ class PluginSchemaService:
                 "_component_version": version or obj.version,
             }
         elif plugin_type == "remote_plugin":
-            obj = BKPlugin.objects.for_space(self.space_id).filter(code=code).first()
-            if not obj:
+            remote_plugin = self._find_remote_plugin(code)
+            if not remote_plugin:
                 raise ValueError("未找到蓝鲸标准插件 '{}'".format(code))
-            return {
-                "code": obj.code,
-                "name": obj.name,
-                "plugin_type": "remote_plugin",
-                "version": "",
-                "description": obj.introduction or "",
-                "group_name": "",
-            }
+            return remote_plugin
         elif plugin_type == "uniform_api":
             api_list = self._list_uniform_api_plugins(plugin_source=plugin_source)
             api_item = next(
@@ -554,7 +564,7 @@ class PluginSchemaService:
 
     def _get_single_auto_resolve(self, code, version=None, plugin_source=None, source_key=None):
         is_component = ComponentModel.objects.filter(code=code, status=True).exists()
-        is_bk_plugin = BKPlugin.objects.for_space(self.space_id).filter(code=code).exists()
+        remote_plugin = self._find_remote_plugin(code)
 
         is_uniform_api = False
         api_item = None
@@ -575,7 +585,7 @@ class PluginSchemaService:
         hits = []
         if is_component:
             hits.append("component")
-        if is_bk_plugin:
+        if remote_plugin:
             hits.append("remote_plugin")
         if is_uniform_api:
             hits.append("uniform_api")
@@ -586,6 +596,8 @@ class PluginSchemaService:
             raise ValueError("未找到插件 code '{}'".format(code))
 
         resolved_type = hits[0]
+        if resolved_type == "remote_plugin":
+            return remote_plugin
         if resolved_type == "uniform_api":
             return api_item
         return self._get_single_by_type(code, resolved_type, version=version)

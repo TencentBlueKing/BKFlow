@@ -750,7 +750,7 @@ class TestGetPluginSchema:
         """测试自动解析失败 — 所有注册表未命中"""
         mock_cm.objects.filter.return_value.values_list.return_value = []
         mock_cm.objects.filter.return_value.exists.return_value = False
-        mock_bp.objects.for_space.return_value.filter.return_value.exists.return_value = False
+        mock_bp.objects.for_space.return_value.filter.return_value.first.return_value = None
 
         service = PluginSchemaService(space_id=1)
         with pytest.raises(ValueError, match="未找到插件"):
@@ -758,11 +758,15 @@ class TestGetPluginSchema:
 
     @patch("bkflow.plugin.services.plugin_schema_service.BKPlugin")
     @patch("bkflow.plugin.services.plugin_schema_service.ComponentModel")
-    def test_get_plugin_schema_auto_resolve_ambiguous(self, mock_cm, mock_bp):
+    @patch(
+        "bkflow.plugin.services.plugin_schema_service.BKPluginAuthorization.objects.is_authorized_for_space",
+        return_value=True,
+    )
+    def test_get_plugin_schema_auto_resolve_ambiguous(self, mock_auth, mock_cm, mock_bp):
         """测试自动解析歧义"""
         mock_cm.objects.filter.return_value.values_list.return_value = ["v1.0.0"]
         mock_cm.objects.filter.return_value.exists.return_value = True
-        mock_bp.objects.for_space.return_value.filter.return_value.exists.return_value = True
+        mock_bp.objects.for_space.return_value.filter.return_value.first.return_value = MagicMock(code="ambiguous_code")
 
         service = PluginSchemaService(space_id=1)
         with pytest.raises(ValueError, match="请指定 plugin_type"):

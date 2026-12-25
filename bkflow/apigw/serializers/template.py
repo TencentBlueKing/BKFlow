@@ -23,12 +23,13 @@ from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
+from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import (
     MAX_LEN_OF_TEMPLATE_NAME,
     USER_NAME_MAX_LENGTH,
     ValidateType,
 )
-from bkflow.exceptions import ValidationError
+from bkflow.exceptions import PluginUnAuthorization, ValidationError
 from bkflow.label.models import Label
 from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.space.configs import (
@@ -117,11 +118,16 @@ class CreateTemplateSerializer(serializers.Serializer):
                     _("只能复制同一个空间下的模板, space_id={space_id}").format(space_id=template.space_id)
                 )
 
+            # 后续校验和写快照必须使用同一次读取的源模板数据。
+            attrs["pipeline_tree"] = template.pipeline_tree
+            if not attrs["pipeline_tree"]:
+                raise serializers.ValidationError(_("流程不存在快照数据"))
+
         pipeline_tree = attrs.get("pipeline_tree")
         validate_config = SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true"
         # 草稿态保存（开启版本管理 且 未自动发布）跳过 pipeline 校验，
         is_draft_save = validate_config and not auto_release
-        if pipeline_tree and not is_draft_save:
+        if pipeline_tree and not source_template_id and not is_draft_save:
             try:
                 ValidatorHandler.validate(pipeline_tree, validate_type=ValidateType.TEMPLATE)
             except Exception as e:
@@ -134,6 +140,11 @@ class CreateTemplateSerializer(serializers.Serializer):
 
         if pipeline_tree:
             validate_template_references(self.context.get("space_id"), pipeline_tree)
+            if space_id is not None:
+                try:
+                    BKPluginAuthorization.objects.check_pipeline_tree_authorization(pipeline_tree, space_id)
+                except PluginUnAuthorization as e:
+                    raise serializers.ValidationError(str(e))
         _validate_template_label_ids(attrs.get("label_ids") or [], self.context.get("space_id"))
 
         return attrs
@@ -232,6 +243,11 @@ class UpdateTemplateSerializer(serializers.Serializer):
 
         if pipeline_tree:
             validate_template_references(self.context.get("space_id"), pipeline_tree)
+            if space_id is not None:
+                try:
+                    BKPluginAuthorization.objects.check_pipeline_tree_authorization(pipeline_tree, space_id)
+                except PluginUnAuthorization as e:
+                    raise serializers.ValidationError(str(e))
 
         return attrs
 

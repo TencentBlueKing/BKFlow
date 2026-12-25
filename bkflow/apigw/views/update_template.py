@@ -38,7 +38,6 @@ from bkflow.constants import (
     TemplateOperationSource,
     TemplateOperationType,
 )
-from bkflow.exceptions import ValidationError
 from bkflow.label.models import Label, TemplateLabelRelation
 from bkflow.label.serializers import LabelSerializer
 from bkflow.space.configs import FlowVersioning
@@ -67,11 +66,7 @@ def update_template(request, space_id, template_id):
     data = json.loads(request.body)
 
     ser = UpdateTemplateSerializer(data=data, context={"request": request, "space_id": int(space_id)})
-
-    try:
-        ser.is_valid(raise_exception=True)
-    except Exception as e:
-        raise ValidationError(e)
+    ser.is_valid(raise_exception=True)
 
     validated_data_dict = dict(ser.data)
 

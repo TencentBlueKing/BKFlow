@@ -10,6 +10,8 @@
 
 创建模板
 
+开启蓝鲸插件二次授权时，校验最终保存的流程树，包括从源模板复制的内容和引用的子流程。子流程按指定版本检查，设置 `always_use_latest=true` 时检查当前最新版本。检测到未授权插件时，接口返回 `result=false`、业务码 `400`，不保存流程或创建任务。
+
 ### 输入通用参数说明
 
 | 参数名称          | 参数类型   | 必须 | 参数说明                                                       |
@@ -37,11 +39,7 @@
 | label_ids             | list   | 否   | 标签ID列表              |
 | webhook_configs       | json   | 否   | webhook配置           |
 
-当存在 source_template_id, 创建模板的pipeline_tree 将使用source_template_id对应流程的pipeline_tree。
-达到基于某个模板新建模板的效果。当前只允许指定同一个空间下的模板。
-
-当存在pipeline_tree时, 创建模板时将优先采用用户传递的pipeline_tree。当同时存在pipeline_tree 和 source_template_id
-将优先使用source_template_id对应的模板的pipeline_tree
+指定 `source_template_id` 时，只能复制当前空间的模板。即使同时传入 `pipeline_tree`，接口也会使用源模板的流程树进行校验和保存。
 
 ### 网关表达式校验说明
 

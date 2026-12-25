@@ -29,8 +29,10 @@ from pydantic import ValidationError
 
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.a2flow import CreateTemplateWithA2FlowSerializer
+from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import RecordType, TemplateOperationSource, TemplateOperationType
 from bkflow.contrib.operation_record.decorators import record_operation
+from bkflow.exceptions import PluginUnAuthorization
 from bkflow.pipeline_converter.constants import normalize_a2flow_version
 from bkflow.pipeline_converter.exceptions import (
     A2FlowConvertError,
@@ -157,6 +159,16 @@ def create_template_with_a2flow(request, space_id):
                 "message": "流程转换失败: {}".format(str(e)),
                 "code": err_code.VALIDATION_ERROR.code,
             }
+
+    try:
+        BKPluginAuthorization.objects.check_pipeline_tree_authorization(pipeline_tree, space_id)
+    except PluginUnAuthorization as e:
+        return {
+            "result": False,
+            "data": {},
+            "message": str(e),
+            "code": err_code.VALIDATION_ERROR.code,
+        }
 
     try:
         draw_pipeline(pipeline_tree)
