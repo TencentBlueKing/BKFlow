@@ -87,3 +87,46 @@ The user must be a system superuser or a superuser of the specified space. **BKF
 #### Data fields
 
 See the data field descriptions in `sdk_fetch_template.md`.
+
+### Save blocking (newly added disabled plugins)
+
+When creating a workflow that uses disabled plugins, this endpoint returns `result=false` (HTTP 200) with the full block list in `data`:
+
+```json
+{
+    "result": false,
+    "data": {
+        "detail": ["New disabled plugins were added to the workflow; remove or replace them before saving"],
+        "blocked_nodes": [
+            {
+                "plugin_type": "builtin",
+                "source_key": "builtin",
+                "plugin_code": "bk_wecom_robot",
+                "plugin_name": "WeCom Robot",
+                "node_id": "n_123",
+                "node_name": "Alert node",
+                "reason": "Migrated to the Send Notification plugin",
+                "replace_plugin": {
+                    "plugin_type": "builtin", "source_key": "builtin",
+                    "plugin_code": "bk_notify", "plugin_name": "Send Notification"
+                }
+            }
+        ]
+    },
+    "code": 500,
+    "message": "[ErrorDetail(string='New disabled plugins were added to the workflow; remove or replace them before saving', code='invalid')]"
+}
+```
+
+| Field | Description |
+|---------|------|
+| `data.detail` | Array of notice text |
+| `data.blocked_nodes[].plugin_name` | Plugin display name |
+| `data.blocked_nodes[].node_id` / `node_name` | Node using the plugin; `node_id` is used for canvas highlighting |
+| `data.blocked_nodes[].reason` | Disable reason; empty string if the admin provided none |
+| `data.blocked_nodes[].replace_plugin` | Suggested replacement (with the `plugin_name` display name), null if none |
+| `plugin_type` / `source_key` / `plugin_code` | Plugin identity triple; `source_key` uses the external "source id" convention (builtin/bk_plugin return their own type name, api returns the source key) |
+
+A new workflow has no baseline, so every node referencing a disabled plugin is blocked. It only applies to spaces that completed plugin catalog migration.
+
+> The update-template endpoint (`sdk_update_template`) has the same blocking behavior, with the response shape `data.pipeline_tree.detail` and `data.pipeline_tree.blocked_nodes` (one extra `pipeline_tree` level compared with this endpoint).
