@@ -133,6 +133,7 @@
 <script>
   import { mapActions, mapState } from 'vuex';
   import tools from '@/utils/tools';
+  import { getTaskExecuteRoute } from '@/utils/canvasRoute.js';
   import TaskParamEdit from './components/TaskParamEdit.vue';
   import MockRecode from './components/MockRecode.vue';
   export default {
@@ -325,15 +326,8 @@
             if (paramEditComp) {
               paramEditComp.initialRenderData = tools.deepClone(paramEditComp.renderData);
             }
-            this.$router.push({
-              name: 'taskExecute',
-              params: {
-                spaceId: resp.data.space_id,
-              },
-              query: {
-                instanceId: resp.data.id,
-              },
-            });
+            const route = await getTaskExecuteRoute(resp.data.id, resp.data.space_id);
+            this.$router.push(route);
           }
         } catch (error) {
           console.warn(error);

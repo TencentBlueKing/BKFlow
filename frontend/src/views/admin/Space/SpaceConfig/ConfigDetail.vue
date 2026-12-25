@@ -49,7 +49,7 @@
     </div>
     <!-- 画布模式示例图片 -->
     <div
-      v-if="config.name === 'canvas_mode'"
+      v-if="hasMedia"
       class="config-canvas-example">
       <div class="config-canvas-example-title">
         <span> {{ $t('效果演示') }}</span>
@@ -70,7 +70,8 @@
           :key="index"
           class="config-canvas-example-gif-wrap">
           <img
-            :src="item.src || defaultCanvasImage">
+            :src="item.src || canvasImages[config.name]"
+            :alt="item.caption">
           <div class="caption">
             {{ item.caption }}
           </div>
@@ -238,6 +239,7 @@
   import tools from '@/utils/tools.js';
   import JsonEditorControl from './controls/JsonEditorControl.vue';
   import defaultCanvasImage from '@/assets/images/horizontal-vs-vertical-canvas.png';
+  import canvasComparison from '@/assets/images/classic-vs-new-canvas.png';
   // 结构化复合控件（可切换 JSON 源码；is_mix_type 之外的对象型存储）
   const COMPOSITE_CONTROLS = ['credential_map', 'api_plugin_config', 'plugin_scope', 'engine_kv'];
   const KNOWN_CONTROLS = [
@@ -293,7 +295,7 @@
         localVerifying: false,
         localVerifyResult: null,
         localSaveError: false,
-        defaultCanvasImage,
+        canvasImages: { canvas_mode: defaultCanvasImage, enable_new_canvas: canvasComparison },
         // 空间插件配置保存二次确认弹窗
         pluginSaveConfirmVisible: false,
       };
