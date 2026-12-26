@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+timeout_skip = ContextVar("timeout_skip", default=None)
 _SUPPRESSED_NODE_FAILURES = ContextVar("suppressed_node_failures", default=frozenset())
 
 
