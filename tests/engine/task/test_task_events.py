@@ -283,6 +283,8 @@ def test_child_start_rechecks_process(child):
     assert not operation._child_start_result().result
     Process.objects.filter(root_pipeline_id="child").update(current_node_id="first")
     assert operation._child_start_result().result
+    Process.objects.filter(root_pipeline_id="child").delete()
+    assert operation._child_start_result() is None
 
 
 def test_s1_preview_and_old_plan(mocker):
@@ -303,6 +305,17 @@ def test_s1_preview_and_old_plan(mocker):
     _, error = recovery_runner.apply_plan(plan._replace(blockers=[]), recovery.DiagnosticRecovery.TRIGGER_AUTO)
     assert "S1" in error
     dispatch.assert_not_called()
+
+    # 非 S1 仍按原计划派发。运行时原生支持保护时，应用层无需再包装。
+    other = SimpleNamespace(status=case.status, stuck_type=recovery.CALLBACK_DISPATCH_LOST)
+    callback_plan = plan._replace(case=other, message={"kind": "callback"}, blockers=[])
+    _, error = recovery_runner.apply_plan(callback_plan, recovery.DiagnosticRecovery.TRIGGER_AUTO)
+    assert not error
+    dispatch.assert_called_once()
+    assert dispatch.call_args.args[0] == callback_plan.message
+    mocker.patch.object(recovery, "BLOCKER_S1_COMPLETION", "native", create=True)
+    restrict_s1_replay()
+    assert recovery.plan_replay is plan_func
 
 
 def test_same_parent_version_retry_and_reconcile(child, mocker):
@@ -1064,3 +1077,154 @@ def test_retry_budget_changed_after_acceptance_is_not_incremented_twice(child, m
     strategy.refresh_from_db()
     run.assert_called_once()
     assert event.status == event.REVIEW and strategy.retry_times == 1
+
+
+def test_plugin_uses_current_event_outcome_instead_of_delayed_payload(child, mocker):
+    from pipeline.core.data.base import DataObject
+
+    from bkflow.pipeline_plugins.components.collections.subcanvas_plugin.v1_0_0 import (
+        SubcanvasPluginService,
+    )
+
+    event, _ = register_event(child, complete(child), TaskNodeEvent.ACCEPTED)
+    service = SubcanvasPluginService()
+    service.setup_runtime_attrs(id="p", version="pv")
+    service.logger = mocker.Mock()
+    mocker.patch.object(service.runtime, "get_node", return_value=mocker.Mock(loop_enabled=False))
+    mocker.patch.object(service.runtime, "get_data_outputs", return_value={"answer": "answer"})
+    data = DataObject(inputs={}, outputs={"task_id": child.pk})
+    payload = {"task_event_id": event.pk, "task_success": False}
+    assert service.plugin_schedule(data, DataObject(inputs={}), payload)
+    assert service.is_schedule_finished()
+    assert data.get_one_of_outputs("answer") == 42
+
+
+def test_source_changes_while_waiting_for_callback_lock(child, mocker):
+    event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
+
+    @contextmanager
+    def lock(*args, **kwargs):
+        State.objects.filter(node_id="child").update(version="next")
+        yield True, None
+
+    mocker.patch("bkflow.task.domains.callback.redis_lock", lock)
+    callback = mocker.patch("bamboo_engine.api.callback")
+    assert not consume(event)
+    assert event.status == event.REVIEW and "来源已失效" in event.reason
+    callback.assert_not_called()
+
+
+def test_missing_schedule_before_receipt_allows_safe_redelivery(child, mocker):
+    ready_parent()
+    event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
+    callback = mocker.patch(
+        "bamboo_engine.api.callback",
+        side_effect=[EngineAPIResult(False, "missing", exc=Schedule.DoesNotExist()), EngineAPIResult(True, "ok")],
+    )
+    assert not consume(event)
+    assert event.status == event.PENDING
+    assert consume(event)
+    assert callback.call_count == 2
+
+
+def test_legacy_failure_cannot_override_existing_parent_failure(child, mocker):
+    State.objects.filter(node_id="p").update(name=states.FAILED)
+    for node_id in ("left", "right"):
+        State.objects.create(root_id="child", node_id=node_id, name=states.FAILED, version="1")
+    task_callback(child.pk, task_success=False)
+    event = TaskNodeEvent.objects.get()
+    callback = mocker.patch("bamboo_engine.api.callback")
+    assert not consume(event)
+    assert event.status == event.REVIEW and "保留原错误" in event.reason
+    callback.assert_not_called()
+    TaskInstance.objects.filter(pk=child.pk).update(is_revoked=True)
+    assert not event.is_current()
+
+
+@pytest.mark.parametrize("situation", ["no_root", "recent", "parent_changed", "debug", "retry_pending"])
+def test_scan_does_not_race_existing_decision(child, situation):
+    source = State.objects.create(root_id="child", node_id="c", name=states.FAILED, version="v1")
+    if situation == "no_root":
+        State.objects.filter(node_id="child").delete()
+    elif situation == "recent":
+        State.objects.filter(pk=source.pk).update(archived_time=timezone.now())
+    elif situation == "parent_changed":
+        State.objects.filter(node_id="p").update(version="new")
+    elif situation == "debug":
+        TaskInstance.objects.filter(pk=child.pk).update(create_method="DEBUG")
+    else:
+        State.objects.filter(pk=source.pk).update(archived_time=timezone.now() - timedelta(minutes=1))
+        AutoRetryNodeStrategy.objects.create(taskflow_id=child.id, root_pipeline_id="child", node_id="c", interval=120)
+    reconcile_events()
+    if situation == "debug":
+        assert TaskNodeEvent.objects.get().status == TaskNodeEvent.REVIEW
+    else:
+        assert not TaskNodeEvent.objects.exists()
+    task_callback.apply_async.assert_not_called()
+
+
+def test_reconcile_continues_after_broken_relation_and_empty_batch(child, mocker):
+    TaskFlowRelation.objects.create(task_id=child.pk + 1, parent_task_id=1, root_task_id=1)
+    review = mocker.patch("bkflow.task.domains.callback.reconcile_child", side_effect=[ValueError, None])
+    reconcile_events()
+    assert [call.args[0] for call in review.call_args_list] == [child.pk, child.pk + 1]
+    TaskFlowRelation.objects.all().delete()
+    reconcile_events()
+    assert review.call_count == 2
+
+
+def test_retry_rechecks_source_after_manual_operation(child, mocker):
+    AutoRetryNodeStrategy.objects.create(taskflow_id=child.pk, root_pipeline_id="child", node_id="c")
+    source = State.objects.create(node_id="c", root_id="child", name=states.FAILED, version="v1")
+    event, _ = register_event(child, source, TaskNodeEvent.AUTO)
+
+    def ready(node_id):
+        State.objects.filter(node_id=node_id).update(name=states.RUNNING, version="v2")
+        return True
+
+    mocker.patch("bkflow.task.celery.tasks._ensure_node_can_retry", side_effect=ready)
+    retry = mocker.patch("bkflow.task.celery.tasks.TaskNodeOperation.retry")
+    auto_retry_node(event_id=event.pk)
+    event.refresh_from_db()
+    assert event.status == event.STALE
+    TaskInstance.objects.filter(pk=child.pk).update(instance_id="another")
+    State.objects.filter(pk=source.pk).update(name=states.FAILED)
+    auto_retry_node(child.pk, "child", "c", 0)
+    retry.assert_not_called()
+
+
+@pytest.mark.parametrize("situation", ["missing_relation", "no_failure", "changed", "restore_error", "finished_parent"])
+def test_child_operation_keeps_engine_result_when_recovery_is_unsafe(child, mocker, situation):
+    if situation != "no_failure":
+        State.objects.create(root_id="child", node_id="c", name=states.FAILED, version="v1")
+    if situation == "missing_relation":
+        TaskFlowRelation.objects.filter(task_id=child.pk).delete()
+    elif situation == "restore_error":
+        mocker.patch.object(child, "change_parent_task_node_state_to_running", side_effect=TimeoutError)
+    elif situation == "finished_parent":
+        TaskInstance.objects.filter(instance_id="parent").update(is_finished=True)
+
+    def operate(**kwargs):
+        State.objects.filter(node_id="c").update(name=states.RUNNING, version="v2")
+        return EngineAPIResult(situation != "changed", "response")
+
+    mocker.patch("bamboo_engine.api.get_data", return_value=EngineAPIResult(True, "ok"))
+    call = mocker.patch("bamboo_engine.api.retry_node", side_effect=operate)
+    result = TaskNodeOperation(child, "c").retry(operator="operator")
+    call.assert_called_once()
+    assert result.result == (situation != "changed")
+    if situation in ("missing_relation", "no_failure"):
+        assert not TaskNodeEvent.objects.exists()
+    else:
+        event = TaskNodeEvent.objects.get()
+        expected = {"restore_error": event.OPERATING, "changed": event.REVIEW}
+        assert event.status == expected.get(situation, event.ACCEPTED)
+
+
+def test_missing_failure_signal_can_be_recovered_by_scan(child):
+    fail_signal("v1")
+    assert not TaskNodeEvent.objects.exists()
+    State.objects.create(root_id="child", node_id="c", name=states.FAILED, version="v1")
+    reconcile_events()
+    assert TaskNodeEvent.objects.get().status == TaskNodeEvent.PENDING
+    task_callback.apply_async.assert_called_once()
