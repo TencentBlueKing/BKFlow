@@ -335,7 +335,8 @@ class TaskOperation:
 
     def __init__(self, task_instance: TaskInstance, queue: str = None, *args, **kwargs):
         self.task_instance = task_instance
-        self.queue = queue
+        # ERI 用空字符串表示无后缀的执行和调度队列，进程表禁止写入 NULL。
+        self.queue = queue or ""
 
     def _revoke_debug_descendants(self, operator: str, node_id: str = None):
         """撤销 DEBUG 根任务创建的子画布/子流程任务，最深层子任务优先。"""
@@ -798,6 +799,7 @@ def restore_parent_after_acceptance(operation):
     def wrapper(self, *args, **kwargs):
         from bkflow.task.domains.callback import (
             CHILD_TYPES,
+            event_module,
             finish_event,
             parent_snapshot,
         )
@@ -821,7 +823,7 @@ def restore_parent_after_acceptance(operation):
             version=source.version,
             state=operation.__name__.lstrip("_"),
             archived=uuid4().hex,
-            module=settings.BKFLOW_MODULE.code,
+            module=event_module(),
             parent=snapshot,
             status=TaskNodeEvent.OPERATING,
             next_check=timezone.now() + timedelta(minutes=5),

@@ -76,7 +76,7 @@ def child(mocker):
     )
     State.objects.create(node_id="p", root_id="parent", version="pv", name=states.RUNNING)
     State.objects.create(node_id="child", root_id="child", version="cv", name=states.RUNNING)
-    Process.objects.create(root_pipeline_id="child", priority=1, queue=settings.BKFLOW_MODULE.code)
+    Process.objects.create(root_pipeline_id="child", priority=1, queue=settings.BKFLOW_MODULE.code or "")
     return task
 
 
@@ -388,6 +388,26 @@ def test_late_failure_does_not_finish_schedule(child, service_name):
     assert not service.is_schedule_finished()
     assert ServiceWrapper(service).schedule_type() == ScheduleType.MULTIPLE_CALLBACK
     assert data.get_one_of_outputs("ex_data") is None
+
+
+@pytest.mark.parametrize("code, suffix", [(None, "None"), ("", ""), ("default", "default"), ("lts", "lts")])
+def test_child_routing_with_legacy_queues(child, monkeypatch, code, suffix):
+    """子进程按 ERI 队列筛选，存量回调和补投沿用本模块消息后缀。"""
+    monkeypatch.setattr(settings.BKFLOW_MODULE, "code", code)
+    process = Process.objects.filter(root_pipeline_id=child.instance_id)
+    process.update(queue="other")
+    complete(child)
+    task_callback(child.id, task_success=True)
+    assert not TaskNodeEvent.objects.exists()
+
+    process.update(queue=code or "")
+    task_callback(child.id, task_success=True)
+    event = TaskNodeEvent.objects.get()
+    assert event.module == suffix
+    reconcile_events()
+    assert task_callback.apply_async.call_count == 2
+    for call in task_callback.apply_async.call_args_list:
+        assert call.kwargs["queue"] == call.kwargs["routing_key"] == f"task_callback_{suffix}"
 
 
 def test_reconcile_rotates_and_respects_module(child, mocker):
@@ -711,7 +731,7 @@ def test_child_result_outlives_operation_worker(child, mocker):
         version="v1",
         state="retry",
         archived="request",
-        module=settings.BKFLOW_MODULE.code,
+        module=event.module,
         status=TaskNodeEvent.OPERATING,
         next_check=timezone.now() + timedelta(minutes=5),
     )

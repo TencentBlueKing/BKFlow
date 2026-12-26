@@ -36,6 +36,11 @@ logger = logging.getLogger("root")
 CHILD_TYPES = (TaskTriggerMethod.subprocess.name, TaskTriggerMethod.sub_canvas.name)
 
 
+def event_module():
+    """沿用 BKFlow 消息队列的字符串后缀，未设置模块时旧队列后缀为 None。"""
+    return str(settings.BKFLOW_MODULE.code)
+
+
 def parent_snapshot(task_id):
     """保存父版本，关系冲突时不能任选一条。"""
     try:
@@ -85,7 +90,7 @@ def register_event(task, source, status, delay=0, reason=""):
         state=source.name,
         archived=str(source.archived_time),
         defaults={
-            "module": settings.BKFLOW_MODULE.code,
+            "module": event_module(),
             "status": status,
             "parent": parent,
             "reason": reason,
@@ -145,9 +150,7 @@ def postpone(event, status, reason, waiting_for_previous=False):
 def claim_event(event_id, expected, active):
     """条件认领防止周期任务与队列重复消费，执行中退出只转待查。"""
     now = timezone.now()
-    due = TaskNodeEvent.objects.filter(
-        pk=event_id, module=settings.BKFLOW_MODULE.code, status=expected, next_check__lte=now
-    )
+    due = TaskNodeEvent.objects.filter(pk=event_id, module=event_module(), status=expected, next_check__lte=now)
     with transaction.atomic():
         if active == TaskNodeEvent.SENDING:
             # 回调可能慢于 Redis 锁的租期。按子任务串行认领，事务在调用引擎前结束。
@@ -330,7 +333,7 @@ LEGACY_REVIEW = "存量事件等待原队列消息"
 def resume_legacy_event(event, status):
     """只有扫描时缺少原消息的记录可接续，已提交或结果未知的事件不得重放。"""
     changed = TaskNodeEvent.objects.filter(
-        pk=event.pk, module=settings.BKFLOW_MODULE.code, status=TaskNodeEvent.REVIEW, reason=LEGACY_REVIEW
+        pk=event.pk, module=event_module(), status=TaskNodeEvent.REVIEW, reason=LEGACY_REVIEW
     ).update(status=status, reason="", next_check=timezone.now())
     if changed:
         event.refresh_from_db()
@@ -347,7 +350,7 @@ def reconcile_child(task_id, success=None):
     if (
         not task
         or not Process.objects.filter(
-            root_pipeline_id=task.instance_id, parent_id=-1, queue=settings.BKFLOW_MODULE.code
+            root_pipeline_id=task.instance_id, parent_id=-1, queue=settings.BKFLOW_MODULE.code or ""
         ).exists()
     ):
         return
@@ -432,7 +435,7 @@ def reconcile_events(batch=100):
     """按时间重投未认领事件，固定本轮关系上界避免新增任务挤占旧任务。"""
     from django.core.cache import cache
 
-    module = settings.BKFLOW_MODULE.code
+    module = event_module()
     now = timezone.now()
     due = TaskNodeEvent.objects.filter(module=module, next_check__lte=now).order_by("next_check", "pk")[:batch]
     for event in due:
