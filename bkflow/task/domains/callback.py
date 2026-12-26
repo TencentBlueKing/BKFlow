@@ -29,7 +29,12 @@ from pipeline.eri.models import ExecutionData, Schedule, State
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 from bkflow.constants import TaskTriggerMethod
-from bkflow.task.models import TaskFlowRelation, TaskInstance, TaskNodeEvent
+from bkflow.task.models import (
+    ChildReviewCursor,
+    TaskFlowRelation,
+    TaskInstance,
+    TaskNodeEvent,
+)
 from bkflow.utils.redis_lock import redis_lock
 
 logger = logging.getLogger("root")
@@ -433,8 +438,6 @@ def _reconcile_source(task, source, success):
 
 def reconcile_events(batch=100):
     """按时间重投未认领事件，固定本轮关系上界避免新增任务挤占旧任务。"""
-    from django.core.cache import cache
-
     module = event_module()
     now = timezone.now()
     due = TaskNodeEvent.objects.filter(module=module, next_check__lte=now).order_by("next_check", "pk")[:batch]
@@ -446,21 +449,28 @@ def reconcile_events(batch=100):
             # 将本批移到其余已到期记录之后，避免队列持续不可用时饿死后续事件。
             enqueue_event(event)
 
-    key = f"bkflow:child-review:{module}"
-    cursor, upper = cache.get(key) or (0, TaskFlowRelation.objects.order_by("-id").values_list("id", flat=True).first())
-    if not upper:
-        return
-    rows = list(
-        TaskFlowRelation.objects.filter(pk__gt=cursor, pk__lte=upper)
-        .order_by("id")
-        .values_list("id", "task_id")[:batch]
-    )
-    for _, task_id in rows:
+    for task_id in _next_child_batch(module, batch):
         try:
             reconcile_child(task_id)
         except Exception:
             logger.exception("子任务复核失败 task=%s", task_id)
+
+
+@transaction.atomic
+def _next_child_batch(module, batch):
+    # 只在划分批次时持锁。进程中途退出的记录会在下一轮重新扫描。
+    cursor, _ = ChildReviewCursor.objects.select_for_update().get_or_create(module=module)
+    upper = cursor.upper_id or TaskFlowRelation.objects.order_by("-id").values_list("id", flat=True).first()
+    if not upper:
+        return []
+    rows = list(
+        TaskFlowRelation.objects.filter(pk__gt=cursor.last_id, pk__lte=upper)
+        .order_by("id")
+        .values_list("id", "task_id")[:batch]
+    )
     if rows and rows[-1][0] < upper:
-        cache.set(key, (rows[-1][0], upper), timeout=None)
+        cursor.last_id, cursor.upper_id = rows[-1][0], upper
     else:
-        cache.delete(key)
+        cursor.last_id, cursor.upper_id = 0, 0
+    cursor.save(update_fields=["last_id", "upper_id"])
+    return [task_id for _, task_id in rows]

@@ -668,6 +668,17 @@ class TaskFlowRelation(models.Model):
         verbose_name = verbose_name_plural = _("任务关系")
 
 
+class ChildReviewCursor(models.Model):
+    """按引擎模块保存子任务扫描进度，跨 worker 共享本轮上界。"""
+
+    module = models.CharField(max_length=128, primary_key=True)
+    last_id = models.BigIntegerField(default=0)
+    upper_id = models.BigIntegerField(default=0)
+
+    class Meta:
+        app_label = "task"
+
+
 class TaskNodeEvent(models.Model):
     """旧引擎的失败决策和子任务回调。父节点恢复后版本不变，以归档时间区分再次失败。"""
 

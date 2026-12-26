@@ -410,11 +410,9 @@ def test_child_routing_with_legacy_queues(child, monkeypatch, code, suffix):
         assert call.kwargs["queue"] == call.kwargs["routing_key"] == f"task_callback_{suffix}"
 
 
-def test_reconcile_rotates_and_respects_module(child, mocker):
+def test_reconcile_rotates_and_respects_module(child, mocker, monkeypatch):
     """持续新增关系仍能轮到旧任务，其他模块不接手。"""
-    from django.core.cache import cache
-
-    cache.delete(f"bkflow:child-review:{settings.BKFLOW_MODULE.code}")
+    mocker.patch("django.core.cache.cache.get", return_value=None)
     relation = TaskFlowRelation.objects.get(task_id=child.id)
     relation.pk = None
     relation.task_id = child.id + 1
@@ -426,10 +424,45 @@ def test_reconcile_rotates_and_respects_module(child, mocker):
     relation.save()
     reconcile_events(batch=1)
     assert [call.args[0] for call in seen.call_args_list] == [child.id, child.id + 1]
+    reconcile_events(batch=1)
+    with monkeypatch.context() as context:
+        context.setattr(settings.BKFLOW_MODULE, "code", "another")
+        reconcile_events(batch=1)
+    reconcile_events(batch=1)
+    assert [call.args[0] for call in seen.call_args_list[2:]] == [child.id, child.id, child.id + 1]
     event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
     TaskNodeEvent.objects.filter(pk=event.pk).update(module="other")
     assert not consume(event)
     assert event.status == event.PENDING
+
+
+def test_concurrent_scanners_share_module_progress(child):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django.db import connection, connections
+
+    from bkflow.task.domains.callback import _next_child_batch
+
+    if not connection.features.has_select_for_update:
+        pytest.skip("requires row locking")
+    relation = TaskFlowRelation.objects.get(task_id=child.id)
+    relation.pk = None
+    relation.task_id = child.id + 1
+    relation.save()
+    barrier = Barrier(2, timeout=10)
+
+    def scan():
+        try:
+            barrier.wait()
+            return _next_child_batch("parallel", 1)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(scan) for _ in range(2)]
+        assert sorted(result.result(timeout=15) for result in results) == [[child.id], [child.id + 1]]
+    assert _next_child_batch("parallel", 1) == [child.id]
 
 
 def test_late_start_completion_cannot_create_second_child(child, mocker):
