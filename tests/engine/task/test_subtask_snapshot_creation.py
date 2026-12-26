@@ -205,3 +205,63 @@ def test_relation_failure_rolls_back_subtask_and_snapshots(subtask_context, mock
         create_child(subtask_context, {"code": "sleep_timer", "version": "v1.0.0", "data": {}})
 
     assert task_record_counts() == before
+
+
+def test_same_execution_reuses_child_and_new_version_creates_another(subtask_context, mocker):
+    """已有关系时复用同一任务，待查启动和存量冲突不得再次创建。"""
+    component = {"code": "sleep_timer", "version": "v1.0.0", "data": {}}
+    original = create_child(subtask_context, component)
+    before = task_record_counts()
+    with pytest.raises(ValidationError, match="启动结果待核查"):
+        create_child(subtask_context, component)
+    relation = TaskFlowRelation.objects.get(task_id=original.pk)
+    TaskInstance.objects.filter(pk=original.pk).update(is_started=True)
+    relation.extra_info.pop("event_tracking")
+    relation.save()
+    child = create_child(subtask_context, component)
+    assert child.pk == original.pk
+    data = mocker.Mock()
+    assert not subtask_context[0]._resume_subtask(child, data)
+    relation.refresh_from_db()
+    assert relation.extra_info["start_unconfirmed"] == "preparing"
+    with pytest.raises(ValidationError, match="启动结果待核查"):
+        create_child(subtask_context, component)
+    assert task_record_counts() == before
+    service, parent, _ = subtask_context
+    service.version = "new-attempt"
+    second = create_child(subtask_context, component)
+    assert second.pk != original.pk
+    relation.extra_info["node_version"] = service.version
+    relation.save()
+    with pytest.raises(ValidationError, match="多个子任务"):
+        create_child(subtask_context, component)
+    assert TaskFlowRelation.objects.filter(parent_task_id=parent.id).count() == 2
+
+
+def test_concurrent_reentry_creates_one_child(subtask_context):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django.db import connections
+
+    if not connection.features.has_select_for_update:
+        pytest.skip("requires row locking")
+    barrier = Barrier(2, timeout=10)
+
+    def attempt():
+        try:
+            barrier.wait()
+            child = create_child(subtask_context, {"code": "sleep_timer", "version": "v1.0.0", "data": {}})
+            return child.pk
+        except ValidationError as exc:
+            assert "启动结果待核查" in str(exc)
+            return None
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(attempt) for _ in range(2)]
+        ids = [future.result(timeout=15) for future in requests]
+    assert ids.count(None) == 1
+    assert TaskFlowRelation.objects.get().task_id in ids
+    assert task_record_counts() == (2, 1, 1, 2, 2)

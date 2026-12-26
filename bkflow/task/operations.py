@@ -22,9 +22,10 @@ import logging
 import traceback
 from contextlib import nullcontext
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, List, Optional
+from uuid import uuid4
 
 from bamboo_engine import api as bamboo_engine_api
 from bamboo_engine import exceptions as bamboo_engine_exceptions
@@ -32,7 +33,7 @@ from bamboo_engine import exceptions as bamboo_exceptions
 from bamboo_engine import states as bamboo_engine_states
 from bamboo_engine.api import EngineAPIResult
 from bamboo_engine.context import Context
-from bamboo_engine.eri import ContextValue, ContextValueType, ScheduleType
+from bamboo_engine.eri import ContextValue, ContextValueType, NodeType, ScheduleType
 from bamboo_engine.template import Template
 from django.conf import settings
 from django.db import transaction
@@ -41,7 +42,9 @@ from pipeline.component_framework.library import ComponentLibrary
 from pipeline.engine.utils import calculate_elapsed_time
 from pipeline.eri.imp.serializer import SerializerMixin
 from pipeline.eri.models import ExecutionData as DBExecutionData
+from pipeline.eri.models import Process
 from pipeline.eri.models import Schedule as DBSchedule
+from pipeline.eri.models import State
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.parser.context import get_pipeline_context
 from pydantic import BaseModel, validator
@@ -69,7 +72,12 @@ from bkflow.plugin.services.open_plugin_detect import (
     needs_start_validation,
 )
 from bkflow.task.context import SystemObject
-from bkflow.task.models import OpenPluginRunCallbackRef, TaskFlowRelation, TaskInstance
+from bkflow.task.models import (
+    OpenPluginRunCallbackRef,
+    TaskFlowRelation,
+    TaskInstance,
+    TaskNodeEvent,
+)
 from bkflow.task.open_plugin_callback import (
     callback_token_digest,
     parse_open_plugin_callback_token,
@@ -405,6 +413,28 @@ class TaskOperation:
         if not result.get("result"):
             raise ValidationError(result.get("message") or "开放插件启动预检失败")
 
+    def _child_start_result(self, *, reentered=False):
+        """4.0.8 创建根进程与首次派发分离，已准备的子任务不能重建。"""
+        if self.task_instance.trigger_method not in (
+            TaskTriggerMethod.subprocess.name,
+            TaskTriggerMethod.sub_canvas.name,
+        ):
+            return None
+        root = self.task_instance.instance_id
+        process = Process.objects.filter(root_pipeline_id=root, parent_id=-1).first()
+        if not process and not reentered:
+            return None
+        if process and (process.current_node_id or State.objects.filter(root_id=root).exclude(node_id=root).exists()):
+            return OperationResult(result=True, message="子任务已开始执行")
+        # is_started 在引擎准备前已置位。重入时还没有根进程，也不能据此认定原任务已成功启动。
+        process_id = process.pk if process else "preparing"
+        with transaction.atomic():
+            relation = TaskFlowRelation.objects.select_for_update().get(task_id=self.task_instance.id)
+            relation.extra_info = {**relation.extra_info, "start_unconfirmed": process_id}
+            relation.save(update_fields=["extra_info"])
+        logger.error("子任务首次派发结果未知 task=%s process=%s", self.task_instance.id, process_id)
+        return OperationResult(result=False, message=f"子任务[{self.task_instance.id}]首次派发结果未知，请核查原实例")
+
     @trace_task_operation("start")
     @record_operation(RecordType.task.name, TaskOperationType.start.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
@@ -473,6 +503,9 @@ class TaskOperation:
             )
         except Exception as e:
             logger.exception(f"run pipeline failed: {e}")
+            existing = self._child_start_result()
+            if existing is not None:
+                return existing
             TaskInstance.objects.filter(id=self.task_instance.id, is_started=True).update(
                 start_time=None,
                 is_started=False,
@@ -481,6 +514,9 @@ class TaskOperation:
             raise
 
         if not result.result:
+            existing = self._child_start_result()
+            if existing is not None:
+                return existing
             TaskInstance.objects.filter(id=self.task_instance.id, is_started=True).update(
                 start_time=None,
                 is_started=False,
@@ -755,6 +791,57 @@ class TaskOperation:
         )
 
 
+def restore_parent_after_acceptance(operation):
+    """手工、超时和自动重试走同一入口。引擎已受理时父链异常不能改写操作结果。"""
+
+    @functools.wraps(operation)
+    def wrapper(self, *args, **kwargs):
+        from bkflow.task.domains.callback import (
+            CHILD_TYPES,
+            finish_event,
+            parent_snapshot,
+        )
+
+        task = self.task_instance
+        if task.trigger_method not in CHILD_TYPES:
+            return operation(self, *args, **kwargs)
+        snapshot = parent_snapshot(task.id)
+        if not snapshot:
+            logger.error("子操作缺少唯一父关系 task=%s", task.pk)
+            return operation(self, *args, **kwargs)
+        source = State.objects.filter(
+            node_id=self.node_id, root_id=task.instance_id, name=bamboo_engine_states.FAILED
+        ).first()
+        if not source:
+            return operation(self, *args, **kwargs)
+        # 同一失败允许拒绝后再次人工操作，以请求 ID 区分，父结果在操作结束后再交接。
+        request = TaskNodeEvent.objects.create(
+            task_id=task.pk,
+            node_id=self.node_id,
+            version=source.version,
+            state=operation.__name__.lstrip("_"),
+            archived=uuid4().hex,
+            module=settings.BKFLOW_MODULE.code,
+            parent=snapshot,
+            status=TaskNodeEvent.OPERATING,
+            next_check=timezone.now() + timedelta(minutes=5),
+        )
+        result = operation(self, *args, **kwargs)
+        try:
+            if result.result:
+                task.change_parent_task_node_state_to_running(snapshot)
+                finish_event(request, TaskNodeEvent.ACCEPTED)
+            elif State.objects.filter(pk=source.pk, version=source.version, name=source.name).exists():
+                finish_event(request, TaskNodeEvent.REJECTED, result.message)
+            else:
+                finish_event(request, TaskNodeEvent.REVIEW, "子操作未确认，原失败状态已变化")
+        except Exception:
+            logger.exception("子操作结果或父链恢复待查 event=%s", request.pk)
+        return result
+
+    return wrapper
+
+
 class TaskNodeOperation:
     def __init__(self, task_instance: TaskInstance, node_id: str, *args, **kwargs):
         self.task_instance = task_instance
@@ -763,11 +850,25 @@ class TaskNodeOperation:
 
     @trace_task_operation("retry", operation_type="task_node")
     @record_operation(RecordType.task_node.name, TaskOperationType.retry.name, TaskOperationSource.app.name)
+    @restore_parent_after_acceptance
     @uniform_task_operation_result
     def retry(self, operator: str, *args, **kwargs) -> OperationResult:
         api_result = bamboo_engine_api.get_data(runtime=self.runtime, node_id=self.node_id)
         if not api_result.result:
             return api_result
+        # 首次派发断连后根进程已存在，重试父插件会重复创建子任务。
+        unconfirmed = TaskFlowRelation.objects.filter(
+            parent_task_id=self.task_instance.id,
+            extra_info__node_id=self.node_id,
+            extra_info__start_unconfirmed__isnull=False,
+        )
+        if unconfirmed.exists():
+            # 即使原实例迟到成功，也只允许核对原结果。后续循环的新版本不受旧记录影响。
+            version = self.runtime.get_state(self.node_id).version
+            child_ids = unconfirmed.filter(extra_info__node_version=version).values_list("task_id", flat=True)
+            child = TaskInstance.objects.filter(pk__in=child_ids, is_revoked=False).first()
+            if child:
+                return OperationResult(result=False, message=f"请先核查子任务[{child.id}]的启动结果")
         loop_retry = kwargs.get("loop", False)
         return bamboo_engine_api.retry_node(
             runtime=self.runtime, node_id=self.node_id, data=kwargs.get("inputs") or None, loop_retry=loop_retry
@@ -775,6 +876,7 @@ class TaskNodeOperation:
 
     @trace_task_operation("skip", operation_type="task_node")
     @record_operation(RecordType.task_node.name, TaskOperationType.skip.name, TaskOperationSource.app.name)
+    @restore_parent_after_acceptance
     @uniform_task_operation_result
     def skip(self, operator: str, *args, **kwargs) -> OperationResult:
         loop_skip = kwargs.get("loop", False)
@@ -868,6 +970,7 @@ class TaskNodeOperation:
 
     @trace_task_operation("skip_exg", operation_type="task_node")
     @record_operation(RecordType.task_node.name, TaskOperationType.skip_exg.name, TaskOperationSource.app.name)
+    @restore_parent_after_acceptance
     @uniform_task_operation_result
     def skip_exg(self, operator: str, *args, **kwargs) -> OperationResult:
         return bamboo_engine_api.skip_exclusive_gateway(
@@ -875,14 +978,30 @@ class TaskNodeOperation:
         )
 
     @trace_task_operation("skip_cpg", operation_type="task_node")
-    @record_operation(RecordType.task_node.name, TaskOperationType.skip_cpg.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def skip_cpg(self, operator: str, *args, **kwargs) -> OperationResult:
+        flow_ids = kwargs.get("flow_ids")
+        converge_id = kwargs.get("converge_gateway_id")
+        if not isinstance(flow_ids, list) or not flow_ids or not all(isinstance(i, str) and i for i in flow_ids):
+            return OperationResult(result=False, message="请选择非空的条件并行分支列表")
+        node = self.runtime.get_node(self.node_id)
+        if (
+            node.type != NodeType.ConditionalParallelGateway
+            or not converge_id
+            or converge_id != node.converge_gateway_id
+            or len(set(flow_ids)) != len(flow_ids)
+            or not set(flow_ids).issubset(node.targets)
+        ):
+            return OperationResult(result=False, message="条件并行分支重复或与实例网关定义不符")
+        return self._skip_cpg(operator=operator, flow_ids=flow_ids, converge_gateway_id=converge_id)
+
+    @record_operation(RecordType.task_node.name, TaskOperationType.skip_cpg.name, TaskOperationSource.app.name)
+    @restore_parent_after_acceptance
+    @uniform_task_operation_result
+    def _skip_cpg(self, operator, flow_ids, converge_gateway_id):
+        """引擎在前置钩子前复核失败状态与休眠进程。"""
         return bamboo_engine_api.skip_conditional_parallel_gateway(
-            runtime=self.runtime,
-            node_id=self.node_id,
-            flow_ids=kwargs["flow_ids"],
-            converge_gateway_id=kwargs["converge_gateway_id"],
+            runtime=self.runtime, node_id=self.node_id, flow_ids=flow_ids, converge_gateway_id=converge_gateway_id
         )
 
     @trace_task_operation("forced_fail", operation_type="task_node")

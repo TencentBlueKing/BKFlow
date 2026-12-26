@@ -146,151 +146,30 @@ class TestAutoRetryNode:
         """每个测试方法执行前的设置"""
         self.pipeline_tree = build_default_pipeline_tree()
 
-    @patch("bkflow.task.celery.tasks.settings.redis_inst", create=True)
-    @patch("bkflow.task.celery.tasks._ensure_node_can_retry")
-    @patch("bkflow.task.celery.tasks.TaskNodeOperation")
-    def test_auto_retry_node_success(self, mock_node_operation, mock_ensure_retry, mock_redis):
-        """测试自动重试节点成功"""
-        from redis.client import Redis
+    @pytest.mark.parametrize("accepted", [True, False])
+    def test_legacy_retry_counts_only_accepted(self, mocker, accepted):
+        """旧消息重复投递和明确拒绝均不能多计次数。"""
+        from pipeline.eri.models import State
 
-        # 创建任务实例
-        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
-        node_id = "node_1"
-        retry_times = 0
-
-        # Mock redis - 需要是 Redis 实例以通过 redis_inst_check 装饰器
-        mock_redis_instance = MagicMock(spec=Redis)
-        mock_redis_instance.set.return_value = True
-        mock_redis_instance.delete.return_value = True
-        mock_redis.__class__ = Redis  # 让 isinstance 检查通过
-        mock_redis.set = mock_redis_instance.set
-        mock_redis.delete = mock_redis_instance.delete
-
-        # Mock ensure_node_can_retry
-        mock_ensure_retry.return_value = True
-
-        # Mock TaskNodeOperation
-        mock_operation = MagicMock()
-        mock_operation.retry.return_value = OperationResult(result=True, message="success")
-        mock_node_operation.return_value = mock_operation
-
-        # 创建 AutoRetryNodeStrategy 记录
-        AutoRetryNodeStrategy.objects.create(
-            taskflow_id=task_instance.id,
-            root_pipeline_id=task_instance.instance_id,
-            node_id=node_id,
-            retry_times=retry_times,
+        task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
+        State.objects.create(node_id="node_1", root_id=task.instance_id, name="FAILED", version="v1")
+        strategy = AutoRetryNodeStrategy.objects.create(
+            taskflow_id=task.id, root_pipeline_id=task.instance_id, node_id="node_1"
         )
+        mocker.patch("bkflow.task.celery.tasks._ensure_node_can_retry", return_value=True)
+        retry = mocker.patch("bkflow.task.celery.tasks.TaskNodeOperation").return_value.retry
+        retry.return_value = OperationResult(result=accepted, message="test")
+        notify = mocker.patch("bkflow.task.signals.handlers.send_task_message.apply_async")
+        for _ in range(2):
+            auto_retry_node(task.id, task.instance_id, "node_1", 0)
+        retry.assert_called_once_with(operator="system", inputs={})
+        strategy.refresh_from_db()
+        assert strategy.retry_times == int(accepted)
+        assert notify.call_count == int(not accepted)
 
-        # 执行测试
-        auto_retry_node(task_instance.id, task_instance.instance_id, node_id, retry_times)
-
-        # 验证
-        mock_operation.retry.assert_called_once_with(operator="system", inputs={})
-        mock_redis_instance.delete.assert_called_once()
-
-        # 验证重试次数更新
-        strategy = AutoRetryNodeStrategy.objects.get(root_pipeline_id=task_instance.instance_id, node_id=node_id)
-        assert strategy.retry_times == retry_times + 1
-
-    @patch("bkflow.task.celery.tasks.settings.redis_inst", create=True)
-    def test_auto_retry_node_lock_failed(self, mock_redis):
-        """测试自动重试节点（获取锁失败）"""
-        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
-        node_id = "node_1"
-
-        # Mock redis - 锁获取失败
-        mock_redis.set.return_value = False
-
-        auto_retry_node(task_instance.id, task_instance.instance_id, node_id, 0)
-
-        # 验证没有调用 delete
-        mock_redis.delete.assert_not_called()
-
-    @patch("bkflow.task.celery.tasks.settings.redis_inst", create=True)
-    @patch("bkflow.task.celery.tasks._ensure_node_can_retry")
-    def test_auto_retry_node_ensure_timeout(self, mock_ensure_retry, mock_redis):
-        """测试自动重试节点（ensure_node_can_retry 超时）"""
-        from redis.client import Redis
-
-        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
-        node_id = "node_1"
-
-        # Mock redis - 需要是 Redis 实例以通过 redis_inst_check 装饰器
-        mock_redis_instance = MagicMock(spec=Redis)
-        mock_redis_instance.set.return_value = True
-        mock_redis_instance.delete.return_value = True
-        mock_redis.__class__ = Redis  # 让 isinstance 检查通过
-        mock_redis.set = mock_redis_instance.set
-        mock_redis.delete = mock_redis_instance.delete
-
-        mock_ensure_retry.return_value = False
-
-        # 创建 AutoRetryNodeStrategy 记录
-        AutoRetryNodeStrategy.objects.create(
-            taskflow_id=task_instance.id,
-            root_pipeline_id=task_instance.instance_id,
-            node_id=node_id,
-            retry_times=0,
-        )
-
-        auto_retry_node(task_instance.id, task_instance.instance_id, node_id, 0)
-
-        # 验证仍然会删除锁
-        mock_redis_instance.delete.assert_called_once()
-
-    @patch("bkflow.task.celery.tasks.settings.redis_inst", create=True)
-    @patch("bkflow.task.celery.tasks._ensure_node_can_retry")
-    def test_auto_retry_node_task_not_found(self, mock_ensure_retry, mock_redis):
-        """测试自动重试节点（任务不存在）"""
-        node_id = "node_1"
-        fake_task_id = 999999
-
-        mock_redis.set.return_value = True
-        mock_ensure_retry.return_value = True
-
-        auto_retry_node(fake_task_id, "fake_pipeline_id", node_id, 0)
-
-        # 验证没有报错，正常返回
-        mock_redis.delete.assert_not_called()
-
-    @patch("bkflow.task.celery.tasks.settings.redis_inst", create=True)
-    @patch("bkflow.task.celery.tasks._ensure_node_can_retry")
-    @patch("bkflow.task.celery.tasks.TaskNodeOperation")
-    def test_auto_retry_node_retry_failed(self, mock_node_operation, mock_ensure_retry, mock_redis):
-        """测试自动重试节点（重试失败）"""
-        from redis.client import Redis
-
-        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
-        node_id = "node_1"
-
-        # Mock redis - 需要是 Redis 实例以通过 redis_inst_check 装饰器
-        mock_redis_instance = MagicMock(spec=Redis)
-        mock_redis_instance.set.return_value = True
-        mock_redis_instance.delete.return_value = True
-        mock_redis.__class__ = Redis  # 让 isinstance 检查通过
-        mock_redis.set = mock_redis_instance.set
-        mock_redis.delete = mock_redis_instance.delete
-
-        mock_ensure_retry.return_value = True
-
-        # Mock 重试失败
-        mock_operation = MagicMock()
-        mock_operation.retry.return_value = OperationResult(result=False, message="retry failed")
-        mock_node_operation.return_value = mock_operation
-
-        AutoRetryNodeStrategy.objects.create(
-            taskflow_id=task_instance.id,
-            root_pipeline_id=task_instance.instance_id,
-            node_id=node_id,
-            retry_times=0,
-        )
-
-        auto_retry_node(task_instance.id, task_instance.instance_id, node_id, 0)
-
-        # 验证仍然会更新重试次数
-        strategy = AutoRetryNodeStrategy.objects.get(root_pipeline_id=task_instance.instance_id, node_id=node_id)
-        assert strategy.retry_times == 1
+    def test_auto_retry_node_task_not_found(self):
+        """已清理的任务忽略旧重试消息。"""
+        auto_retry_node(999999, "missing", "missing_node", 0)
 
     @patch("bkflow.task.celery.tasks.BambooDjangoRuntime")
     def test_ensure_node_can_retry_success(self, mock_runtime_class):
@@ -425,8 +304,7 @@ class TestDispatchTimeoutNodes:
     @patch("bkflow.task.celery.tasks.settings.BKFLOW_MODULE")
     def test_dispatch_timeout_nodes_success(self, mock_module, mock_apply_async):
         """测试分发超时节点成功"""
-        # 创建超时记录 - 使用单个下划线分隔的格式，因为代码使用 split("_") 分割
-        timeout_nodes = ["node1_v1", "node2_v2"]
+        timeout_nodes = ["node1_v1", None, "bad", "node_2_v2"]
         record = TimeoutNodesRecord.objects.create(timeout_nodes=json.dumps(timeout_nodes))
 
         mock_module.code = "test_module"
@@ -436,12 +314,22 @@ class TestDispatchTimeoutNodes:
         # 验证每个节点都被分发
         assert mock_apply_async.call_count == 2
 
-        # 验证调用参数 - 代码使用 split("_") 分割，所以 node1_v1 会被分割为 node1 和 v1
         calls = mock_apply_async.call_args_list
         assert calls[0][1]["kwargs"]["node_id"] == "node1"
         assert calls[0][1]["kwargs"]["version"] == "v1"
-        assert calls[1][1]["kwargs"]["node_id"] == "node2"
+        assert calls[1][1]["kwargs"]["node_id"] == "node_2"
         assert calls[1][1]["kwargs"]["version"] == "v2"
+
+    @patch("bkflow.task.celery.tasks.execute_node_timeout_strategy.apply_async")
+    @patch("bkflow.task.celery.tasks.settings.BKFLOW_MODULE")
+    def test_publish_failure_does_not_block_other_timeouts(self, mock_module, mock_apply_async):
+        record = TimeoutNodesRecord.objects.create(timeout_nodes=json.dumps(["one_v1", "next_node_v2"]))
+        mock_module.code = "test_module"
+        mock_apply_async.side_effect = [OSError("send failed"), None]
+        with pytest.raises(OSError):
+            dispatch_timeout_nodes(record.pk)
+        assert mock_apply_async.call_count == 2
+        assert mock_apply_async.call_args.kwargs["kwargs"] == {"node_id": "next_node", "version": "v2"}
 
     @patch("bkflow.task.celery.tasks.execute_node_timeout_strategy.apply_async")
     @patch("bkflow.task.celery.tasks.settings.BKFLOW_MODULE")

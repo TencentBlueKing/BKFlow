@@ -237,7 +237,10 @@ if env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.engine.value:
     PIPELINE_DIAGNOSTICS_RECOVERY_SETTLE_SECONDS = env.DIAGNOSTICS_RECOVERY_SETTLE_SECONDS
     PIPELINE_DIAGNOSTICS_RECOVERY_BATCH = env.DIAGNOSTICS_RECOVERY_BATCH
     PIPELINE_DIAGNOSTICS_RECOVERY_MODE = env.DIAGNOSTICS_RECOVERY_MODE
-    PIPELINE_DIAGNOSTICS_AUTO_REPLAY_TYPES = env.DIAGNOSTICS_AUTO_REPLAY_TYPES
+    # 异步 S1 尚缺本轮完成证据。保留预览，其余恢复类型按原配置执行。
+    PIPELINE_DIAGNOSTICS_AUTO_REPLAY_TYPES = [
+        kind for kind in env.DIAGNOSTICS_AUTO_REPLAY_TYPES if kind != "execute_dispatch_lost"
+    ]
     PIPELINE_DIAGNOSTICS_RECOVERY_SCOPE_RESOLVER = "bkflow.contrib.diagnostics.recovery_scope.in_recovery_scope"
     PIPELINE_DIAGNOSTICS_RECOVERY_MAX_ATTEMPTS = env.DIAGNOSTICS_RECOVERY_MAX_ATTEMPTS
     PIPELINE_DIAGNOSTICS_RECOVERY_MAX_PER_ROUND = env.DIAGNOSTICS_RECOVERY_MAX_PER_ROUND
@@ -297,6 +300,14 @@ if env.BKFLOW_MODULE_TYPE == BKFLOWModuleType.engine.value:
     CELERY_ROUTES.update(BKFLOW_CELERY_ROUTES)
 
     app.conf.beat_schedule = {
+        "reconcile_task_events": {
+            "task": "bkflow.task.celery.tasks.reconcile_task_events",
+            "schedule": timedelta(seconds=30),
+            "options": {
+                "queue": f"task_callback_{BKFLOW_MODULE.code}",
+                "routing_key": f"task_callback_{BKFLOW_MODULE.code}",
+            },
+        },
         "expired_task_cleaning": {
             "task": "bkflow.contrib.expired_cleaner.tasks.clean_task",
             "schedule": crontab(env.CLEAN_TASK_CRONTAB),

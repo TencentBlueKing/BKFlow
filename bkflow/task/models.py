@@ -33,6 +33,7 @@ from pipeline.contrib.periodic_task.djcelery.models import *  # noqa
 from pipeline.core.constants import PE
 from pipeline.engine.utils import calculate_elapsed_time
 from pipeline.eri.models import Schedule as DBSchedule
+from pipeline.eri.models import State as DBState
 from pipeline.eri.runtime import BambooDjangoRuntime
 from pipeline.models import CompressJSONField
 from pipeline.parser.utils import replace_all_id
@@ -42,7 +43,6 @@ from bkflow.constants import (
     MAX_LEN_OF_TASK_NAME,
     TaskOperationSource,
     TaskOperationType,
-    TaskTriggerMethod,
 )
 from bkflow.contrib.operation_record.models import BaseOperateRecord
 from bkflow.pipeline_plugins.components.collections.converter import (
@@ -88,7 +88,9 @@ class TaskExecutionSnapshot(CommonSnapshot):
 
 class TaskInstanceManager(models.Manager):
     def set_finished(self, instance_id: str):
-        self.filter(instance_id=instance_id).update(finish_time=timezone.now(), is_finished=True)
+        return self.filter(instance_id=instance_id, is_finished=False).update(
+            finish_time=timezone.now(), is_finished=True
+        )
 
     def set_revoked(self, instance_id: str):
         self.filter(instance_id=instance_id).update(finish_time=timezone.now(), is_revoked=True)
@@ -316,41 +318,46 @@ class TaskInstance(models.Model):
             "format": notify_config.get("notify_format") or {"title": "", "content": ""},
         }
 
-    def change_parent_task_node_state_to_running(self):
-        if self.trigger_method not in [
-            TaskTriggerMethod.subprocess.name,
-            TaskTriggerMethod.sub_canvas.name,
-        ]:
-            logger.info(
-                "taskflow[id=%s] is not child taskflow, cannot change parent task node state to running", self.id
-            )
+    def change_parent_task_node_state_to_running(self, snapshot=None):
+        """由近到远恢复属于该子任务的失败，保留并行分支、人工失败和新一轮错误。"""
+        from bkflow.task.domains.callback import CHILD_TYPES, parent_snapshot
+
+        if self.trigger_method not in CHILD_TYPES:
             return
-
         with transaction.atomic():
-            record = TaskFlowRelation.objects.filter(task_id=self.id).first()
-            if not record:
+            info = parent_snapshot(self.id)
+            if not info or (snapshot is not None and snapshot != info):
                 return
-            info = record.extra_info
-            parent_node_id, parent_node_version = info["node_id"], info["node_version"]
-            runtime = BambooDjangoRuntime()
-            node_state = runtime.get_state(parent_node_id)
-            if node_state.name != states.FAILED or node_state.version != parent_node_version:
+            parent = TaskInstance.objects.get(pk=info["parent_task_id"])
+            if parent.is_finished or parent.is_revoked or parent.is_deleted or parent.is_expired:
                 return
-            schedule = runtime.get_schedule_with_node_and_version(parent_node_id, parent_node_version)
-            DBSchedule.objects.filter(id=schedule.id).update(expired=False)
-            # FAILED 状态需要转换为 READY 之后才能转换为 RUNNING
-            runtime.set_state(
-                node_id=parent_node_id, version=parent_node_version, to_state=states.READY, clear_archived_time=True
+            node_id, version = info["node_id"], info["node_version"]
+            failed = (
+                DBState.objects.select_for_update()
+                .filter(node_id=node_id, version=version, name=states.FAILED, root_id=parent.instance_id)
+                .first()
             )
-            runtime.set_state(node_id=parent_node_id, version=parent_node_version, to_state=states.RUNNING)
-            data_outputs = runtime.get_execution_data_outputs(parent_node_id)
-            data_outputs.pop("ex_data", None)
-            runtime.set_execution_data_outputs(parent_node_id, data_outputs)
-
-            # 仅当父流程的节点状态为失败时，才需要唤醒父流程的节点
-            parent_task_id = TaskFlowRelation.objects.filter(task_id=self.id).first().parent_task_id
-            parent_task = TaskInstance.objects.get(id=parent_task_id)
-            parent_task.change_parent_task_node_state_to_running()
+            if not failed or DBState.objects.filter(root_id=self.instance_id, name=states.FAILED).exists():
+                return
+            if DBState.objects.filter(node_id=parent.instance_id, name__in=[states.FINISHED, states.REVOKED]).exists():
+                return
+            runtime = BambooDjangoRuntime()
+            outputs = runtime.get_execution_data_outputs(node_id)
+            if outputs.get("task_id") != self.id or outputs.get("ex_data") != "子任务执行失败，请检查失败节点":
+                return
+            schedule = (
+                DBSchedule.objects.select_for_update()
+                .filter(node_id=node_id, version=version, finished=False, scheduling=False)
+                .first()
+            )
+            if not schedule:
+                return
+            DBSchedule.objects.filter(pk=schedule.pk).update(expired=False)
+            runtime.set_state(node_id=node_id, version=version, to_state=states.READY, clear_archived_time=True)
+            runtime.set_state(node_id=node_id, version=version, to_state=states.RUNNING)
+            outputs.pop("ex_data")
+            runtime.set_execution_data_outputs(node_id, outputs)
+        parent.change_parent_task_node_state_to_running()
 
 
 class OpenPluginRunCallbackRef(models.Model):
@@ -659,6 +666,59 @@ class TaskFlowRelation(models.Model):
     class Meta:
         app_label = "task"
         verbose_name = verbose_name_plural = _("任务关系")
+
+
+class TaskNodeEvent(models.Model):
+    """旧引擎的失败决策和子任务回调。父节点恢复后版本不变，以归档时间区分再次失败。"""
+
+    AUTO = "auto"
+    RETRYING = "retrying"
+    RETRIED = "retried"
+    OPERATING = "operating"
+    REJECTED = "rejected"
+    PENDING = "pending"
+    SENDING = "sending"
+    ACCEPTED = "accepted"
+    REVIEW = "review"
+    STALE = "stale"
+    SUPPRESSED = "suppressed"
+
+    task_id = models.BigIntegerField()
+    node_id = models.CharField(max_length=33)
+    version = models.CharField(max_length=33)
+    state = models.CharField(max_length=16)
+    archived = models.CharField(max_length=40)
+    module = models.CharField(max_length=128)
+    status = models.CharField(max_length=16)
+    attempts = models.PositiveIntegerField(default=0)
+    next_check = models.DateTimeField(null=True)
+    reason = models.CharField(max_length=255, blank=True)
+    parent = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["task_id", "node_id", "version", "state", "archived"], name="task_node_event_source"
+            )
+        ]
+        indexes = [models.Index(fields=["module", "next_check"])]
+
+    def is_current(self):
+        """消费时重查来源，防止同版本下一次失败或旧分支覆盖根结果。"""
+        from pipeline.eri.models import State
+
+        task = TaskInstance.objects.filter(pk=self.task_id, is_deleted=False, is_expired=False).first()
+        if not task or (self.state == states.FAILED and (task.is_finished or task.is_revoked)):
+            return False
+        source = State.objects.filter(
+            node_id=self.node_id, version=self.version, name=self.state, root_id=task.instance_id
+        ).first()
+        if not source or str(source.archived_time) != self.archived:
+            return False
+        return (
+            self.state != states.FAILED
+            or not State.objects.filter(node_id=task.instance_id, name__in=[states.FINISHED, states.REVOKED]).exists()
+        )
 
 
 class BaseLabelRelationManager(models.Manager):

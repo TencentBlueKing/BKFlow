@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -19,7 +18,11 @@ to the current version of the project delivered to anyone in the future.
 """
 from abc import ABCMeta, abstractmethod
 
+from bamboo_engine import states
+from pipeline.eri.models import State
+
 from bkflow.task.operations import TaskNodeOperation
+from bkflow.task.signals.context import timeout_skip
 
 
 class NodeTimeoutStrategy(metaclass=ABCMeta):
@@ -37,11 +40,26 @@ class ForcedFailStrategy(NodeTimeoutStrategy):
 
 class ForcedFailAndSkipStrategy(NodeTimeoutStrategy):
     def deal_with_timeout_node(self, task, node_id):
-        fail_result = TaskNodeOperation(task, node_id).forced_fail(operator=self.TIMEOUT_NODE_OPERATOR)
-        if fail_result.result:
-            skip_result = TaskNodeOperation(task, node_id).skip(operator=self.TIMEOUT_NODE_OPERATOR)
-            return dict(skip_result)
-        return dict(fail_result)
+        # 强制失败同步触发信号。跳过尚未返回时不能让自动重试或父回调抢先处理这次失败。
+        pending = {"root_id": task.instance_id, "node_id": node_id}
+        token = timeout_skip.set(pending)
+        skipped = False
+        try:
+            operation = TaskNodeOperation(task, node_id)
+            fail_result = operation.forced_fail(operator=self.TIMEOUT_NODE_OPERATOR)
+            if not fail_result.result:
+                return dict(fail_result)
+            if "version" in pending and not State.objects.filter(**pending, name=states.FAILED).exists():
+                return {"result": False, "message": "超时节点状态已变化"}
+            result = dict(operation.skip(operator=self.TIMEOUT_NODE_OPERATOR))
+            skipped = result["result"]
+            return result
+        finally:
+            timeout_skip.reset(token)
+            if not skipped and "version" in pending and State.objects.filter(**pending, name=states.FAILED).exists():
+                from bkflow.task.signals.handlers import _handle_failure
+
+                _handle_failure(**pending)
 
 
 node_timeout_handler = {

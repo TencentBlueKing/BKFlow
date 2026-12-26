@@ -73,6 +73,8 @@ class SubcanvasPluginService(LoopBaseService):
         except ValidationError as e:
             data.set_outputs("ex_data", f"子任务创建失败: {e}")
             return False
+        if task_instance.is_started:
+            return self._resume_subtask(task_instance, data)
         self.runtime.copy_context_values_to_new_pipeline(
             self.top_pipeline_id, task_instance.pipeline_tree["id"], {"${outputs}"}
         )
