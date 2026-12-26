@@ -23,9 +23,9 @@ from datetime import timedelta
 from bamboo_engine import api as bamboo_engine_api
 from bamboo_engine import states
 from django.conf import settings
-from django.db import transaction
+from django.db import InterfaceError, OperationalError, transaction
 from django.utils import timezone
-from pipeline.eri.models import ExecutionData, Schedule, State
+from pipeline.eri.models import ExecutionData, Process, Schedule, State
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 from bkflow.constants import TaskTriggerMethod
@@ -174,9 +174,11 @@ class ChildCallbackRuntime(BambooDjangoRuntime):
     """跟踪本次调用实际插入的回调行，避免按无索引的节点字段查整张表。"""
 
     receipt_id = None
+    write_started = False
 
     def set_callback_data(self, node_id, version, data):
         """保留原引擎的钩子和派发顺序。"""
+        self.write_started = True
         self.receipt_id = super().set_callback_data(node_id, version, data)
         return self.receipt_id
 
@@ -194,6 +196,7 @@ class TaskCallBacker:
         self.retryable = False
         self.waiting_for_previous = False
         self.runtime = ChildCallbackRuntime()
+        self.dispatch_started = False
 
     def check_record_existence(self):
         """关系与首次登记的父版本必须一致。"""
@@ -224,6 +227,8 @@ class TaskCallBacker:
             logger.exception("子任务回调异常 task=%s", self.task_id)
             if not acquired:
                 return self._wait("父节点回调锁不可用")
+            if not self.dispatch_started and isinstance(exc, (OperationalError, InterfaceError)):
+                return self._wait("父节点回调前查询失败")
             if (
                 accepted
                 and self.event
@@ -243,13 +248,19 @@ class TaskCallBacker:
         if (
             node.version != version
             or node.root_id != parent.instance_id
-            or node.name not in (states.RUNNING, states.FAILED)
+            or node.name not in (states.RUNNING, states.FAILED, states.SUSPENDED)
         ):
             self.reason = "父节点已离开当前版本"
             return False
         if self.event and not self.event.is_current():
             self.reason = "来源已失效"
             return False
+        if node.name == states.SUSPENDED:
+            if node.started_time is None:
+                self.reason = "父节点尚未启动"
+                return False
+            self.waiting_for_previous = True
+            return self._wait("等待已启动的父节点恢复")
         if TaskNodeEvent.objects.filter(
             task_id=self.task_id, status=TaskNodeEvent.OPERATING, next_check__gt=timezone.now()
         ).exists():
@@ -281,10 +292,13 @@ class TaskCallBacker:
                 return self._wait("父节点尚未恢复")
         schedule = Schedule.objects.filter(node_id=node_id, version=version).first()
         process = runtime.get_sleep_process_info_with_current_node_id(node_id)
-        if not process:
-            return self._wait("父节点进程未休眠")
-        if not schedule:
-            return self._wait("父节点调度未创建")
+        if not process or not schedule:
+            # 空子流程可能先于父插件返回。仍有原进程在执行时，调度尚未登记不应耗尽交付次数。
+            if not schedule and self.event and self.event.attempts >= settings.REQUEST_RETRY_NUMBER:
+                self.waiting_for_previous = Process.objects.filter(
+                    root_pipeline_id=parent.instance_id, current_node_id=node_id, dead=False, frozen=False
+                ).exists()
+            return self._wait("父节点进程未休眠" if not process else "父节点调度未创建")
         if process.root_pipeline_id != parent.instance_id or process.process_id != schedule.process_id:
             self.reason = "父节点进程与调度不匹配"
             return False
@@ -299,11 +313,12 @@ class TaskCallBacker:
             return False
         if self.event:
             self.extra_info["task_event_id"] = self.event.pk
+        self.dispatch_started = True
         result = bamboo_engine_api.callback(runtime=runtime, node_id=node_id, version=version, data=self.extra_info)
         if result.result:
             return True
-        if not runtime.receipt_id and (
-            isinstance(result.exc, Schedule.DoesNotExist)
+        if not runtime.write_started and (
+            isinstance(result.exc, (Schedule.DoesNotExist, OperationalError, InterfaceError))
             or str(result.exc) == (f"can not find sleep process with current node id: {node_id}")
         ):
             return self._wait("父节点进程或调度未就绪")
@@ -313,10 +328,17 @@ class TaskCallBacker:
 
 def deliver_event(event):
     """保留受理、过期、耗尽和结果不明的区别。"""
-    if not event.is_current():
+    try:
+        current = event.is_current()
+        callback = TaskCallBacker(event.task_id, event=event, task_success=event.state == states.FINISHED)
+    except (OperationalError, InterfaceError):
+        # 领取后首次查询失败也要退回待投递，避免长期占用该子任务的发送资格。
+        if not postpone(event, TaskNodeEvent.PENDING, "子任务回调前查询失败"):
+            finish_event(event, TaskNodeEvent.REVIEW, "子任务回调前查询重试耗尽")
+        return False
+    if not current:
         finish_event(event, TaskNodeEvent.STALE, "来源已失效")
         return False
-    callback = TaskCallBacker(event.task_id, event=event, task_success=event.state == states.FINISHED)
     if callback.subprocess_callback():
         return True
     if callback.retryable and postpone(
@@ -347,8 +369,6 @@ def resume_legacy_event(event, status):
 
 def reconcile_child(task_id, success=None):
     """兼容旧消息并补查首次通知前退出的子任务，不为审批等待生成回调。"""
-    from pipeline.eri.models import Process
-
     task = TaskInstance.objects.filter(
         pk=task_id, trigger_method__in=CHILD_TYPES, is_expired=False, is_deleted=False
     ).first()
@@ -396,7 +416,9 @@ def _reconcile_source(task, source, success):
     if (
         parent
         and not State.objects.filter(
-            node_id=parent["node_id"], version=parent["node_version"], name__in=[states.RUNNING, states.FAILED]
+            node_id=parent["node_id"],
+            version=parent["node_version"],
+            name__in=[states.RUNNING, states.FAILED, states.SUSPENDED],
         ).exists()
     ):
         return

@@ -25,6 +25,7 @@ import pytest
 from bamboo_engine import states
 from bamboo_engine.api import EngineAPIResult
 from django.conf import settings
+from django.db import OperationalError
 from django.utils import timezone
 from pipeline.contrib.diagnostics import recovery, recovery_runner
 from pipeline.eri.models import CallbackData, Process, Schedule, State
@@ -130,6 +131,99 @@ def test_lost_initial_message_and_early_callback(child, mocker, trigger):
     assert event.status == event.ACCEPTED
     dispatch.assert_called_once()
     assert CallbackData.objects.count() == 1
+
+
+@pytest.mark.parametrize("trigger", ["subprocess", "sub_canvas"])
+def test_slow_parent_keeps_child_result_until_registration(child, mocker, trigger):
+    child.trigger_method = trigger
+    child.save()
+    process = Process.objects.create(
+        root_pipeline_id="parent", current_node_id="p", priority=1, pipeline_stack='["parent"]', asleep=False
+    )
+    event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
+    mocker.patch("bamboo_engine.engine.Engine.hook_dispatch")
+    dispatch = mocker.patch.object(BambooDjangoRuntime, "schedule")
+    for _ in range(settings.REQUEST_RETRY_NUMBER + 2):
+        assert not consume(event)
+        assert event.status == event.PENDING
+    Process.objects.filter(pk=process.id).update(asleep=True)
+    assert not consume(event)
+    assert event.status == event.PENDING
+    dispatch.assert_not_called()
+    Schedule.objects.create(node_id="p", version="pv", type=1, process_id=process.id)
+    assert consume(event)
+    assert not consume(event)
+    dispatch.assert_called_once()
+    assert CallbackData.objects.count() == 1
+
+
+def test_legacy_paused_parent_retains_child_completion(child, mocker):
+    ready_parent()
+    State.objects.filter(node_id="p").update(name=states.SUSPENDED, started_time=timezone.now())
+    complete(child)
+    task_callback(child.id, task_success=True)
+    event = TaskNodeEvent.objects.get(task_id=child.pk)
+    send = mocker.patch("bamboo_engine.api.callback", return_value=EngineAPIResult(True, "ok"))
+    for _ in range(settings.REQUEST_RETRY_NUMBER + 1):
+        assert not consume(event)
+        assert event.status == event.PENDING and event.attempts == 0
+    send.assert_not_called()
+    State.objects.filter(node_id="p").update(name=states.RUNNING)
+    assert consume(event)
+    assert not consume(event)
+    send.assert_called_once()
+
+
+def test_unstarted_appointment_cannot_take_over_child_result(child, mocker):
+    State.objects.filter(node_id="p").update(name=states.SUSPENDED)
+    event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
+    send = mocker.patch("bamboo_engine.api.callback")
+    assert not consume(event)
+    assert event.status == event.REVIEW and "尚未启动" in event.reason
+    send.assert_not_called()
+
+
+def test_child_claim_released_after_lookup_error(child, mocker):
+    ready_parent()
+    event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
+    query = mocker.patch.object(TaskNodeEvent, "is_current", side_effect=OperationalError)
+    send = mocker.patch("bamboo_engine.api.callback", return_value=EngineAPIResult(True, "ok"))
+    assert not consume(event)
+    assert event.status == event.PENDING
+    mocker.stop(query)
+    assert consume(event)
+    send.assert_called_once()
+
+
+def test_child_lookup_errors_respect_retry_limit(child, mocker):
+    event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
+    mocker.patch.object(settings, "REQUEST_RETRY_NUMBER", 0)
+    mocker.patch("bkflow.task.domains.callback.parent_snapshot", side_effect=OperationalError)
+    assert not consume(event)
+    assert event.status == event.REVIEW and "耗尽" in event.reason
+
+
+@pytest.mark.parametrize("fault", ["lookup", "engine_read", "dispatch"])
+def test_callback_db_failure_only_retries_before_write(child, mocker, fault):
+    ready_parent()
+    event, _ = register_event(child, complete(child), TaskNodeEvent.PENDING)
+    mocker.patch("bamboo_engine.engine.Engine.hook_dispatch")
+    send = mocker.patch.object(BambooDjangoRuntime, "schedule")
+    if fault == "lookup":
+        mocker.patch.object(BambooDjangoRuntime, "get_state", side_effect=OperationalError)
+    elif fault == "engine_read":
+        mocker.patch.object(BambooDjangoRuntime, "get_schedule_with_node_and_version", side_effect=OperationalError)
+    else:
+        send.side_effect = OperationalError
+    assert not consume(event)
+    if fault == "dispatch":
+        assert event.status == event.REVIEW
+        assert not consume(event)
+        send.assert_called_once()
+    else:
+        assert event.status == event.PENDING
+        assert not CallbackData.objects.exists()
+        send.assert_not_called()
 
 
 def test_unknown_after_persistence_is_not_replayed(child, mocker):
@@ -1097,6 +1191,84 @@ def test_plugin_uses_current_event_outcome_instead_of_delayed_payload(child, moc
     assert service.plugin_schedule(data, DataObject(inputs={}), payload)
     assert service.is_schedule_finished()
     assert data.get_one_of_outputs("answer") == 42
+
+
+def test_subprocess_loop_hands_last_result_to_outer_canvas_once(child, mocker):
+    from pipeline.core.data.base import DataObject
+
+    from bkflow.pipeline_plugins.components.collections.subcanvas_plugin.v1_0_0 import (
+        SubcanvasPluginService,
+    )
+    from bkflow.pipeline_plugins.components.collections.subprocess_plugin.v1_0_0 import (
+        SubprocessPluginService,
+    )
+
+    runtime = BambooDjangoRuntime()
+    parent = TaskInstance.objects.get(instance_id="parent")
+    ready_parent()
+    runtime.set_execution_data_outputs("p", {"task_id": child.pk})
+    Process.objects.filter(root_pipeline_id="child").update(current_node_id="invoke", pipeline_stack='["child"]')
+    process = Process.objects.get(root_pipeline_id="child")
+    mocker.patch("bamboo_engine.engine.Engine.hook_dispatch")
+    dispatch = mocker.patch.object(BambooDjangoRuntime, "schedule")
+    mocker.patch.object(BambooDjangoRuntime, "get_data_outputs", return_value={"answer": "answer"})
+    mocker.patch.object(
+        BambooDjangoRuntime,
+        "get_node",
+        side_effect=lambda node_id: SimpleNamespace(loop_enabled=node_id == "invoke", loop_outputs_key="results"),
+    )
+    previous = None
+    for iteration in (1, 2):
+        version = f"v{iteration}"
+        leaf = TaskInstance.objects.create(instance_id=f"leaf{iteration}", space_id=1, trigger_method="subprocess")
+        TaskFlowRelation.objects.create(
+            task_id=leaf.pk,
+            parent_task_id=child.pk,
+            root_task_id=parent.pk,
+            extra_info={"node_id": "invoke", "node_version": version, "trigger_method": "subprocess"},
+        )
+        State.objects.update_or_create(
+            node_id="invoke", defaults=dict(root_id="child", version=version, name=states.RUNNING, loop=iteration)
+        )
+        schedule = Schedule.objects.create(node_id="invoke", version=version, type=1, process_id=process.pk)
+        runtime.set_execution_data_outputs("invoke", {"task_id": leaf.pk})
+        runtime.set_execution_data_outputs(leaf.instance_id, {"answer": iteration})
+        source = State.objects.create(
+            node_id=leaf.instance_id, root_id=leaf.instance_id, version="root", name=states.FINISHED
+        )
+        event, _ = register_event(leaf, source, TaskNodeEvent.PENDING)
+        if previous:
+            assert not consume(previous)
+        assert consume(event)
+        payload = runtime.get_callback_data(dispatch.call_args.args[3]).data
+        service = SubprocessPluginService()
+        service.setup_runtime_attrs(id="invoke", version=version, inner_loop=iteration)
+        service.logger = mocker.Mock()
+        data = DataObject(inputs={}, outputs={"task_id": leaf.pk})
+        assert service.plugin_schedule(data, DataObject(inputs={"task_id": child.pk}), payload)
+        assert service.is_schedule_finished()
+        assert data.get_one_of_outputs(settings.LOOP_OUTPUTS_INNER_KEY) == {
+            "task_id": leaf.pk,
+            "inner_loop": iteration,
+            "answer": iteration,
+        }
+        runtime.finish_schedule(schedule.pk)
+        previous = event
+
+    runtime.set_execution_data_outputs("child", {"answer": data.get_one_of_outputs("answer")})
+    State.objects.filter(node_id="child").update(name=states.FINISHED)
+    event, _ = register_event(child, State.objects.get(node_id="child"), TaskNodeEvent.PENDING)
+    assert consume(event)
+    assert not consume(event)
+    payload = runtime.get_callback_data(dispatch.call_args.args[3]).data
+    canvas = SubcanvasPluginService()
+    canvas.setup_runtime_attrs(id="p", version="pv")
+    canvas.logger = mocker.Mock()
+    result = DataObject(inputs={}, outputs={"task_id": child.pk})
+    assert canvas.plugin_schedule(result, DataObject(inputs={"task_id": parent.pk}), payload)
+    assert canvas.is_schedule_finished()
+    assert result.get_one_of_outputs("answer") == 2
+    assert dispatch.call_count == CallbackData.objects.count() == 3
 
 
 def test_source_changes_while_waiting_for_callback_lock(child, mocker):
