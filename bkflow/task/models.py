@@ -32,6 +32,7 @@ from django_celery_beat.models import PeriodicTask as DjangoCeleryBeatPeriodicTa
 from pipeline.contrib.periodic_task.djcelery.models import *  # noqa
 from pipeline.core.constants import PE
 from pipeline.engine.utils import calculate_elapsed_time
+from pipeline.eri.models import Process as DBProcess
 from pipeline.eri.models import Schedule as DBSchedule
 from pipeline.eri.models import State as DBState
 from pipeline.eri.runtime import BambooDjangoRuntime
@@ -332,6 +333,13 @@ class TaskInstance(models.Model):
             if parent.is_finished or parent.is_revoked or parent.is_deleted or parent.is_expired:
                 return
             node_id, version = info["node_id"], info["node_version"]
+            # 和引擎保持相同的加锁顺序。只有原进程仍能消费回调时才恢复失败节点。
+            try:
+                process = DBProcess.objects.select_for_update().get(current_node_id=node_id, asleep=True)
+            except (DBProcess.DoesNotExist, DBProcess.MultipleObjectsReturned):
+                return
+            if process.root_pipeline_id != parent.instance_id or process.dead or process.frozen or process.suspended:
+                return
             failed = (
                 DBState.objects.select_for_update()
                 .filter(node_id=node_id, version=version, name=states.FAILED, root_id=parent.instance_id)
@@ -347,7 +355,7 @@ class TaskInstance(models.Model):
                 return
             schedule = (
                 DBSchedule.objects.select_for_update()
-                .filter(node_id=node_id, version=version, finished=False, scheduling=False)
+                .filter(node_id=node_id, version=version, process_id=process.pk, finished=False, scheduling=False)
                 .first()
             )
             if not schedule:
