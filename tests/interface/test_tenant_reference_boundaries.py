@@ -16,7 +16,8 @@ from bkflow.apigw.serializers.template import (
     UpdateTemplateSerializer,
 )
 from bkflow.exceptions import ValidationError as FlowValidationError
-from bkflow.space.models import Space
+from bkflow.space.configs import FlowVersioning
+from bkflow.space.models import Space, SpaceConfig
 from bkflow.template.debug.service import DebugService
 from bkflow.template.models import Template, TemplateReference, TemplateSnapshot
 from bkflow.template.tenant import validate_template_references
@@ -350,3 +351,101 @@ def test_module_admin_single_mode_retains_crud(templates, enabled, action, metho
         if action == "partial_update":
             module.refresh_from_db()
             assert module.token == "updated-test-token"
+
+
+@pytest.mark.parametrize("converted,nested", [(False, False), (True, True)])
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_detail_preserves_soft_deleted_subprocess(templates, converted, nested):
+    """详情保留同空间已删除节点，不能用它执行或调试，也不改写快照。"""
+    parent, _ = templates
+    child = Template.objects.create(name="deleted", space_id=parent.space_id, snapshot_id=parent.snapshot_id)
+    tree = reference_tree(str(child.pk), converted, nested)
+    TemplateSnapshot.objects.filter(pk=parent.snapshot_id).update(data=tree)
+    child.delete()
+
+    response = invoke(TemplateViewSet, "retrieve", pk=parent.pk)
+    assert response.data["result"] is True, response.data
+    assert response.data["data"]["pipeline_tree"] == tree
+    assert response.data["data"]["subprocess_info"] == []
+    assert parent.snapshot.data == tree
+    with pytest.raises(ValidationError):
+        parent.get_pipeline_tree_by_version()
+    with pytest.raises(ValidationError):
+        _ = DebugService(parent.pk, space_id=parent.space_id, pipeline_tree=tree).pipeline_tree
+
+
+@pytest.mark.parametrize("target", ["foreign", "missing"])
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_detail_rejects_unowned_subprocess(templates, target):
+    """跨空间软删除和缺失引用均无法证明同空间归属。"""
+    parent, other = templates
+    other.delete()
+    tree = reference_tree(other.pk if target == "foreign" else 999999, converted=True, nested=True)
+    TemplateSnapshot.objects.filter(pk=parent.snapshot_id).update(data=tree)
+    response = invoke(TemplateViewSet, "retrieve", pk=parent.pk)
+    assert response.data["result"] is False
+    assert "空间" in str(response.data)
+
+
+@override_settings(BK_APIGW_REQUIRE_EXEMPT=True, MIDDLEWARE=("tests.interface.apigw.middlewares.OverrideMiddleware",))
+def test_gateway_detail_preserves_deleted_reference(templates, client):
+    """空间和应用两个网关详情入口均可读取父节点。"""
+    parent, _ = templates
+    parent.bk_app_code = "test"
+    parent.save(update_fields=["bk_app_code"])
+    child = Template.objects.create(name="deleted", space_id=parent.space_id, snapshot_id=parent.snapshot_id)
+    tree = reference_tree(child.pk)
+    TemplateSnapshot.objects.filter(pk=parent.snapshot_id).update(data=tree)
+    child.delete()
+    for path in (
+        f"/apigw/space/{parent.space_id}/template/{parent.pk}/get_template_detail/",
+        f"/apigw/template/{parent.pk}/get_template_detail_by_app/",
+    ):
+        result = client.get(path).json()
+        assert result["result"] is True, result
+        assert result["data"]["pipeline_tree"] == tree
+
+
+@pytest.mark.parametrize("versioning", ["true", "false"])
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_replace_deleted_reference(templates, versioning):
+    """移除失效引用后，版本管理开关两种模式均可保存。"""
+    parent, _ = templates
+    child = Template.objects.create(name="deleted", space_id=parent.space_id, snapshot_id=parent.snapshot_id)
+    old_tree = reference_tree(child.pk)
+    old_tree["activities"]["ref"]["id"] = "ref"
+    TemplateSnapshot.objects.filter(pk=parent.snapshot_id).update(data=old_tree)
+    parent.save()
+    reference = TemplateReference.objects.get(root_template_id=parent.pk)
+    child.delete()
+    tree = build_default_pipeline_tree()
+    SpaceConfig.objects.create(
+        space_id=parent.space_id, name=FlowVersioning.name, value_type="TEXT", text_value=versioning
+    )
+    response = invoke(
+        TemplateViewSet, "update", {"name": "fixed", "pipeline_tree": tree, "triggers": []}, "put", pk=parent.pk
+    )
+    assert response.data["result"] is True, response.data
+    assert TemplateSnapshot.objects.filter(template_id=parent.pk).latest("id").data == tree
+    assert TemplateReference.objects.filter(pk=reference.pk).exists() == (versioning == "true")
+    parent.refresh_from_db()
+    assert parent.name == "fixed"
+    assert parent.snapshot.data == (old_tree if versioning == "true" else tree)
+
+
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_detail_does_not_allow_saving_deleted_reference(templates):
+    """详情可读不会放开写入校验，失效引用不能写回草稿。"""
+    parent, _ = templates
+    child = Template.objects.create(name="deleted", space_id=parent.space_id, snapshot_id=parent.snapshot_id)
+    tree = build_default_pipeline_tree()
+    node = next(iter(tree["activities"].values()))
+    node["component"] = reference_tree(child.pk, converted=True)["activities"]["ref"]["component"]
+    child.delete()
+    SpaceConfig.objects.create(space_id=parent.space_id, name=FlowVersioning.name, value_type="TEXT", text_value="true")
+    response = invoke(
+        TemplateViewSet, "update", {"name": "invalid", "pipeline_tree": tree, "triggers": []}, "put", pk=parent.pk
+    )
+    assert response.data["result"] is False
+    assert "空间" in str(response.data)
+    assert not TemplateSnapshot.objects.filter(template_id=parent.pk, draft=True).exists()

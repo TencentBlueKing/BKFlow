@@ -96,6 +96,7 @@ from bkflow.template.serializers.template import (
     PreviewTaskTreeSerializer,
     TemplateBatchDeleteSerializer,
     TemplateCopySerializer,
+    TemplateDetailSerializer,
     TemplateMockDataBatchCreateSerializer,
     TemplateMockDataListSerializer,
     TemplateMockDataQuerySerializer,
@@ -512,7 +513,7 @@ class TemplateVersionViewSet(
 
 class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     queryset = Template.objects.filter(is_deleted=False)
-    serializer_class = TemplateSerializer
+    serializer_class = TemplateDetailSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_class = TemplateFilterSet
     EDIT_ABOVE_ACTIONS = [
