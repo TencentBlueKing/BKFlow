@@ -625,7 +625,6 @@
         'getPipelineTree',
       ]),
       ...mapActions('task/', [
-        'loadTaskScheme',
         'saveTaskSchemList',
       ]),
       async getDraftPipelineTree(isNeedRefresh = false) {
@@ -848,6 +847,13 @@
           if (this.type === 'clone') {
             templateData.name = `${templateData.name.slice(0, STRING_LENGTH.TEMPLATE_NAME_MAX_LENGTH - 6)}_clone`;
           }
+          if (this.type === 'clone' && !this.common) {
+            templateData.description = templateData.desc;
+            templateData.notify_config = {};
+            templateData.triggers = [];
+            templateData.webhook_configs = [];
+            templateData.enable_webhook = false;
+          }
           this.latestedVersion = templateData.version;
           this.tplSpaceId = templateData.space_id;
           this.tplSnapshotId = templateData.snapshot_id;
@@ -1007,6 +1013,14 @@
       },
       // 处理保存后的页面跳转逻辑
       handleSaveRedirect(templateId) {
+        if (this.type === 'clone' && !this.common) {
+          this.$router.replace({
+            name: 'templatePanel',
+            params: { type: 'view', templateId },
+            query: { ...this.$route.query, templateId },
+          });
+          return;
+        }
         // 如果开启版本管理，直接刷新草稿数据
         if (this.isEnableVersionManage) {
           this.getDraftPipelineTree();
@@ -1031,6 +1045,7 @@
        * 保存流程模板
        */
       async saveTemplate() {
+        if (this.templateSaving || this.createTaskSaving) return;
         // 检查全局变量是否存在脏数据
         const hasDirtyData = this.checkDirtyData();
         if (hasDirtyData) return;
@@ -1043,6 +1058,7 @@
         }
         try {
           const resp = await this.saveTemplateData({
+            cloneSourceId: this.type === 'clone' && !this.common ? this.templateId : undefined,
             templateId,
             common: this.common,
             spaceId: this.spaceId,
@@ -1074,30 +1090,12 @@
           });
           this.tplInfoAndVarChange = false;
           this.isTemplateDataChanged = false;
-          // 如果为克隆模式保存模板时需要保存执行方案
-          if (this.type === 'clone' && !this.common) {
-            // 当前为根据源模板id获取方案列表
-            this.taskSchemeList = await this.loadTaskScheme({
-              template_id: this.templateId,
-              isCommon: this.common,
-            }) || [];
-            // 当前为根据已生成模板id保存方案列表
-            const schemes = this.taskSchemeList.map(item => ({
-              data: item.data,
-              name: item.name,
-            }));
-            await this.saveTaskSchemList({
-              template_id: data.id,
-              schemes,
-              isCommon: this.common,
-            });
-          }
-
           if (this.type !== 'edit') {
             this.saveTempSnapshoot(data.id);
             this.allowLeave = true;
-
-            // 新创建的流程模板需要增加本地浏览器计数信息
+          }
+          if (this.type === 'new' || (this.type === 'clone' && this.common)) {
+            // 普通克隆保存后直接进入查看页，进入编辑时再计数
             const tabQuerydata = {
               user: this.username,
               id: this.common ? 'common' : this.projectId,
@@ -1109,9 +1107,9 @@
             this.$router.push({
               name: 'templateMock',
               params: {
-                templateId: this.templateId,
+                templateId: data.id,
               },
-              query: Object.assign({}, this.$router.query),
+              query: { ...this.$route.query, templateId: data.id },
             });
           } else if (this.createTaskSaving) {
             // 保存并创建任务，跳转到任务创建页面

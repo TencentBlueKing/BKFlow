@@ -1225,13 +1225,14 @@ const template = {
      * @param {Object} data 模板完整数据
      */
     saveTemplateData({ state }, data) {
-      const { templateId, common, spaceId, version } = data;
+      const { templateId, cloneSourceId, common, spaceId, version } = data;
       const { activities, constants, end_event, flows, gateways, line,
         location, outputs, start_event, notify_receivers, notify_type,
         time_out: timeout, category, description, executor_proxy, template_labels, default_flow_type,
         canvas_mode,
         stage_canvas_data, triggers, webhook_configs, enable_webhook,
       } = state;
+      const labels = Array.isArray(template_labels) ? template_labels.map(label => label.id) : [];
       triggers.forEach((trigger) => {
         if (trigger) {
           if (Object.hasOwn(trigger, 'isNewTrigger')) {
@@ -1289,6 +1290,15 @@ const template = {
         });
       }
       const { name } = state;
+      if (cloneSourceId) {
+        return axios.post(`api/template/admin/${cloneSourceId}/clone/`, {
+          space_id: spaceId,
+          name,
+          desc: description,
+          labels,
+          pipeline_tree: pipelineTree,
+        }).then(response => response.data);
+      }
       const headers = {};
       let url = '';
       if (common) {
@@ -1309,7 +1319,7 @@ const template = {
         timeout,
         description,
         executor_proxy,
-        labels: Array.isArray(template_labels) && template_labels.length > 0 ? template_labels.map(label => label.id) : [],
+        labels,
         default_flow_type,
         pipeline_tree: pipelineTree,
         space_id: spaceId,
