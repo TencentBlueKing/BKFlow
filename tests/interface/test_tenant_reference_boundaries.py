@@ -20,7 +20,11 @@ from bkflow.space.models import Space
 from bkflow.template.debug.service import DebugService
 from bkflow.template.models import Template, TemplateReference, TemplateSnapshot
 from bkflow.template.tenant import validate_template_references
-from bkflow.template.views.template import TemplateInternalViewSet, TemplateViewSet
+from bkflow.template.views.template import (
+    AdminTemplateViewSet,
+    TemplateInternalViewSet,
+    TemplateViewSet,
+)
 from bkflow.utils.pipeline import (
     build_default_pipeline_tree,
     replace_subprocess_version,
@@ -114,8 +118,72 @@ def test_existing_reference_index_obeys_space_boundary(templates, enabled):
         always_use_latest=False,
     )
     with override_settings(ENABLE_MULTI_TENANT_MODE=enabled):
-        with pytest.raises(ValidationError):
-            _ = own.subprocess_info
+        assert own.subprocess_info == []
+
+
+def test_template_list_after_subprocess_soft_delete(templates):
+    """子流程软删除后父流程仍可列出，读取列表不会改写引用索引。"""
+    parent, _ = templates
+    child = Template.objects.create(name="child", space_id=parent.space_id, snapshot_id=parent.snapshot_id)
+    reference = TemplateReference.objects.create(
+        root_template_id=parent.pk, subprocess_template_id=child.pk, subprocess_node_id="child", version="1.0.0"
+    )
+    child.is_deleted = True
+    child.save(update_fields=["is_deleted"])
+
+    response = invoke(AdminTemplateViewSet, "list", {"space_id": parent.space_id, "limit": 20, "offset": 0})
+    assert response.data["result"] is True
+    assert [(item["id"], item["subprocess_info"]) for item in response.data["data"]["results"]] == [(parent.pk, [])]
+    assert TemplateReference.objects.filter(pk=reference.pk).exists()
+
+
+@pytest.mark.parametrize("versioning", ["true", "false"])
+def test_template_list_filters_stale_references_and_converts_versions(templates, versioning):
+    """列表跳过失效索引，只用同空间有效快照转换版本并判断过期。"""
+    own, other = templates
+    child = Template.objects.create(name="child", space_id=own.space_id, snapshot_id=own.snapshot_id)
+    current = TemplateSnapshot.objects.create(template_id=child.pk, version="2.0", md5sum="c" * 32)
+    child.snapshot_id = current.pk
+    child.save(update_fields=["snapshot_id"])
+    deleted = Template.objects.create(name="deleted", space_id=own.space_id, snapshot_id=current.pk, is_deleted=True)
+    TemplateSnapshot.objects.create(template_id=child.pk, version="1.0", md5sum="d" * 32)
+    for flags in ({"is_deleted": True}, {"draft": True}):
+        TemplateSnapshot.objects.create(template_id=child.pk, version="1.0", md5sum="e" * 32, **flags)
+        TemplateSnapshot.objects.create(template_id=child.pk, version="private", md5sum="d" * 32, **flags)
+    for index, target in enumerate([child.pk, other.pk, deleted.pk, 999999, "bad", "²", "9" * 32, "-1", "0", ""]):
+        TemplateReference.objects.create(
+            root_template_id=own.pk,
+            subprocess_template_id=target,
+            subprocess_node_id=str(index),
+            version="d" * 32 if versioning == "true" else "1.0",
+        )
+    with patch("bkflow.template.models.SpaceConfig.get_config", return_value=versioning):
+        response = invoke(AdminTemplateViewSet, "list", {"space_id": own.space_id})
+    assert response.status_code == 200
+    assert response.data["result"] is True
+    results = {item["id"]: item for item in response.data["data"]["results"]}
+    assert set(results) == {own.pk, child.pk}
+    assert results[own.pk]["subprocess_info"] == [
+        {
+            "subprocess_template_id": str(child.pk),
+            "subprocess_template_name": "child",
+            "subprocess_node_id": "0",
+            "version": "1.0" if versioning == "true" else "d" * 32,
+            "always_use_latest": False,
+            "expired": True,
+        }
+    ]
+
+
+def test_subprocess_info_ignores_foreign_current_snapshot(templates):
+    """子模板误指向其他空间快照时，过期判断不能使用对方版本。"""
+    own, other = templates
+    child = Template.objects.create(name="child", space_id=own.space_id, snapshot_id=other.snapshot_id)
+    TemplateReference.objects.create(
+        root_template_id=own.pk, subprocess_template_id=child.pk, subprocess_node_id="ref", version="b" * 32
+    )
+    with patch("bkflow.template.models.SpaceConfig.get_config", return_value="false"):
+        assert own.subprocess_info[0]["expired"] is True
 
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=False)
