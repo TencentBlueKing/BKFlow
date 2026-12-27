@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 from django.conf import settings
 from django.test import override_settings
+from django.urls import resolve
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -16,6 +17,7 @@ from bkflow.apigw.serializers.template import (
     UpdateTemplateSerializer,
 )
 from bkflow.exceptions import ValidationError as FlowValidationError
+from bkflow.label.models import Label, TemplateLabelRelation
 from bkflow.space.configs import FlowVersioning
 from bkflow.space.models import Space, SpaceConfig
 from bkflow.template.debug.service import DebugService
@@ -468,3 +470,89 @@ def test_detail_does_not_allow_saving_deleted_reference(templates):
     assert response.data["result"] is False
     assert "空间" in str(response.data)
     assert not TemplateSnapshot.objects.filter(template_id=parent.pk, draft=True).exists()
+
+
+@pytest.mark.parametrize("versioning", ["true", "false"])
+@override_settings(BLOCK_ADMIN_PERMISSION=False, ENABLE_MULTI_TENANT_MODE=True)
+def test_clone_with_reselected_subprocess(templates, versioning):
+    source, _ = templates
+    path = f"/api/template/admin/{source.pk}/clone/"
+    assert resolve(path).func.actions["post"] == "clone"
+    source.scope_type, source.scope_value = "project", "20"
+    source.save()
+    child = Template.objects.create(name="deleted", space_id=source.space_id, snapshot_id=source.snapshot_id)
+    active = Template.objects.create(name="active", space_id=source.space_id, snapshot_id=source.snapshot_id)
+    tree = build_default_pipeline_tree()
+    node = next(iter(tree["activities"].values()))
+    node["component"] = reference_tree(child.pk, converted=True)["activities"]["ref"]["component"]
+    TemplateSnapshot.objects.filter(pk=source.snapshot_id).update(data=tree)
+    child.delete()
+    SpaceConfig.objects.create(
+        space_id=source.space_id, name=FlowVersioning.name, value_type="TEXT", text_value=versioning
+    )
+    label = Label.objects.create(name="local", space_id=source.space_id)
+    data = {
+        "space_id": str(source.space_id),
+        "name": "copy",
+        "pipeline_tree": tree,
+        "scope_value": "invalid",
+        "creator": "other",
+        "labels": [label.pk],
+        "triggers": [{"id": 123}],
+        "enable_webhook": True,
+    }
+    before = Template.objects.count(), TemplateSnapshot.objects.count()
+    rejected = invoke(AdminTemplateViewSet, "clone", data, "post", pk=source.pk)
+    assert rejected.data["result"] is False, rejected.data
+    assert (Template.objects.count(), TemplateSnapshot.objects.count()) == before
+
+    node["component"]["data"]["subprocess"]["value"]["template_id"] = active.pk
+    response = invoke(AdminTemplateViewSet, "clone", data, "post", pk=source.pk)
+    assert response.data["result"] is True, response.data
+    result = response.data["data"]
+    clone = Template.objects.get(pk=result["id"])
+    assert clone.pk != source.pk and clone.name == "copy" and clone.creator == "admin"
+    assert (clone.space_id, clone.scope_type, clone.scope_value) == (source.space_id, "project", "20")
+    assert clone.snapshot.template_id == clone.pk
+    assert clone.snapshot.draft == (versioning == "true")
+    assert clone.snapshot.data == tree
+    assert result["triggers"] == [] and not result["enable_webhook"]
+    assert [item["id"] for item in result["labels"]] == [label.pk]
+    source.refresh_from_db()
+    assert source.name == "a" and source.snapshot.data != tree
+
+
+@override_settings(BLOCK_ADMIN_PERMISSION=False, ENABLE_MULTI_TENANT_MODE=False)
+def test_clone_requires_source_space_and_admin(templates):
+    source, other = templates
+    data = {"space_id": other.space_id, "name": "copy", "pipeline_tree": build_default_pipeline_tree()}
+    response = invoke(AdminTemplateViewSet, "clone", data, "post", pk=source.pk)
+    assert response.data["result"] is False
+    data["space_id"] = source.space_id
+    request = APIRequestFactory().post("/", data, format="json")
+    force_authenticate(request, user=SimpleNamespace(username="viewer", is_superuser=False, is_authenticated=True))
+    response = AdminTemplateViewSet.as_view({"post": "clone"})(request, pk=source.pk)
+    assert response.data["result"] is False
+    assert not Template.objects.filter(name="copy").exists()
+
+
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_clone_label_failure_rolls_back_snapshot_and_allows_retry(templates):
+    source, other = templates
+    foreign = Label.objects.create(name="foreign", space_id=other.space_id)
+    data = {
+        "space_id": source.space_id,
+        "name": "copy",
+        "pipeline_tree": build_default_pipeline_tree(),
+        "labels": [foreign.pk],
+    }
+    before = Template.objects.count(), TemplateSnapshot.objects.count()
+    assert invoke(AdminTemplateViewSet, "clone", data, "post", pk=source.pk).data["result"] is False
+    data["labels"] = [Label.objects.create(name="global").pk]
+    with patch.object(TemplateLabelRelation.objects, "set_labels", side_effect=RuntimeError("label failure")):
+        with pytest.raises(RuntimeError, match="label failure"):
+            invoke(AdminTemplateViewSet, "clone", data, "post", pk=source.pk)
+    assert (Template.objects.count(), TemplateSnapshot.objects.count()) == before
+    response = invoke(AdminTemplateViewSet, "clone", data, "post", pk=source.pk)
+    assert response.data["result"] is True, response.data
+    assert Template.objects.filter(name="copy").count() == 1
