@@ -155,6 +155,7 @@
           return data;
         });
         return graphToJson({
+          gateways: this.gateways,
           lines: this.lines,
           locations,
         });

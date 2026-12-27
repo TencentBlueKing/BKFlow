@@ -92,7 +92,10 @@ def compute_tree_fingerprint(pipeline_tree: dict) -> dict:
     flows = {
         fid: {"source": f.get("source"), "target": f.get("target")} for fid, f in pipeline_tree.get("flows", {}).items()
     }
-    gateways = {gid: g.get("conditions", {}) for gid, g in pipeline_tree.get("gateways", {}).items()}
+    gateways = {
+        gid: [g.get("conditions", {}), g["ai_decision"]] if "ai_decision" in g else g.get("conditions", {})
+        for gid, g in pipeline_tree.get("gateways", {}).items()
+    }
     constants = {
         key: {"source_type": c.get("source_type"), "source_info": c.get("source_info"), "value": c.get("value")}
         for key, c in pipeline_tree.get("constants", {}).items()
@@ -168,6 +171,12 @@ def build_dependency_graph(pipeline_tree: dict) -> dict:
         referenced_vars = get_activity_referenced_var_keys(act)
         producers = {var_producer[var_key] for var_key in referenced_vars if var_key in var_producer}
         for producer in producers:
+            if producer in data and producer != nid:
+                data[producer].add(nid)
+
+    for nid, gate in gateways.items():
+        for key in gate.get("ai_decision", {}).get("context", []):
+            producer = var_producer.get(key)
             if producer in data and producer != nid:
                 data[producer].add(nid)
 

@@ -94,7 +94,9 @@ class ComponentModelFilter(FilterSet):
 
 
 class ComponentModelSetViewSet(TenantScopeMixin, BKFLOWCommonMixin, ReadOnlyViewSet):
-    queryset = ComponentModel.objects.filter(status=True).exclude(code__in=["remote_plugin", "uniform_api"])
+    queryset = ComponentModel.objects.filter(status=True).exclude(
+        code__in=["remote_plugin", "uniform_api", "ai_decision"]
+    )
     retrieve_queryset = ComponentModel.objects.filter(status=True).order_by("name")
     serializer_class = ComponentModelListSerializer
     retrieve_serializer_class = ComponentModelDetailSerializer
