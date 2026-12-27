@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import copy
 import json
 import logging
@@ -32,6 +33,7 @@ from requests import Response
 from bkflow.exceptions import APIRequestError, ValidationError
 from bkflow.utils import jsonschema_compat as jsonschema
 from bkflow.utils.apigw import check_url_from_apigw
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
 
 logger = logging.getLogger("root")
 
@@ -86,7 +88,7 @@ class HttpRequestMixin:
         method: str,
         headers=None,
         data=None,
-        verify=False,
+        verify=None,
         cert=None,
         timeout=None,
         cookie=None,
@@ -94,6 +96,7 @@ class HttpRequestMixin:
         *args,
         **kwargs,
     ) -> HttpRequestResult:
+        verify = resolve_outbound_ssl_verify(verify)
 
         masked_data, masked_headers = {}, {}
         if isinstance(headers, dict) and "X-Bkapi-Authorization" in headers:
@@ -245,6 +248,8 @@ class ApiGwClient(ApigwClientMixin, HttpRequestMixin):
             headers = self.gen_default_apigw_header(app_code=settings.BK_APP_CODE, app_secret=settings.BK_APP_SECRET)
 
         timeout = kwargs.pop("timeout", self.TIMEOUT)
+        # 网关签名头会随重定向发送到新地址，请求统一 API 时不跟随跳转。
+        kwargs["allow_redirects"] = False
         return self.http_request(
             url=url,
             method=method,

@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 import logging
 
 from rest_framework import permissions
@@ -23,13 +24,15 @@ from rest_framework import permissions
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.permission.models import ResourceType, TokenPermissionType
 from bkflow.permission.services import get_valid_token
+from bkflow.template.permissions import resolve_scoped_request_data
 from bkflow.template.serializers.template import TemplateRelatedResourceSerializer
 
 logger = logging.getLogger("root")
 
 
 class DecisionTableUserPermission(permissions.BasePermission):
-    NEED_TEMPLATE_EDIT_ACTIONS = ["list", "create", "update", "partial_update", "delete", "evaluate"]
+    # Fail-Closed：仅显式声明的只读动作允许 VIEW 权限，写操作及其他动作默认要求 EDIT/MOCK。
+    READ_ONLY_ACTIONS = {"retrieve"}
 
     @staticmethod
     def _matches_template_id(resource_id, template_id):
@@ -39,9 +42,31 @@ class DecisionTableUserPermission(permissions.BasePermission):
         except (TypeError, ValueError):
             return False
 
+    def _allows_grant(self, view, grant, space_id, template_id, is_superuser):
+        is_read_only = view.action in self.READ_ONLY_ACTIONS
+        if grant.resource_type == ResourceType.TEMPLATE.value and self._matches_template_id(
+            grant.resource_id, template_id
+        ):
+            if is_read_only or grant.permission_type in [
+                TokenPermissionType.EDIT.value,
+                TokenPermissionType.MOCK.value,
+            ]:
+                return True
+        if grant.resource_type == ResourceType.TASK.value and is_read_only:
+            try:
+                client = TaskComponentClient(space_id=space_id, from_superuser=is_superuser)
+                result = client.get_task_detail(task_id=grant.resource_id)
+            except Exception:
+                logger.warning("[DecisionTableUserPermission] get_task_detail failed, task_id=%s", grant.resource_id)
+                return False
+            if result.get("result") and self._matches_template_id(
+                result.get("data", {}).get("template_id"), template_id
+            ):
+                return True
+        return False
+
     def has_permission(self, request, view):
-        data = request.query_params or request.data
-        ser = TemplateRelatedResourceSerializer(data=data)
+        ser = TemplateRelatedResourceSerializer(data=resolve_scoped_request_data(request))
         ser.is_valid(raise_exception=True)
         space_id, template_id = ser.validated_data["space_id"], ser.validated_data["template_id"]
         token = get_valid_token(request.token, request.user.username, space_id, request)
@@ -49,35 +74,22 @@ class DecisionTableUserPermission(permissions.BasePermission):
             return False
 
         for grant in token.get_grants():
-            if grant.resource_type == ResourceType.TEMPLATE.value and self._matches_template_id(
-                grant.resource_id, template_id
-            ):
-                if view.action not in self.NEED_TEMPLATE_EDIT_ACTIONS or grant.permission_type in [
-                    TokenPermissionType.EDIT.value,
-                    TokenPermissionType.MOCK.value,
-                ]:
-                    return True
-            if grant.resource_type == ResourceType.TASK.value and view.action not in self.NEED_TEMPLATE_EDIT_ACTIONS:
-                try:
-                    client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
-                    result = client.get_task_detail(task_id=grant.resource_id)
-                except Exception:
-                    logger.warning(
-                        "[DecisionTableUserPermission] get_task_detail failed, task_id=%s", grant.resource_id
-                    )
-                    continue
-                if not result.get("result"):
-                    continue
-                if self._matches_template_id(result.get("data", {}).get("template_id"), template_id):
-                    return True
+            if self._allows_grant(view, grant, space_id, template_id, request.user.is_superuser):
+                return True
         return False
 
     def has_object_permission(self, request, view, obj):
-        data = request.query_params or request.data
-        ser = TemplateRelatedResourceSerializer(data=data)
+        ser = TemplateRelatedResourceSerializer(data=resolve_scoped_request_data(request))
         ser.is_valid(raise_exception=True)
         space_id, template_id = ser.validated_data["space_id"], ser.validated_data["template_id"]
+        if str(getattr(obj, "space_id", "")) != str(space_id) or str(getattr(obj, "template_id", "")) != str(
+            template_id
+        ):
+            return False
         token = get_valid_token(request.token, request.user.username, space_id, request)
         if token is None:
             return False
-        return obj.template_id == template_id
+        for grant in token.get_grants():
+            if self._allows_grant(view, grant, space_id, template_id, request.user.is_superuser):
+                return True
+        return False

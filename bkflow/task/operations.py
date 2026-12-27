@@ -851,6 +851,15 @@ class TaskNodeOperation:
         if _is_open_plugin_callback_data(callback_data):
             return self._handle_open_plugin_callback(callback_data)
 
+        # 服务端已登记开放插件回调映射时，必须携带一次性令牌；不能因为
+        # 调用方省略 X-Callback-Token 头就退回普通回调分支。
+        if (
+            _get_open_plugin_callback_ref_model()
+            .objects.filter(task_id=self.task_instance.id, node_id=self.node_id)
+            .exists()
+        ):
+            return OperationResult(result=False, message="missing callback token")
+
         runtime = BambooDjangoRuntime()
         version = kwargs.get("version")
         if not version:

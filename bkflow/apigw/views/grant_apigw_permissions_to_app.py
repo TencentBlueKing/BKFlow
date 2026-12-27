@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -24,6 +23,9 @@ from apigw_manager.apigw.decorators import apigw_require
 from apigw_manager.apigw.utils import get_configuration
 from apigw_manager.core.permission import Manager as PermissionManager
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
+from django.http import JsonResponse
+from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -42,6 +44,19 @@ logger = logging.getLogger("root")
 @return_json_response
 def grant_apigw_permissions_to_app(request):
     """限制接口：用于平台级应用给其他应用进行授权"""
+    app = getattr(request, "app", None)
+    grant_apps = getattr(settings, "BK_APIGW_GRANT_APPS", []) or []
+    if not app or not getattr(app, "verified", False) or getattr(app, "bk_app_code", None) not in grant_apps:
+        return JsonResponse(
+            status=403,
+            data={
+                "result": False,
+                "data": None,
+                "code": err_code.ERROR.code,
+                "message": _("当前应用无权调用网关授权接口"),
+            },
+        )
+
     data = json.loads(request.body)
 
     ser = ApigwPermissionGrantSerializer(data=data)

@@ -48,7 +48,6 @@ def get_user_timezone(request, use_cache=True):
         request.headers.get(settings.APP_INTERNAL_TIME_ZONE_HEADER_KEY),
         request.headers.get("blueking-timezone"),
         cookies.get("blueking_timezone"),
-        getattr(request, "session", {}).get("blueking_timezone"),
     ):
         time_zone = _valid_timezone(value)
         if time_zone:

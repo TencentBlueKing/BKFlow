@@ -16,3 +16,14 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
+from django.conf import settings
+
+
+def resolve_outbound_ssl_verify(verify=None):
+    """解析出站 HTTP 请求的证书校验参数，默认开启校验，可通过开关关闭。"""
+    if verify is not None:
+        return verify
+    if not settings.configured:
+        return True
+    return not getattr(settings, "SKIP_OUTBOUND_SSL_VERIFY", False)

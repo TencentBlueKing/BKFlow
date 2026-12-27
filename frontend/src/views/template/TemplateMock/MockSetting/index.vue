@@ -604,7 +604,7 @@
           const { outputs: respOutputs, forms, inputs } = resp.data;
           // 获取host
           const { origin } = window.location;
-          const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${plugin}/`;
+          const hostUrl = `${origin + window.SITE_URL}plugin_service/data_api/${this.spaceId}/${plugin}/`;
           $.context.bk_plugin_api_host[plugin] = hostUrl;
           if (forms.renderform) {
             // 输入参数

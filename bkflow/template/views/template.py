@@ -119,6 +119,8 @@ from bkflow.utils.pipeline import (
     build_default_pipeline_tree,
     replace_subprocess_version,
 )
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
+from bkflow.utils.validate import OutboundCallbackValidator
 from bkflow.utils.version import bump_custom
 from bkflow.utils.views import AdminModelViewSet, SimpleGenericViewSet, UserModelViewSet
 from bkflow.utils.webhook import clear_scope_webhooks
@@ -302,7 +304,24 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
         ser.is_valid(raise_exception=True)
         space_id = ser.validated_data["space_id"]
         is_full = ser.validated_data["is_full"]
-        template_ids = ser.validated_data["template_ids"]
+        template_ids = ser.validated_data.get("template_ids") or []
+
+        # 删除关联资源（Webhook/标签/触发器/决策表探测）必须和模板删除使用同一空间范围。
+        # is_full=True 时强制以本空间当前有效模板集合为准，忽略调用方可能混入的异空间 template_ids；
+        # is_full=False 时混入异空间模板直接整体拒绝。
+        if is_full:
+            template_ids = list(
+                Template.objects.filter(space_id=space_id, is_deleted=False).values_list("id", flat=True)
+            )
+        else:
+            valid_ids = set(
+                Template.objects.filter(space_id=space_id, id__in=template_ids).values_list("id", flat=True)
+            )
+            if valid_ids != set(template_ids):
+                return Response(
+                    exception=True,
+                    data={"detail": "template does not belong to the specified space"},
+                )
 
         failed_data = {}
         decision_templates = list(
@@ -374,11 +393,9 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
                 message = clear_result["message"]
                 logger.error(message)
                 raise Exception(message)
-            trigger_ids = Trigger.objects.filter(template_id__in=ser.validated_data["template_ids"]).values_list(
-                "id", flat=True
-            )
+            trigger_ids = Trigger.objects.filter(template_id__in=to_delete_ids).values_list("id", flat=True)
             Trigger.objects.batch_delete_by_ids(space_id=space_id, trigger_ids=list(trigger_ids), is_full=is_full)
-            TemplateLabelRelation.objects.filter(template_id__in=template_ids).delete()
+            TemplateLabelRelation.objects.filter(template_id__in=to_delete_ids).delete()
 
         return Response({"delete_num": update_num})
 
@@ -463,6 +480,10 @@ class TemplateVersionViewSet(
         template_id = request.query_params.get("template_id")
         if not template_id:
             return Response({"detail": "template_id 参数不能为空"}, status=400)
+        template = Template.objects.filter(id=template_id).first()
+        if template is None:
+            return Response(exception=True, data={"detail": "模板不存在"})
+        self.check_object_permissions(request, template)
         queryset = self.filter_queryset(self.get_queryset().filter(template_id=template_id))
         page = self.paginate_queryset(queryset)
         if page is not None:
@@ -539,6 +560,13 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         scope_type = request.query_params.get("scope_type")
         empty_scope = request.query_params.get("empty_scope")
         space_id = request.query_params.get("space_id")
+
+        # list_template 是 detail=False，权限只校验请求 space_id；
+        # queryset 必须同步收敛到该空间，避免枚举其他空间模板。
+        if space_id:
+            queryset = queryset.filter(space_id=space_id)
+        elif not getattr(request.user, "is_superuser", False):
+            return Response(exception=True, data={"detail": "space_id 参数不能为空"})
 
         if scope_type is None and scope_value is None and empty_scope:
             queryset = queryset.filter(scope_type__isnull=True, scope_value__isnull=True)
@@ -782,6 +810,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         space_id = request.GET.get("space_id")
         if not template_ids:
             return Response(exception=True, data={"message": "template_ids is required"})
+        if not space_id:
+            return Response(exception=True, data={"message": "space_id is required"})
         template_ids = template_ids.split(",")
         template_objs = Template.objects.filter(id__in=template_ids, space_id=space_id)
         data = [
@@ -980,26 +1010,29 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
 
         verify_data = serializer.validated_data.copy()
         verify_data["url"] = verify_data.pop("endpoint")
+        # 默认开启证书校验；自签名/内网 Webhook 可按需关闭 BKAPP_WEBHOOK_VERIFY_SSL 或开启 BKAPP_SKIP_OUTBOUND_SSL_VERIFY。
+        verify_data["verify"] = getattr(settings, "WEBHOOK_VERIFY_SSL", resolve_outbound_ssl_verify())
+
+        valid_url, _allowed_domains = OutboundCallbackValidator.validate(verify_data["url"])
+        if not valid_url:
+            return Response({"detail": "webhook host is not allowed"}, exception=True)
 
         try:
             verify_result = verify_webhook_endpoint(verify_data)
-        except Exception as e:
-            message = str(e)
-            return Response({"detail": message}, exception=True)
+        except Exception:
+            logger.exception("[verify_webhook_configuration] request failed")
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.exe_data:
-            message = "HTTP请求处理失败：请求URL错误"
-            return Response({"detail": message}, exception=True)
+            return Response({"detail": "webhook request failed"}, exception=True)
 
         if verify_result.ok:
             return Response({"detail": "success"})
-        else:
-            verify_response = verify_result.json_response()
-            error_content = (
-                verify_response.get("message") if isinstance(verify_response, dict) else str(verify_response)
-            )
-            message = f"HTTP请求处理失败：status_code={verify_result.response_status_code}, content={error_content}"
-            return Response({"detail": message}, exception=True)
+
+        logger.warning(
+            "[verify_webhook_configuration] remote status=%s", getattr(verify_result, "response_status_code", None)
+        )
+        return Response({"detail": "webhook request failed"}, exception=True)
 
 
 @method_decorator(login_exempt, name="dispatch")

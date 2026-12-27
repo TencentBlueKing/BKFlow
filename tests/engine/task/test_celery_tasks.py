@@ -43,7 +43,7 @@ from bkflow.task.models import (
     TimeoutNodesRecord,
 )
 from bkflow.task.operations import OperationResult
-from bkflow.task.utils import ATOM_FAILED
+from bkflow.task.utils import ATOM_FAILED, TASK_FINISHED
 from bkflow.utils.pipeline import build_default_pipeline_tree
 
 
@@ -329,24 +329,51 @@ class TestSendTaskMessage:
         """每个测试方法执行前的设置"""
         self.pipeline_tree = build_default_pipeline_tree()
 
+    @pytest.mark.parametrize(
+        ("msg_type", "event"),
+        [(ATOM_FAILED, WebhookEventType.TASK_FAILED), (TASK_FINISHED, WebhookEventType.TASK_FINISHED)],
+    )
+    @patch("bkflow.task.celery.tasks.InterfaceModuleClient")
+    @patch("bkflow.task.celery.tasks.send_task_instance_message")
+    def test_send_task_message_from_legacy_queue(self, mock_send_msg, mock_client_class, msg_type, event):
+        """兼容旧 Worker 入队的未携带 node_id 的通知消息。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
+
+        send_task_message.apply(kwargs={"task_id": task_instance.instance_id, "msg_type": msg_type}, throw=True)
+
+        mock_send_msg.assert_called_once_with(task_instance, msg_type)
+        broadcast = mock_client_class.return_value.broadcast_task_events
+        broadcast.assert_called_once()
+        data = broadcast.call_args.kwargs["data"]
+        assert data["event"] == event.value
+        assert data["task_id"] == task_instance.id
+        if msg_type == ATOM_FAILED:
+            assert data["extra_info"]["extra_data"] == {
+                "failed_node": None,
+                "failed_node_name": None,
+                "failed_message": "",
+            }
+
     @patch("bkflow.task.celery.tasks.InterfaceModuleClient")
     @patch("bkflow.task.celery.tasks.send_task_instance_message")
     def test_send_task_message_failed(self, mock_send_msg, mock_client_class):
         """测试发送任务失败消息"""
         task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=self.pipeline_tree)
+        node_id = next(iter(task_instance.execution_data["activities"]))
 
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
         mock_client.broadcast_task_events.return_value = None
 
-        send_task_message(task_instance.instance_id, None, ATOM_FAILED)
+        send_task_message(task_id=task_instance.instance_id, node_id=node_id, msg_type=ATOM_FAILED)
 
         mock_send_msg.assert_called_once_with(task_instance, ATOM_FAILED)
         mock_client.broadcast_task_events.assert_called_once()
 
         # 验证事件类型
-        call_args = mock_client.broadcast_task_events.call_args
-        assert call_args[1]["data"]["event"] == WebhookEventType.TASK_FAILED.value
+        data = mock_client.broadcast_task_events.call_args.kwargs["data"]
+        assert data["event"] == WebhookEventType.TASK_FAILED.value
+        assert data["extra_info"]["extra_data"]["failed_node"] == node_id
 
     @patch("bkflow.task.celery.tasks.InterfaceModuleClient")
     @patch("bkflow.task.celery.tasks.send_task_instance_message")
@@ -357,7 +384,7 @@ class TestSendTaskMessage:
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
 
-        send_task_message(task_instance.instance_id, None, "finished")
+        send_task_message(task_id=task_instance.instance_id, node_id=None, msg_type=TASK_FINISHED)
 
         # 验证事件类型
         call_args = mock_client.broadcast_task_events.call_args
@@ -369,7 +396,7 @@ class TestSendTaskMessage:
         """测试发送消息（任务不存在）"""
         fake_instance_id = "fake_instance_id"
 
-        send_task_message(fake_instance_id, None, ATOM_FAILED)
+        send_task_message(task_id=fake_instance_id, node_id=None, msg_type=ATOM_FAILED)
 
         # 不应该调用发送消息
         mock_send_msg.assert_not_called()
@@ -383,7 +410,7 @@ class TestSendTaskMessage:
         mock_send_msg.side_effect = Exception("send error")
 
         # 不应该抛出异常
-        send_task_message(task_instance.instance_id, None, ATOM_FAILED)
+        send_task_message(task_id=task_instance.instance_id, node_id=None, msg_type=ATOM_FAILED)
 
 
 @pytest.mark.django_db(transaction=True)
