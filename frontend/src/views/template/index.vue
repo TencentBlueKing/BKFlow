@@ -1,5 +1,5 @@
 <template>
-  <router-view />
+  <router-view :key="$route.params.templateId" />
 </template>
 <script>
   export default {

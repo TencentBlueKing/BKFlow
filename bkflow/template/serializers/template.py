@@ -250,11 +250,8 @@ class TemplateSerializer(serializers.ModelSerializer):
             logger.error(f"TemplateLabelRelation set_labels error: {e}")
             raise serializers.ValidationError(_("流程保存失败: 标签设置失败, 请检查配置后重试"))
 
-    @transaction.atomic()
-    def update(self, instance, validated_data):
-        # TODO: 需要校验哪些字段是不可以更新的
-        pipeline_tree = validated_data.pop("pipeline_tree", None)
-        template_labels = validated_data.pop("labels", None)
+    @staticmethod
+    def check_plugin_authorization(pipeline_tree, space_id):
         # 检查新建任务的流程中是否有未二次授权的蓝鲸插件
         try:
             exist_code_list = [
@@ -262,10 +259,17 @@ class TemplateSerializer(serializers.ModelSerializer):
                 for node in pipeline_tree["activities"].values()
                 if node["type"] == "ServiceActivity" and node["component"].get("data", {}).get("plugin_code")
             ]
-            BKPluginAuthorization.objects.batch_check_authorization(exist_code_list, str(instance.space_id))
+            BKPluginAuthorization.objects.batch_check_authorization(exist_code_list, str(space_id))
         except Exception as e:
-            logger.exception(f"TemplateSerializer update error, err = {e}")
-            raise serializers.ValidationError(detail={"msg": (f"更新失败,{e}")})
+            logger.exception(f"TemplateSerializer plugin authorization error, err = {e}")
+            raise serializers.ValidationError(detail={"msg": (f"保存失败,{e}")})
+
+    @transaction.atomic()
+    def update(self, instance, validated_data):
+        # TODO: 需要校验哪些字段是不可以更新的
+        pipeline_tree = validated_data.pop("pipeline_tree", None)
+        template_labels = validated_data.pop("labels", None)
+        self.check_plugin_authorization(pipeline_tree, instance.space_id)
         pre_pipeline_tree = instance.get_detail_pipeline_tree()
         username = self.context["request"].user.username
         validated_data["extra_info"] = self._build_open_plugin_extra_info(
