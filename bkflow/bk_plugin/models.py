@@ -21,7 +21,7 @@ import logging
 from enum import Enum
 
 from django.conf import settings
-from django.db import models, transaction
+from django.db import connections, models, transaction
 from django.utils.timezone import localtime
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
@@ -41,6 +41,21 @@ class BKPluginManager(models.Manager):
         from bkflow.bk_plugin.tenant import get_plugin_tenant_id
 
         return self.filter(tenant_id__in=[get_plugin_tenant_id(space_id), "system"])
+
+    def filter_by_manager(self, queryset, username):
+        """按负责人列表精确匹配插件，兼容不同数据库的 JSON 查询语义。"""
+        if not isinstance(username, str) or not username:
+            return queryset.none()
+        candidates = queryset
+        connection = connections[queryset.db]
+        if connection.features.supports_json_field_contains:
+            candidates = candidates.filter(managers__contains=[username])
+        matched_codes = [
+            plugin.code
+            for plugin in candidates.only("code", "managers")
+            if isinstance(plugin.managers, list) and username in plugin.managers
+        ]
+        return queryset.filter(code__in=matched_codes)
 
     def fill_plugin_info(self, remote_plugin):
         """

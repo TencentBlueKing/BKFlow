@@ -63,9 +63,7 @@ def seed_space_data(space_id):
         PluginCatalogRevisionConfig,
         PluginAdmissionStrategyConfig,
     ):
-        SpaceConfig.objects.create(
-            space_id=space_id, name=config.name, value_type="JSON", json_value={"ready": True}
-        )
+        SpaceConfig.objects.create(space_id=space_id, name=config.name, value_type="JSON", json_value={"ready": True})
 
 
 def assert_space_data_count(space_id, expected):
@@ -77,10 +75,9 @@ def assert_space_data_count(space_id, expected):
         PluginChangeRecord,
     )
     assert [model.objects.filter(space_id=space_id).count() for model in models] == [expected] * len(models)
-    assert (
-        SpaceConfig.objects.filter(space_id=space_id, name__in=PluginMigrationService.RESET_CONFIG_NAMES).count()
-        == expected
-    )
+    assert SpaceConfig.objects.filter(
+        space_id=space_id, name__in=PluginMigrationService.RESET_CONFIG_NAMES
+    ).count() == expected * len(PluginMigrationService.RESET_CONFIG_NAMES)
 
 
 @pytest.mark.django_db

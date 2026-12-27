@@ -48,9 +48,8 @@ class TestSpaEntriesEnsureCsrfCookie:
         response = is_admin_or_space_superuser(request)
         assert response.cookies[settings.CSRF_COOKIE_NAME].value == request.META["CSRF_COOKIE"]
 
-    @mock.patch("bkflow.interface.views.SpaceConfig.objects.filter")
-    def test_is_current_space_admin_marks_csrf_cookie(self, mock_filter):
-        mock_filter.return_value.exists.return_value = False
+    @mock.patch("bkflow.interface.views.SpaceConfig.objects.is_space_superuser", return_value=False)
+    def test_is_current_space_admin_marks_csrf_cookie(self, _mock_is_superuser):
         request = _request("/is_current_space_admin/", get_params={"space_id": "240"})
         response = is_admin_or_current_space_superuser(request)
         assert response.cookies[settings.CSRF_COOKIE_NAME].value == request.META["CSRF_COOKIE"]

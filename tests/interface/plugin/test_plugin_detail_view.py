@@ -218,27 +218,24 @@ def test_detail_route_rejects_request_without_permission(api_client, db):
 class TestPluginDetailRequestSerializerNullScope:
     """模板未设置流程范围时前端会把 scope_type/scope_value 原样传成 null。"""
 
-    def test_null_scope_and_source_key_normalized_to_empty_string(self):
-        """scope_type/scope_value/source_key 传 null 应归一为空串，不报「字段不能为 null」。"""
-        ser = PluginDetailRequestSerializer(
-            data=uniform_request(source_key=None, scope_type=None, scope_value=None)
-        )
+    def test_uniform_api_normalizes_null_scope_with_valid_source(self):
+        """API 插件保留来源，未设置的流程范围归一为空串。"""
+        ser = PluginDetailRequestSerializer(data=uniform_request(scope_type=None, scope_value=None))
 
         assert ser.is_valid(), ser.errors
         assert ser.validated_data["scope_type"] == ""
         assert ser.validated_data["scope_value"] == ""
-        assert ser.validated_data["source_key"] == ""
+        assert ser.validated_data["source_key"] == "sops"
 
     def test_null_scope_type_with_non_uniform_api_passes(self):
         """非 uniform_api 插件允许 source_key 为空，scope_type 为 null 同样归一。"""
         ser = PluginDetailRequestSerializer(
-            data=uniform_request(
-                plugin_type="component", source_key=None, scope_type=None, scope_value=""
-            )
+            data=uniform_request(plugin_type="component", source_key=None, scope_type=None, scope_value="")
         )
 
         assert ser.is_valid(), ser.errors
         assert ser.validated_data["scope_type"] == ""
+        assert ser.validated_data["source_key"] == ""
 
     def test_null_source_key_still_required_for_uniform_api(self):
         """uniform_api 仍必须带 source_key，传 null 归一成空串后被业务校验拒绝。"""

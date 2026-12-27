@@ -47,9 +47,11 @@ from bkflow.space.configs import (
 class TestSpaceConfigHandler:
     def test_get_all_configs(self):
         configs = SpaceConfigHandler.get_all_configs()
-        assert len(configs) == 12
-        configs = SpaceConfigHandler.get_all_configs(only_public=True)
-        assert len(configs) == 10
+        public_configs = SpaceConfigHandler.get_all_configs(only_public=True)
+        catalog_configs = {"plugin_catalog_migration", "plugin_catalog_revision", "plugin_admission_strategy"}
+        assert catalog_configs <= configs.keys() - public_configs.keys()
+        assert len(configs) == 15
+        assert len(public_configs) == 10
 
     def test_get_config(self):
         # valid cases

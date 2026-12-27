@@ -113,8 +113,7 @@ class DebugService:
                 self._pipeline_tree = Template.objects.get(id=self.template_id).pipeline_tree
         from bkflow.template.tenant import validate_template_references
 
-        if settings.ENABLE_MULTI_TENANT_MODE:
-            validate_template_references(self.space_id, self._pipeline_tree)
+        validate_template_references(self.space_id, self._pipeline_tree)
         return self._pipeline_tree
 
     def get_or_create_context(self) -> DebugContext:
@@ -590,7 +589,7 @@ class DebugService:
                 self._freeze_debug_tree(ctx, operator)
 
             template = Template.objects.filter(id=self.template_id).first()
-            tenant_id = ensure_space_tenant(self.request, template.space_id)
+            tenant_id = ensure_space_tenant(self.request, template.space_id if template else self.space_id)
             create_data = {
                 "template_id": self.template_id,
                 "space_id": self.space_id,
@@ -1317,7 +1316,7 @@ class DebugService:
             self._freeze_debug_tree(ctx, operator, ns.node_id, execution_mode="real")
             mini_tree = build_single_node_pipeline_tree(self.pipeline_tree, ns.node_id, var_values)
             template = Template.objects.filter(id=self.template_id).first()
-            tenant_id = ensure_space_tenant(self.request, template.space_id)
+            tenant_id = ensure_space_tenant(self.request, template.space_id if template else self.space_id)
             create_result = client.create_task(
                 {
                     "template_id": self.template_id,

@@ -41,7 +41,7 @@ def bkflow_settings(request):
         path = "README_en.md" if language == "en" else "docs/guide/introduction.md"
         doc_url = f"https://github.com/TencentBlueKing/BKFlow/blob/master/{path}"
     run_ver_key = "BKAPP_RUN_VER_NAME" if language == "zh-cn" else "BKAPP_RUN_VER_NAME_{}".format(language.upper())
-    time_zone = get_user_timezone(request)
+    time_zone = get_user_timezone(request, use_cache=False)
     if not time_zone:
         time_zone = request.session.get("blueking_timezone", settings.TIME_ZONE)
 

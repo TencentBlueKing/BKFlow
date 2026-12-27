@@ -143,7 +143,7 @@ class TestHttpApi:
         result = http._http_request(method="HEAD", url=url, headers=headers)
 
         assert result == {"result": True, "message": "success", "request_id": "123"}
-        mock_head.assert_called_with(url=url, headers=headers, verify=False, cert=None, timeout=None, cookies=None)
+        mock_head.assert_called_with(url=url, headers=headers, verify=True, cert=None, timeout=None, cookies=None)
 
     @mock.patch("bkflow.contrib.api.http.curlify")
     @mock.patch("bkflow.contrib.api.http.requests.get")
@@ -245,3 +245,33 @@ class TestHttpApi:
             cookies={"token": "xyz"},
         )
         assert result["result"] is True
+
+    @mock.patch("bkflow.contrib.api.http.requests.get")
+    def test_curl_log_redacts_sensitive_headers(self, mock_get):
+        import requests
+
+        prepared = requests.Request(
+            "GET",
+            "https://example.com/api",
+            headers={
+                "Authorization": "Bearer secret-val",
+                "X-Api-Token": "tok-val",
+                "X-Trace-Id": "trace-123",
+            },
+        ).prepare()
+        mock_resp = mock.Mock()
+        mock_resp.ok = True
+        mock_resp.json.return_value = {"result": True, "request_id": "req-1"}
+        mock_resp.request = prepared
+        mock_get.return_value = mock_resp
+
+        with mock.patch("bkflow.contrib.api.http.curlify.to_curl", return_value="curl") as mock_to_curl:
+            result = http.get("https://example.com/api", {})
+
+        assert result["result"] is True
+        sanitized_req = mock_to_curl.call_args.args[0]
+        assert sanitized_req.headers["Authorization"] == "******"
+        assert sanitized_req.headers["X-Api-Token"] == "******"
+        assert sanitized_req.headers["X-Trace-Id"] == "trace-123"
+        # 原请求头不应被就地修改
+        assert prepared.headers["Authorization"] == "Bearer secret-val"

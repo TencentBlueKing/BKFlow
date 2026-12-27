@@ -26,5 +26,12 @@ class TestApigwUtils:
 
         # Exact match pattern
         mock_settings.BK_APIGW_NETLOC_PATTERN = r"^apigw\.example\.com$"
+        mock_settings.BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX = False
         assert check_url_from_apigw("http://apigw.example.com/path") is True
         assert check_url_from_apigw("http://sub.apigw.example.com") is False
+
+        # 存量前缀式 pattern 只有在显式开启兼容开关时才放行
+        mock_settings.BK_APIGW_NETLOC_PATTERN = r"^bkapi\.example\.com"
+        assert check_url_from_apigw("http://bkapi.example.com.cn/path") is False
+        mock_settings.BK_APIGW_NETLOC_PATTERN_ALLOW_PREFIX = True
+        assert check_url_from_apigw("http://bkapi.example.com.cn/path") is True

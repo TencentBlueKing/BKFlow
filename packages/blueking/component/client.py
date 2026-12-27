@@ -18,7 +18,6 @@ to the current version of the project delivered to anyone in the future.
 """
 
 
-import logging
 import random
 import time
 import urllib.parse
@@ -26,17 +25,10 @@ import urllib.parse
 import requests
 import ujson as json
 
+from bkflow.utils.ssl import resolve_outbound_ssl_verify
+
 from . import collections, conf
 from .utils import get_signature
-
-# shutdown urllib3's warning
-try:
-    requests.packages.urllib3.disable_warnings()
-except Exception:
-    pass
-
-
-logger = logging.getLogger("component")
 
 
 class BaseComponentClient:
@@ -119,8 +111,9 @@ class BaseComponentClient:
             headers["blueking-language"] = self.language
 
         params, data = self.merge_params_data_with_common_args(method, params, data, enable_app_secret=True)
-        logger.debug("Calling %s %s with params=%s, data=%s, headers=%s", method, url, params, data, headers)
-        return requests.request(method, url, params=params, data=data, verify=False, headers=headers, **kwargs)
+        return requests.request(
+            method, url, params=params, data=data, verify=resolve_outbound_ssl_verify(), headers=headers, **kwargs
+        )
 
     def __getattr__(self, key):
         if key not in self.available_collections:
@@ -153,8 +146,9 @@ class ComponentClientWithSignature(BaseComponentClient):
         params.update({"bk_timestamp": int(time.time()), "bk_nonce": random.randint(1, 2147483647)})
         params["bk_signature"] = get_signature(method, url_path, self.app_secret, params=params, data=data)
 
-        logger.debug("Calling %s %s with params=%s, data=%s", method, url, params, data)
-        return requests.request(method, url, params=params, data=data, verify=False, headers=headers, **kwargs)
+        return requests.request(
+            method, url, params=params, data=data, verify=resolve_outbound_ssl_verify(), headers=headers, **kwargs
+        )
 
 
 # 根据是否开启signature来判断使用的Client版本

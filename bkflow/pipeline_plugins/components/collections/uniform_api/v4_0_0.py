@@ -34,6 +34,7 @@ from bkflow.task.open_plugin_callback import (
     issue_open_plugin_callback_token,
 )
 from bkflow.utils.handlers import handle_plain_log
+from bkflow.utils.tenant import get_task_tenant_id
 
 from .v3_0_0 import UniformAPIService as V3UniformAPIService
 
@@ -222,7 +223,13 @@ class UniformAPIService(V3UniformAPIService):
             return False
 
         client = UniformAPIClient()
-        headers = client.gen_default_apigw_header(app_code=app_code, app_secret=app_secret, username=operator)
+        extra_headers = {"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)} if settings.ENABLE_MULTI_TENANT_MODE else {}
+        headers = client.gen_default_apigw_header(
+            app_code=app_code,
+            app_secret=app_secret,
+            username=operator,
+            headers=extra_headers,
+        )
         api_config = self._get_api_config_by_url(validated_config, url)
         if api_config and getattr(api_config, "headers", None):
             headers.update(self._render_headers(api_config.headers, operator, parent_data))
@@ -374,7 +381,13 @@ class UniformAPIService(V3UniformAPIService):
             return False
 
         client = UniformAPIClient()
-        headers = client.gen_default_apigw_header(app_code=app_code, app_secret=app_secret, username=operator)
+        extra_headers = {"X-Bk-Tenant-Id": get_task_tenant_id(parent_data)} if settings.ENABLE_MULTI_TENANT_MODE else {}
+        headers = client.gen_default_apigw_header(
+            app_code=app_code,
+            app_secret=app_secret,
+            username=operator,
+            headers=extra_headers,
+        )
         polling_url = polling.get("url")
         api_config = self._get_api_config_by_url(validated_config, polling_url)
         if api_config and getattr(api_config, "headers", None):

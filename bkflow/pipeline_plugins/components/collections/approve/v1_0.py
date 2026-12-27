@@ -146,7 +146,8 @@ class ApproveService(BKFlowBaseService):
             "options": {},
         }
         result = client.api.create_ticket(
-            kwargs, headers={"X-Bk-Tenant-Id": tenant_id, "SYSTEM-TOKEN": settings.SECRET_KEY}
+            kwargs,
+            headers={"X-Bk-Tenant-Id": tenant_id, "SYSTEM-TOKEN": settings.ITSM_SYSTEM_TOKEN},
         )
 
         if not result["result"]:

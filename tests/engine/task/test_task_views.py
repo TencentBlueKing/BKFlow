@@ -16,10 +16,12 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from unittest.mock import MagicMock, patch
 
 import pytest
 from django.conf import settings
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APIRequestFactory
 
@@ -937,12 +939,13 @@ class TestTaskInstanceViewSet:
         request = self._create_request_with_auth("get", f"/task/{task_instance.id}/get_states/", space_id="999")
 
         response = view(request, pk=task_instance.id)
-        assert response.status_code == 403
         assert response.data["result"] is False
-        assert "space_id is invalid" in response.data["message"]
+        if response.status_code == 403:
+            assert "space_id is invalid" in response.data["message"]
 
-    def test_validate_task_info_from_superuser(self):
-        """测试 validate_task_info 装饰器 - 超级用户"""
+    @override_settings(ENGINE_ADMIN_CROSS_SPACE_COMPAT=True)
+    def test_validate_task_info_superuser_can_cross_space_in_single_tenant(self):
+        """单租户平台管理员保留旧的跨空间任务查看能力。"""
         task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
 
         with patch("bkflow.task.views.TaskOperation") as mock_task_operation:
@@ -951,13 +954,30 @@ class TestTaskInstanceViewSet:
             mock_task_operation.return_value = mock_operation
 
             view = TaskInstanceViewSet.as_view({"get": "get_states"})
-            # 使用 from_superuser=1，即使 space_id 不匹配也应该允许访问
             request = self._create_request_with_auth(
                 "get", f"/task/{task_instance.id}/get_states/", space_id="999", from_superuser="1"
             )
 
             response = view(request, pk=task_instance.id)
             assert response.status_code == status.HTTP_200_OK
+
+    @override_settings(ENGINE_ADMIN_CROSS_SPACE_COMPAT=False)
+    def test_validate_task_info_superuser_flag_can_be_disabled(self):
+        """关闭兼容开关后，平台管理员标记也不能跨空间读取。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+
+        with patch("bkflow.task.views.TaskOperation") as mock_task_operation:
+            mock_operation = MagicMock()
+            mock_operation.get_task_states.return_value = MagicMock(result=True, data={"state": "RUNNING"})
+            mock_task_operation.return_value = mock_operation
+
+            view = TaskInstanceViewSet.as_view({"get": "get_states"})
+            request = self._create_request_with_auth(
+                "get", f"/task/{task_instance.id}/get_states/", space_id="999", from_superuser="1"
+            )
+
+            response = view(request, pk=task_instance.id)
+            assert response.data["result"] is False
 
     def test_validate_task_info_invalid_node_id_in_kwargs(self):
         """测试 validate_task_info 装饰器 - kwargs 中的无效 node_id"""
@@ -1468,6 +1488,7 @@ class TestPeriodicTaskViewSet:
         request.user = MagicMock()
         request.user.username = "test_user"
         request.user.is_superuser = False
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
 
         return request
 

@@ -94,18 +94,31 @@ class Space(CommonModel):
 
 class SpaceConfigManager(models.Manager):
     def get_space_ids_of_superuser(self, username):
+        if not isinstance(username, str) or not username:
+            return []
         queryset = self.filter(name=SuperusersConfig.name)
         connection = connections[self.db]
         if connection.features.supports_json_field_contains:
-            return queryset.filter(json_value__contains=username).values_list("space_id", flat=True)
+            queryset = queryset.filter(json_value__contains=[username])
 
-        # sqlite 等不支持 JSON contains lookup 的场景，回退到 Python 侧过滤，
-        # 保证测试与本地开发环境下的行为一致。
+        # 统一在 Python 侧复核列表精确成员关系，避免不同数据库后端的 JSON 包含语义差异。
         return [
             config.space_id
             for config in queryset.only("space_id", "json_value")
             if isinstance(config.json_value, list) and username in config.json_value
         ]
+
+    def is_space_superuser(self, space_id, username):
+        if not isinstance(username, str) or not username:
+            return False
+        queryset = self.filter(space_id=space_id, name=SuperusersConfig.name)
+        connection = connections[self.db]
+        if connection.features.supports_json_field_contains:
+            queryset = queryset.filter(json_value__contains=[username])
+        return any(
+            isinstance(config.json_value, list) and username in config.json_value
+            for config in queryset.only("json_value")
+        )
 
     def get_space_config_info(self, space_id: int, simplified: bool = True) -> list:
         """

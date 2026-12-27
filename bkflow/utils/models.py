@@ -25,7 +25,7 @@ from django.db import models
 from django.utils.translation import gettext_lazy as _
 from pipeline.models import CompressJSONField, SnapshotManager
 
-from bkflow.utils.crypt import BaseCrypt, CredentialCrypt
+from bkflow.utils.crypt import CredentialCrypt
 from bkflow.utils.md5 import compute_pipeline_md5
 
 
@@ -91,7 +91,7 @@ class BaseSecretField:
     Secret字段：入库加密， 出库解密
     """
 
-    _crypt = BaseCrypt(instance_key=settings.PRIVATE_SECRET)
+    _crypt = CredentialCrypt(instance_key=settings.PRIVATE_SECRET)
 
     def from_db_value(self, value, expression, connection):
         if not value:

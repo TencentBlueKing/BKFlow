@@ -187,9 +187,7 @@ def test_template_serializer_writes_schema_snapshot(mock_is_circular_reference, 
     with mock.patch(
         "bkflow.template.serializers.template.PipelineTemplateWebPreviewer.validate_loop_variables",
         return_value={"is_valid": True},
-    ), mock.patch("bkflow.template.serializers.template.SpaceConfig.get_config", return_value="false"), mock.patch(
-        "bkflow.template.serializers.template.event_broadcast_signal.send"
-    ):
+    ), mock.patch("bkflow.template.serializers.template.event_broadcast_signal.send"):
         assert serializer.is_valid(), serializer.errors
         template = serializer.save()
 
@@ -234,9 +232,6 @@ def test_template_serializer_clears_open_plugin_snapshots_after_switching_to_nor
     ), mock.patch(
         "bkflow.template.serializers.template.PipelineTemplateWebPreviewer.validate_loop_variables",
         return_value={"is_valid": True},
-    ), mock.patch(
-        "bkflow.template.serializers.template.SpaceConfig.get_config",
-        return_value="false",
     ), mock.patch(
         "bkflow.template.serializers.template.send_callback"
     ), mock.patch(
@@ -892,7 +887,7 @@ class TestTemplateViewSet:
 
         assert response.data["result"] is allowed
         if not allowed:
-            assert response.data["code"] == "permission_denied"
+            assert response.data["code"] == "space_permission_denied"
             assert template.name == "Original Template"
             assert template.snapshot_id == snapshot.id
             assert TemplateSnapshot.objects.filter(template_id=template.id).count() == 1
