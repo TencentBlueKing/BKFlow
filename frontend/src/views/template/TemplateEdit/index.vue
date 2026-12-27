@@ -399,6 +399,7 @@
       };
     },
     computed: {
+      ...mapGetters('template/', ['isDeletedSubprocess']),
       ...mapState({
         atomConfig: state => state.atomForm.config,
         name: state => state.template.name,
@@ -425,6 +426,9 @@
         timeZone: state => state.timezone,
         projectId: state => state.project_id,
       }),
+      hasDeletedSubprocess() {
+        return Object.values(this.activities).some(node => node.type === 'SubProcess' && this.isDeletedSubprocess(node.template_id));
+      },
       canvasData() {
         if (!this.locations.length) {
           const pipelineTree = this.getPipelineTree();
@@ -589,6 +593,7 @@
         'setProjectBaseInfo',
         'setTemplateName',
         'setTemplateData',
+        'addDeletedSubprocessIds',
         'setInnerLocation',
         'setLocation',
         'setLocationXY',
@@ -635,7 +640,8 @@
         }
         this.lastedPipelineTree = tools.deepClone(pipelineTree);
         this.compVersion = null;
-        this.setPipelineTree(draftTplData.data.pipeline_tree);
+        this.addDeletedSubprocessIds(draftTplData.data.deleted_subprocess_ids);
+        this.setPipelineTree(pipelineTree);
         this.isChangeTplVersionTime = new Date().getTime();
         // 草稿版本需要构造 subprocess_info
         this.buildSubprocessInfoFromTree(pipelineTree);
@@ -650,7 +656,7 @@
         }
         const { activities } = pipelineTree;
         const subProcessNodes = Object.values(activities)
-          .filter(act => act.type === 'SubProcess' && act.template_id);
+          .filter(act => act.type === 'SubProcess' && act.template_id && !this.isDeletedSubprocess(act.template_id));
         if (subProcessNodes.length === 0) {
           this.constructedSubprocessInfo = [];
           return;
@@ -1302,7 +1308,9 @@
               isNodeValid = false;
             }
           } else { // @todo 子流程节点只校验名称和模板id，输入参数未校验
-            if (!node.name || node.template_id === undefined) {
+            if (this.isDeletedSubprocess(node.template_id)) {
+              isNodeValid = false;
+            } else if (!node.name || node.template_id === undefined) {
               isNodeValid = false;
               this.typeOfNodeNameEmpty = 'subProcess';
             }
@@ -1314,10 +1322,7 @@
           }
         });
         if (!isAllValid) {
-          let message = this.isParallelGwErrorMsg || i18n.t('任务节点参数错误，请点击错误节点查看详情');
-          if (this.typeOfNodeNameEmpty) {
-            message = this.typeOfNodeNameEmpty === 'serviceActivity' ? i18n.t('请选择节点的插件类型') : i18n.t('请选择节点的子流程');
-          }
+          const message = this.getNodeErrorMessage();
           if (errorId.length) {
             this.validateConnectFailList.push(...errorId);
           }
@@ -1402,6 +1407,15 @@
           }
         });
         return isValid;
+      },
+      getNodeErrorMessage() {
+        if (this.hasDeletedSubprocess) {
+          return i18n.t('该子流程已删除，请重新选择或移除该节点');
+        }
+        if (this.typeOfNodeNameEmpty) {
+          return this.typeOfNodeNameEmpty === 'serviceActivity' ? i18n.t('请选择节点的插件类型') : i18n.t('请选择节点的子流程');
+        }
+        return this.isParallelGwErrorMsg || i18n.t('任务节点参数错误，请点击错误节点查看详情');
       },
       /**
        * 参数错误节点标记为红色
@@ -2275,10 +2289,7 @@
         if (nodeWithErrors && nodeWithErrors.length) {
           this.templateSaving = false;
           this.createTaskSaving = false;
-          let message = this.isParallelGwErrorMsg || i18n.t('任务节点参数错误，请点击错误节点查看详情');
-          if (this.typeOfNodeNameEmpty) {
-            message = this.typeOfNodeNameEmpty === 'serviceActivity' ? i18n.t('请选择节点的插件类型') : i18n.t('请选择节点的子流程');
-          }
+          const message = this.getNodeErrorMessage();
           this.$bkMessage({
             message,
             theme: 'error',
