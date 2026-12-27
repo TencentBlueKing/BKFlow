@@ -79,6 +79,19 @@
             @closeEditingPanel="isVariablePanelShow = false"
             @onSaveEditing="onVariableSaveEditing" />
         </div>
+        <bk-exception
+          v-else-if="isSubflow && isDeletedSubprocess(basicInfo.tpl)"
+          class="exception-wrap"
+          type="empty">
+          <span>{{ basicInfo.nodeName }} · {{ $t('该子流程已删除，请重新选择或移除该节点') }}</span>
+          <bk-button
+            v-if="!isViewMode"
+            text
+            theme="primary"
+            @click="isSelectorPanelShow = true">
+            {{ $t('重选') }}
+          </bk-button>
+        </bk-exception>
         <!-- 插件/子流程表单面板 -->
         <div
           v-else-if="!isSubflow || !subflowListLoading"
@@ -295,7 +308,7 @@
 </template>
 <script>
   import i18n from '@/config/i18n/index.js';
-  import { mapActions, mapState, mapMutations } from 'vuex';
+  import { mapActions, mapState, mapMutations, mapGetters } from 'vuex';
   import atomFilter from '@/utils/atomFilter.js';
   import tools from '@/utils/tools.js';
   import BasicInfo from './BasicInfo.vue';
@@ -432,6 +445,7 @@
       };
     },
     computed: {
+      ...mapGetters('template/', ['isDeletedSubprocess']),
       ...mapState({
         spaceId: state => state.template.spaceId,
         scopeInfo: state => state.template.scopeInfo,
@@ -776,6 +790,9 @@
       },
       // 初始化节点数据
       async initData() {
+        if (this.isSubflow && this.isDeletedSubprocess(this.basicInfo.tpl)) {
+          return;
+        }
         if (!this.basicInfo.plugin && !this.basicInfo.tpl && !this.isLoopGroupNode) { // 未选择插件
           return;
         }
@@ -1417,7 +1434,9 @@
         let templateName = i18n.t('请选择子流程');
 
         let templateData = {};
-        if (templateId) {
+        if (this.isDeletedSubprocess(templateId)) {
+          templateName = name;
+        } else if (templateId) {
           const subflowInfo = this.atomTypeList.subflow.find(item => item.template_id === Number(templateId));
           if (subflowInfo) {
             templateName = subflowInfo.name;

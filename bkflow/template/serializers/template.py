@@ -57,6 +57,7 @@ from bkflow.template.models import (
     Trigger,
 )
 from bkflow.template.serializers.trigger import TriggerSerializer
+from bkflow.template.tenant import get_deleted_subprocess_ids
 from bkflow.template.utils import (
     send_callback,
     validate_pipeline_tree_gateway_expression,
@@ -396,6 +397,11 @@ class TemplateDetailSerializer(TemplateSerializer):
     """详情及保存草稿后的响应都可能读取含失效引用的已发布版本。"""
 
     pipeline_tree = TemplateDetailTreeField(required=True)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["deleted_subprocess_ids"] = get_deleted_subprocess_ids(instance.space_id, data["pipeline_tree"])
+        return data
 
 
 class DrawPipelineSerializer(serializers.Serializer):

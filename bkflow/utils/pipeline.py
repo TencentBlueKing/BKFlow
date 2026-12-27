@@ -518,7 +518,7 @@ def replace_subprocess_version(pipeline_tree, flow_version_config) -> dict:
     md5_template_ids = []
     version_list = []
     for key, value in pipeline_tree["activities"].items():
-        if value["type"] == "SubProcess":
+        if value["type"] == "SubProcess" and value.get("template_id"):
             if flow_version_config and len(value["version"]) == TEMPLATE_MD5SUM_LENGTH:
                 md5sum_list.append(value["version"])
                 md5_template_ids.append(value["template_id"])
@@ -540,7 +540,7 @@ def replace_subprocess_version(pipeline_tree, flow_version_config) -> dict:
             template_map.setdefault(template.template_id, {})[template.version] = template.md5sum
 
     for key, value in pipeline_tree["activities"].items():
-        if value["type"] == "SubProcess":
+        if value["type"] == "SubProcess" and value.get("template_id"):
             if flow_version_config and len(value["version"]) == TEMPLATE_MD5SUM_LENGTH:
                 value["version"] = snapshot_map.get((str(value["template_id"]), value["version"]), value["version"])
             elif not flow_version_config and len(value["version"]) != TEMPLATE_MD5SUM_LENGTH:

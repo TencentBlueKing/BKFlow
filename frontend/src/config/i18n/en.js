@@ -643,6 +643,7 @@ const en = {
   '自动重试：标准插件节点如果执行失败，系统会自动以原参数进行重试。': 'Auto Retry: If the standard plugin node fails, the system will automatically retry with the original parameters.',
   执行代理人: 'Execution Agent',
   请输入用户: 'Please enter the user',
+  '该子流程已删除，请重新选择或移除该节点': 'This subprocess has been deleted. Select another subprocess or remove this node.',
   '子流程有更新，更新时若存在相同表单数据则获取原表单的值。': 'The subprocess has been updated. If the same form data exists during the update, the original form value will be taken.',
   更新子流程: 'Update Subprocess',
   每次创建任务会使用选中执行方案的最新版本且不会提示该节点需要更新: 'Each time a task is created, the latest version of the selected execution plan will be used and the node will not prompt for updates.',

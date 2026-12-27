@@ -188,6 +188,7 @@ const template = {
     description: '',
     executor_proxy: '',
     template_labels: [],
+    deletedSubprocessIds: [],
     subprocess_info: {
       details: [],
       subproc_has_update: false,
@@ -369,6 +370,7 @@ const template = {
       state.time_out = timeOut;
       state.category = category;
       state.subprocess_info = subprocessInfo;
+      state.deletedSubprocessIds = data.deleted_subprocess_ids || [];
       state.default_flow_type = defaultFlowType;
       state.template_labels = labels;
       state.spaceId = spaceId;
@@ -381,6 +383,9 @@ const template = {
       state.enable_webhook = enableWebhook;
       state.canvas_mode = pipelineData.canvas_mode;
       this.commit('template/setPipelineTree', pipelineData);
+    },
+    addDeletedSubprocessIds(state, ids = []) {
+      state.deletedSubprocessIds = [...new Set([...state.deletedSubprocessIds, ...ids])];
     },
     setProjectBaseInfo(state, data) {
       state.projectBaseInfo = data;
@@ -403,6 +408,7 @@ const template = {
       state.outputs = [];
       state.start_event = startEvent;
       state.template_id = '';
+      state.deletedSubprocessIds = [];
       state.constants = {};
       state.category = 'Default';
       state.notify_type = { success: [], fail: [] };
@@ -426,6 +432,7 @@ const template = {
       state.outputs = [];
       state.start_event = {};
       state.template_id = '';
+      state.deletedSubprocessIds = [];
       state.constants = {};
       state.category = 'Default';
       state.notify_type = { success: [], fail: [] };
@@ -1509,6 +1516,7 @@ const template = {
     },
   },
   getters: {
+    isDeletedSubprocess: state => templateId => state.deletedSubprocessIds.includes(Number(templateId)),
     // 获取所有模板数据
     getLocalTemplateData(state) {
       return tools.deepClone(state);
