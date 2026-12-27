@@ -1365,6 +1365,26 @@ class TestSpaceConfigAdminViewSet:
             response = view(request, pk=config.id)
             assert response.status_code == 200
 
+    def test_uniform_api_update_syncs_original_space(self):
+        """请求体指定其他空间时，配置更新和插件同步均使用原空间。"""
+        data = {"name": UniformApiConfig.name, "value_type": "JSON", "json_value": self._uniform_api_value()}
+        config = SpaceConfig.objects.create(space_id=self.space.id, **data)
+        other_space = Space.objects.create(name="Other Space", app_code="other_app")
+        request = self.factory.patch(
+            f"/space_configs/{config.id}/", {**data, "space_id": other_space.id}, format="json"
+        )
+        force_authenticate(request, user=self.superuser)
+        view = SpaceConfigAdminViewSet.as_view({"patch": "partial_update"})
+        with mock.patch("bkflow.space.configs.check_url_from_apigw", return_value=True), mock.patch(
+            "bkflow.space.views.sync_space_plugin_catalog_task.delay"
+        ) as sync:
+            response = view(request, pk=config.id)
+
+        assert response.data["result"] is True
+        config.refresh_from_db()
+        assert config.space_id == self.space.id
+        sync.assert_called_once_with(space_id=self.space.id, trigger="config_change")
+
     def test_create_space_config_exception(self):
         """Test create space config with exception"""
         from bkflow.space.configs import SpaceConfigValueType
