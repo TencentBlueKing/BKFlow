@@ -289,74 +289,65 @@ class Template(CommonModel):
 
     @property
     def subprocess_info(self):
-        from bkflow.template.tenant import validate_template_references
-
-        subprocess_info = TemplateReference.objects.filter(root_template_id=self.id).values(
+        """展示仍属于本空间的子流程，忽略历史索引中的失效引用。"""
+        references = TemplateReference.objects.filter(root_template_id=self.id).values(
             "subprocess_template_id", "subprocess_node_id", "version", "always_use_latest"
         )
-        info = []
-        if not subprocess_info:
-            return info
+        valid_ids = {}
+        for item in references:
+            raw_id = item["subprocess_template_id"]
+            if raw_id.isdecimal() and 0 < int(raw_id) <= 2**63 - 1:
+                valid_ids[raw_id] = int(raw_id)
+        if not valid_ids or not self.space_id:
+            return []
 
-        validate_template_references(
-            self.space_id,
-            {
-                "activities": {
-                    item["subprocess_node_id"]: {"type": "SubProcess", "template_id": item["subprocess_template_id"]}
-                    for item in subprocess_info
-                }
-            },
+        versioning = self.validate_space("true")
+        version_field = "version" if versioning else "md5sum"
+        # 兼容未回填归属的当前快照，排除误指向其他模板的快照。
+        current_snapshot = TemplateSnapshot.objects.filter(
+            models.Q(template_id=models.OuterRef("id")) | models.Q(template_id__isnull=True),
+            id=models.OuterRef("snapshot_id"),
+            is_deleted=False,
+        )
+        templates = (
+            Template.objects.filter(id__in=valid_ids.values(), space_id=self.space_id, is_deleted=False)
+            .annotate(current_version=models.Subquery(current_snapshot.values(version_field)[:1]))
+            .in_bulk()
         )
 
-        temp_current_versions = {
-            item.id: item
-            for item in Template.objects.filter(
-                id__in=[int(item["subprocess_template_id"]) for item in subprocess_info]
-            )
-        }
-        md5sums_to_query = []
-        version_to_query = []
-        for item in subprocess_info:
-            if self.validate_space("true") and len(item["version"]) == TEMPLATE_MD5SUM_LENGTH:
-                md5sums_to_query.append(item["version"])
-            elif not self.validate_space("true") and len(item["version"]) != TEMPLATE_MD5SUM_LENGTH:
-                version_to_query.append(item["subprocess_template_id"])
-            else:
+        info = []
+        versions = set()
+        for item in references:
+            template = templates.get(valid_ids.get(item["subprocess_template_id"]))
+            if template is None:
                 continue
+            info.append((item, template))
+            # 版本管理开关切换后，仅转换与当前模式不一致的历史引用。
+            is_md5 = len(item["version"]) == TEMPLATE_MD5SUM_LENGTH
+            if versioning == is_md5:
+                versions.add(item["version"])
 
-        md5_to_version_map = {}
-        version_to_snapshot_map = {}
-        if md5sums_to_query:
-            snapshots = TemplateSnapshot.objects.filter(
-                template_id__in=temp_current_versions, md5sum__in=md5sums_to_query, draft=False
-            ).order_by("id")
-            md5_to_version_map = {
-                (str(snapshot.template_id), snapshot.md5sum): snapshot.version for snapshot in snapshots
-            }
-        if version_to_query:
-            templates = TemplateSnapshot.objects.filter(template_id__in=version_to_query, draft=False).order_by("id")
-            for template in templates:
-                version_to_snapshot_map.setdefault(str(template.template_id), {})[template.version] = template.md5sum
+        source_field = "md5sum" if versioning else "version"
+        snapshots = TemplateSnapshot.objects.filter(
+            template_id__in=templates, draft=False, is_deleted=False, **{f"{source_field}__in": versions}
+        ).order_by("id")
+        version_map = {
+            (template_id, source): target
+            for template_id, source, target in snapshots.values_list("template_id", source_field, version_field)
+        }
 
-        for item in subprocess_info:
-            if self.validate_space("true") and len(item["version"]) == TEMPLATE_MD5SUM_LENGTH:
-                version = md5_to_version_map.get((item["subprocess_template_id"], item["version"]), item["version"])
-            elif not self.validate_space("true") and len(item["version"]) != TEMPLATE_MD5SUM_LENGTH:
-                version = version_to_snapshot_map.get(item["subprocess_template_id"], {}).get(item["version"])
-            else:
-                version = item["version"]
+        result = []
+        for item, template in info:
+            version = item["version"]
+            if version in versions:
+                version = version_map.get((template.id, version), version if versioning else None)
             item["version"] = version
             item["expired"] = (
-                False
-                if item["version"] is None
-                or int(item["subprocess_template_id"]) not in temp_current_versions
-                or item["always_use_latest"]
-                else (item["version"] != temp_current_versions[int(item["subprocess_template_id"])].version)
+                version is not None and not item["always_use_latest"] and version != template.current_version
             )
-            item["subprocess_template_name"] = temp_current_versions[int(item["subprocess_template_id"])].name
-            info.append(item)
-
-        return info
+            item["subprocess_template_name"] = template.name
+            result.append(item)
+        return result
 
     def outputs(self, version=None):
         data = self.get_pipeline_tree_by_version(version)
