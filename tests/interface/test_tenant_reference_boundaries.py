@@ -367,11 +367,30 @@ def test_detail_preserves_soft_deleted_subprocess(templates, converted, nested):
     assert response.data["result"] is True, response.data
     assert response.data["data"]["pipeline_tree"] == tree
     assert response.data["data"]["subprocess_info"] == []
+    assert response.data["data"]["deleted_subprocess_ids"] == [child.pk]
     assert parent.snapshot.data == tree
     with pytest.raises(ValidationError):
         parent.get_pipeline_tree_by_version()
     with pytest.raises(ValidationError):
         _ = DebugService(parent.pk, space_id=parent.space_id, pipeline_tree=tree).pipeline_tree
+
+
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_draft_marks_only_deleted_references_in_current_space(templates):
+    parent, other = templates
+    child = Template.objects.create(name="deleted", space_id=parent.space_id, snapshot_id=parent.snapshot_id)
+    active = Template.objects.create(name="active", space_id=parent.space_id, snapshot_id=parent.snapshot_id)
+    tree = reference_tree(str(child.pk))
+    tree["activities"]["live"] = reference_tree(active.pk)["activities"]["ref"]
+    tree["activities"]["empty"] = reference_tree("")["activities"]["ref"]
+    tree["activities"]["foreign"] = reference_tree(other.pk)["activities"]["ref"]
+    child.delete()
+    other.delete()
+    TemplateSnapshot.objects.create(template_id=parent.pk, data=tree, md5sum="c" * 32, draft=True)
+    SpaceConfig.objects.create(space_id=parent.space_id, name=FlowVersioning.name, value_type="TEXT", text_value="true")
+    response = invoke(TemplateViewSet, "get_draft_template", pk=parent.pk)
+    assert response.data["result"] is True, response.data
+    assert response.data["data"]["deleted_subprocess_ids"] == [child.pk]
 
 
 @pytest.mark.parametrize("target", ["foreign", "missing"])
