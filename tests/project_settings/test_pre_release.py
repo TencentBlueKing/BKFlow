@@ -11,7 +11,7 @@ def run_release(tmp_path, failed_step="", module="default", cache_table_exists=F
     executable = tmp_path / "python"
     executable.write_text(
         "#!/bin/bash\n"
-        'if [ "$1" != "manage.py" ]; then exit 0; fi\n'
+        'if [ "$1" != "manage.py" ]; then exit "$CHECK_STATUS"; fi\n'
         'echo "$2" >> "$STEP_LOG"\n'
         'if [ "$2" = "createcachetable" ] && [ "$CACHE_TABLE_EXISTS" = "1" ]; then\n'
         "  echo \"Cache table 'django_cache' already exists.\" >&2\n"
@@ -28,6 +28,7 @@ def run_release(tmp_path, failed_step="", module="default", cache_table_exists=F
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "STEP_LOG": str(log),
             "FAILED_STEP": failed_step,
+            "CHECK_STATUS": "19" if failed_step == "check_secrets" else "0",
             "BKPAAS_APP_MODULE_NAME": module,
             "BKPAAS_ENVIRONMENT": "development",
             "CACHE_TABLE_EXISTS": "1" if cache_table_exists else "",
@@ -36,7 +37,14 @@ def run_release(tmp_path, failed_step="", module="default", cache_table_exists=F
         text=True,
         timeout=10,
     )
-    return result, log.read_text().splitlines()
+    return result, log.read_text().splitlines() if log.exists() else []
+
+
+def test_secret_check_failure_stops_before_migration(tmp_path):
+    """密钥校验失败时原样返回退出码，禁止继续执行迁移和初始化。"""
+    result, steps = run_release(tmp_path, "check_secrets")
+    assert result.returncode == 19
+    assert steps == []
 
 
 @pytest.mark.parametrize(

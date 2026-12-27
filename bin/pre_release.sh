@@ -1,6 +1,6 @@
 #!/bin/bash
 # 必需的初始化失败时立即退出；不把后续命令的成功当作迁移成功。
-python - <<'PY'
+python - <<'PY' || exit $?
 import os
 import sys
 from base64 import urlsafe_b64decode
