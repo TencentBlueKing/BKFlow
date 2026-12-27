@@ -92,10 +92,10 @@ def get_template_detail(request, space_id, template_id):
 
     response = {
         "result": True,
-        "data": template.to_json(),
+        "data": template.to_json(with_pipeline_tree=False),
         "code": err_code.SUCCESS.code,
     }
-    copy_pipeline_tree = copy.deepcopy(template.pipeline_tree)
+    copy_pipeline_tree = copy.deepcopy(template.get_detail_pipeline_tree())
 
     if params.get("with_mock_data"):
         # 获取当前的 mock scheme
@@ -113,7 +113,7 @@ def get_template_detail(request, space_id, template_id):
 
             # 仅当有指定的 mock 节点时，才去简化 pipeline_tree
             if appoint_node_ids:
-                pipeline_tree = template.pipeline_tree
+                pipeline_tree = copy_pipeline_tree
                 exclude_task_nodes_id = PipelineTemplateWebPreviewer.get_template_exclude_task_nodes_with_appoint_nodes(
                     pipeline_tree, appoint_node_ids
                 )

@@ -203,10 +203,17 @@ class Template(CommonModel):
 
     @property
     def pipeline_tree(self):
+        return self._get_pipeline_tree(allow_deleted=False)
+
+    def get_detail_pipeline_tree(self):
+        """保留父快照中的同空间软删除引用，供详情展示和修复旧流程使用。"""
+        return self._get_pipeline_tree(allow_deleted=True)
+
+    def _get_pipeline_tree(self, *, allow_deleted):
         from bkflow.template.tenant import validate_template_references
 
         pipeline_tree = self.snapshot.data
-        validate_template_references(self.space_id, pipeline_tree)
+        validate_template_references(self.space_id, pipeline_tree, allow_deleted=allow_deleted)
         return pipeline_tree
 
     def build_callback_data(self, operate_type):
