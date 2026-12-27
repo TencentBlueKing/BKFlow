@@ -111,6 +111,7 @@ from bkflow.template.serializers.template import (
     TemplateUpdateLabelSerializer,
     WebhookConfigQuerySerializer,
 )
+from bkflow.template.tenant import get_deleted_subprocess_ids
 from bkflow.template.utils import analysis_pipeline_constants_ref
 from bkflow.utils.mixins import BKFLOWCommonMixin, BKFLOWNoMaxLimitPagination
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
@@ -828,6 +829,7 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         pipeline_tree = replace_subprocess_version(draft_snapshot.data, flow_version_config)
 
         data["pipeline_tree"] = pipeline_tree
+        data["deleted_subprocess_ids"] = get_deleted_subprocess_ids(template_obj.space_id, pipeline_tree)
         return Response(data=data)
 
     @action(methods=["GET"], detail=True, url_path="calculate_version")
