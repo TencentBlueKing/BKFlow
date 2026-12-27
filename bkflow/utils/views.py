@@ -75,9 +75,14 @@ class SimpleGenericViewSet(GenericViewSet):
 
         if isinstance(response, Response):
             if response.exception is True:
-                # todo 需要处理下用户异常自定义的Code
-                error = response.data.get("detail") or response.data or ErrorDetail("Error from API exception")
+                payload = response.data
+                detail = payload.get("detail") if isinstance(payload, dict) else payload
+                error = detail or payload or ErrorDetail("Error from API exception", code=500)
+                if isinstance(error, list) and error:
+                    error = error[0]
                 error_code = getattr(error, "code", 500)
+                if isinstance(payload, dict) and isinstance(payload.get("code"), (str, int)):
+                    error_code = payload["code"]
                 raw_params = request.query_params or request.data
                 sanitized_params = _sanitize_log_value(dict(raw_params) if hasattr(raw_params, "items") else raw_params)
                 logger.error(
