@@ -227,6 +227,35 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
 
         return Response({"result": True, "data": template.to_json()})
 
+    @action(methods=["POST"], detail=True)
+    def clone(self, request, pk=None):
+        """在源流程所属范围内创建副本，保存编辑后的画布，不复制触发器和回调。"""
+        source = self.get_object()
+        if str(request.data.get("space_id")) != str(source.space_id):
+            raise drf_serializers.ValidationError(_("克隆流程的空间与源流程不一致"))
+
+        data = {
+            "name": request.data.get("name"),
+            "desc": request.data.get("desc", source.desc),
+            "pipeline_tree": request.data.get("pipeline_tree"),
+            "labels": request.data.get("labels", []),
+            "space_id": source.space_id,
+            "scope_type": source.scope_type,
+            "scope_value": source.scope_value,
+            "triggers": [],
+        }
+        serializer = TemplateDetailSerializer(data=data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        serializer.check_plugin_authorization(serializer.validated_data["pipeline_tree"], source.space_id)
+        label_ids = set(serializer.validated_data["labels"])
+        if Label.objects.filter(id__in=label_ids, space_id__in=[-1, source.space_id]).count() != len(label_ids):
+            raise drf_serializers.ValidationError(_("标签不存在或不属于当前空间"))
+
+        with transaction.atomic():
+            self.perform_create(serializer)
+            TemplateLabelRelation.objects.set_labels(serializer.instance.id, label_ids)
+            return Response(serializer.data)
+
     def update(self, request, *args, **kwargs):
         return super().update(request, *args, **kwargs)
 
