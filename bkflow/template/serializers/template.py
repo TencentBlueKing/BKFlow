@@ -294,7 +294,7 @@ class TemplateSerializer(serializers.ModelSerializer):
         except Exception as e:
             logger.exception(f"TemplateSerializer update error, err = {e}")
             raise serializers.ValidationError(detail={"msg": (f"更新失败,{e}")})
-        pre_pipeline_tree = instance.pipeline_tree
+        pre_pipeline_tree = instance.get_detail_pipeline_tree()
         username = self.context["request"].user.username
         validated_data["extra_info"] = self._build_open_plugin_extra_info(
             space_id=instance.space_id,
@@ -335,7 +335,14 @@ class TemplateSerializer(serializers.ModelSerializer):
             snapshot.template_id = instance.id
             snapshot.save(update_fields=["template_id"])
             reference_role = TemplatePluginReferenceRole.PUBLISHED
-        instance = super().update(instance, validated_data)
+        if instance.snapshot_id == snapshot.id:
+            instance = super().update(instance, validated_data)
+        else:
+            # 只新增草稿时不覆盖或重建当前发布版的引用。
+            fields = {field.name for field in instance._meta.concrete_fields}.intersection(validated_data)
+            for name in fields:
+                setattr(instance, name, validated_data[name])
+            instance.save(update_fields=fields | {"update_at"})
 
         # 插件引用重算：与流程写入同事务，避免"流程保存成功但引用统计没更新"
         PluginReferenceService.rebuild_template_references(
@@ -396,7 +403,7 @@ class TemplateSerializer(serializers.ModelSerializer):
         triggers = Trigger.objects.filter(template_id=instance.id, is_deleted=False)
         data["triggers"] = TriggerSerializer(triggers, many=True).data
         data["auth"] = self.get_current_user_auth(instance)
-        pre_pipeline_tree = instance.pipeline_tree
+        pre_pipeline_tree = data["pipeline_tree"]
         flow_version_config = (
             SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) == "true"
         )
@@ -417,6 +424,19 @@ class TemplateSerializer(serializers.ModelSerializer):
         model = Template
         fields = "__all__"
         read_only_fields = ("id", "space_id", "snapshot_id")
+
+
+class TemplateDetailTreeField(serializers.JSONField):
+    """仅在输出时兼容软删除引用，输入仍由 validate_pipeline_tree 严格校验。"""
+
+    def get_attribute(self, instance):
+        return instance.get_detail_pipeline_tree()
+
+
+class TemplateDetailSerializer(TemplateSerializer):
+    """详情及保存草稿后的响应都可能读取含失效引用的已发布版本。"""
+
+    pipeline_tree = TemplateDetailTreeField(required=True)
 
 
 class DrawPipelineSerializer(serializers.Serializer):

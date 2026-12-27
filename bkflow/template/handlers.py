@@ -33,6 +33,11 @@ def pipeline_template_post_save_handler(sender, instance, created, **kwargs):
         TemplateReference.objects.filter(root_template_id=template.id).delete()
         return
 
+    # 只更新模板元数据时，已发布快照和对应引用索引均未变化。
+    update_fields = kwargs.get("update_fields")
+    if update_fields and update_fields.isdisjoint({"snapshot_id", "space_id", "is_deleted"}):
+        return
+
     with transaction.atomic():
         TemplateReference.objects.filter(root_template_id=template.id).delete()
         pipeline_tree = template.pipeline_tree or {}
