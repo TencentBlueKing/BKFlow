@@ -48,13 +48,26 @@
       </tr>
       <tr>
         <th colspan="3">
-          {{ $t('输入差异') }}
+          <template v-if="inputsMatch">
+            {{ $t('输入一致') }}
+            <button
+              v-if="inputs.length"
+              type="button"
+              class="toggle-inputs"
+              :aria-expanded="expanded"
+              @click="expanded = !expanded">
+              {{ expanded ? $t('收起') : $t('展开详情') }}
+            </button>
+          </template>
+          <template v-else>
+            {{ $t('输入差异') }}
+          </template>
         </th>
       </tr>
       <tr
-        v-for="row in inputs"
+        v-for="row in visibleInputs"
         :key="row.key"
-        :class="{ changed: row.values[0] !== row.values[1] }">
+        :class="{ changed: row.changed }">
         <th :title="row.key">
           {{ row.name }}
         </th>
@@ -90,6 +103,8 @@
   </table>
 </template>
 <script>
+  import { compareInputs } from './decisionDebugHistory';
+
   export default {
     name: 'DecisionDebugCompare',
     props: {
@@ -98,29 +113,28 @@
       constants: { type: Object, required: true },
     },
     data() {
-      return { ids: [this.history[1].id, this.history[0].id] };
+      return {
+        ids: [this.history[1].id, this.history[0].id],
+        expanded: false,
+      };
     },
     computed: {
       rounds() {
         return this.ids.map(id => this.history.find(item => item.id === id));
       },
       inputs() {
-        const rows = [];
-        if (this.rounds.some(round => round.mode === 'real')) {
-          this.spec.context.forEach(key => rows.push({
-            key,
-            name: this.constants[key]?.name || key,
-            values: this.rounds.map(round => round.inputs[key]),
-          }));
-        }
-        if (this.rounds.some(round => round.mode === 'mock')) {
-          rows.push({
-            key: 'mock-branch',
-            name: this.$t('模拟分支'),
-            values: this.rounds.map(round => this.spec.branches.find(b => b.key === round.branchKey)?.name || round.branchKey || null),
-          });
-        }
-        return rows;
+        return compareInputs(this.rounds, this.spec, this.constants, this.$t('模拟分支'));
+      },
+      inputsMatch() {
+        return this.inputs.every(row => !row.changed);
+      },
+      visibleInputs() {
+        return this.inputsMatch && !this.expanded ? [] : this.inputs;
+      },
+    },
+    watch: {
+      ids() {
+        this.expanded = false;
       },
     },
     methods: {
@@ -145,6 +159,7 @@
   thead th:first-child { width: 22%; }
   thead, th[colspan] { background: #f0f1f5; }
   select { width: 100%; height: 30px; border: 1px solid #c4c6cc; background: white; color: #313238; }
+  .toggle-inputs { border: 0; background: transparent; color: #3a84ff; cursor: pointer; }
   .input-value { white-space: pre-wrap; }
   .changed { background: #fff6e6; }
   strong { color: #00875a; font-weight: 500; }

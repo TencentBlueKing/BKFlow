@@ -34,6 +34,17 @@ function content(node) {
   return node.text || (node.children || []).map(content).join('');
 }
 
+function compareRows(compare) {
+  const table = compare.$options.render.call(compare);
+  return table.children.find(node => node.tag === 'tbody').children;
+}
+
+function inputToggle(compare) {
+  const header = compareRows(compare).find(node => content(node).includes('输入一致'));
+  const cell = header.children.find(node => node.tag === 'th');
+  return cell.children.find(node => node.tag === 'button');
+}
+
 const Debug = compile('DecisionDebug');
 const Compare = compile('DecisionDebugCompare');
 const spec = {
@@ -81,9 +92,23 @@ async function test() {
   assert(content(debug.$options.render.call(debug)).includes('返回调试'));
   const compare = new Compare({ propsData: { history, spec, constants } });
   const text = content(compare.$options.render.call(compare));
+  assert(text.includes('输入差异'));
+  assert(compareRows(compare).find(row => row.key === 'alarm').data.class.changed);
   assert.match(text, /初始值.*新告警/s);
   assert.match(text, /未命中.*未发生发布.*命中.*旧版依据/s);
   assert(text.includes('未返回分支理由'));
+  const repeated = new Compare({
+    propsData: { history: [{ ...history[1], id: 3, inputs: { ...history[1].inputs } }, history[1]], spec, constants },
+  });
+  const collapsed = content(repeated.$options.render.call(repeated));
+  assert.match(collapsed, /输入一致.*展开详情.*分支判断/s);
+  assert(!collapsed.includes('初始值'));
+  inputToggle(repeated).data.on.click();
+  assert.match(content(repeated.$options.render.call(repeated)), /收起.*初始值.*初始值/s);
+  assert(!compareRows(repeated).find(row => row.key === 'alarm').data.class.changed);
+  inputToggle(repeated).data.on.click();
+  assert(!content(repeated.$options.render.call(repeated)).includes('初始值'));
+
   debug.inspect(history[1]);
   assert.strictEqual(debug.result.selected_branch, 'review');
   assert.strictEqual(debug.comparing, false);
@@ -110,7 +135,14 @@ async function test() {
   requests[3].reject(new Error());
   await failure;
   compare.ids = [3, 4];
-  assert.match(content(compare.$options.render.call(compare)), /模拟决策.*调试失败.*模拟分支.*发布/s);
+  await Vue.nextTick();
+  assert.match(content(compare.$options.render.call(compare)), /模拟决策.*调试失败.*输入一致/s);
+  inputToggle(compare).data.on.click();
+  assert.match(content(compare.$options.render.call(compare)), /模拟分支.*发布.*发布/s);
+  compare.ids = [1, 3];
+  await Vue.nextTick();
+  assert.strictEqual(compare.expanded, false);
+  assert.match(content(compare.$options.render.call(compare)), /输入差异.*初始值.*模拟分支.*发布/s);
   assert.strictEqual(history[0].result, null);
   assert.strictEqual(requests.length, 4);
   for (let i = 0; i < 7; i++) {
