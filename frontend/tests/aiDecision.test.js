@@ -18,7 +18,7 @@ const add = (id, isDecision) => mutations.setGateways(state, {
 });
 const connect = (id, source, condition) => mutations.setLine(state, {
   type: 'add',
-  line: { id, source: { id: source }, target: { id: 'target-' + id }, condition },
+  line: { id, source: { id: source }, target: { id: `target-${id}` }, condition },
 });
 
 add('decision', true);
@@ -127,17 +127,26 @@ const entry = fs.readFileSync(path.join(dist, 'flow-detail.esm.js'), 'utf8');
 const island = entry.match(/create-vue3-island-[\w-]+\.js/)[0];
 const extendCanvas = require('../build/canvas-decision-loader');
 const source = fs.readFileSync(path.join(dist, island), 'utf8');
-assert(extendCanvas(source).includes('decision.plugin(y)'));
+const extended = extendCanvas(source);
+assert(extended.includes('decision.plugin(y)'));
+assert(extended.includes('decision.isDecision(n.value) ? Q(Rce)'));
+assert(source.includes('component: Rce,\n        getSize: () => ({ width: 240, height: 48 })'));
 assert.throws(() => extendCanvas(source.replace('gatewayType: t.type,', '')), /hook changed/);
 const adapter = load('views/template/TemplateEdit/canvasDecision.js');
 const ai = {
   id: 'ai', type: adapter.nodeType('ai-decision'), payload: adapter.createPayload(x => x), position: { x: 0, y: 0 },
 };
-assert.deepStrictEqual(adapter.size(ai), { width: 188, height: 52 });
+assert.deepStrictEqual(adapter.size(ai), { width: 240, height: 48 });
 assert.deepStrictEqual(adapter.size({ type: ai.type }), { width: 64, height: 64 });
 const transform = adapter.plugin(x => x).transformCommand;
 let serial = 0;
-const context = { flowModel: { value: { nodes: {} } }, idGenerator: () => String(++serial) };
+const context = {
+  flowModel: { value: { nodes: {} } },
+  idGenerator() {
+    serial += 1;
+    return String(serial);
+  },
+};
 const change = { commands: [{ type: 'node.add', node: ai }] };
 const preview = edges => ({ previewFlowModel: () => ({ nodes: { ai }, edges }) });
 const added = transform(change, preview({}), context).commands;
@@ -153,3 +162,53 @@ const replacement = { ...edges[1], id: 'new' };
 const changed = transform(reconnect, preview([replacement, edges[2], edges[0]]), context);
 assert.strictEqual(changed.commands.find(c => c.value).value.conditions.new.decision_key, 'branch_2');
 assert.strictEqual(transform(reconnect, preview([...edges, replacement]), context).rejected, true);
+
+// SDK 编辑页在插件服务关闭时仍需保留内置组。每次请求均使用当前空间。
+async function checkCanvasApi() {
+  const store = { state: { spaceId: 7 } };
+  const requests = [];
+  let tags = null;
+  const response = data => Promise.resolve({ data: { data } });
+  const api = createLoader({
+    '@/store/index.js': store,
+    axios: {
+      get(url, options) {
+        if (url === '/api/plugin_service/tags/') return response(tags);
+        requests.push(options.params);
+        return response({});
+      },
+      post(url, body) {
+        requests.push(body);
+        return response({});
+      },
+    },
+  })('views/template/TemplateEdit/flowEditApi.js');
+  for (const groupList of [null, [], [{ id: 1, name: '工具' }]]) {
+    tags = groupList;
+    const [group] = await api.fetchAllPluginGroups();
+    assert.strictEqual(group.children[0].code_name, 'INNER');
+    assert.deepStrictEqual(group.children.slice(1), tags || []);
+  }
+  await api.fetchDebugContext('42');
+  assert.deepStrictEqual(requests.shift(), { template_id: 42, space_id: 7 });
+  store.state.spaceId = 8;
+  const input = { templateId: '43', nodeId: 'a', mode: 'real' };
+  await api.fetchDebugContext('43');
+  await api.fetchDebugInputSchema('43');
+  await api.fetchDebugResetImpact('43');
+  await api.updateNodeDebugMock(input);
+  await api.runNodeDebugStep(input);
+  await api.runGlobalDebug(input);
+  await api.terminateDebug(input);
+  await api.resetDebugResult(input);
+  assert.strictEqual(requests.length, 8);
+  requests.forEach((params) => {
+    assert.strictEqual(params.space_id, 8);
+    assert.strictEqual(params.template_id, 43);
+  });
+}
+
+checkCanvasApi().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

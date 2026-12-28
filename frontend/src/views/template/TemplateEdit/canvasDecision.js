@@ -6,7 +6,7 @@ export function nodeType(type) {
 export const isDecision = node => node?.type === 'exclusive-gateway' && !!(node.payload || {}).ai_decision;
 
 export function size(node) {
-  return isDecision(node) ? { width: 188, height: 52 } : { width: 64, height: 64 };
+  return isDecision(node) ? { width: 240, height: 48 } : { width: 64, height: 64 };
 }
 
 export function createPayload(t) {
@@ -24,15 +24,6 @@ export function createPayload(t) {
       ],
     },
   };
-}
-
-export function card(h, node, status, selected, t) {
-  const title = node.payload.name || t('AI 决策');
-  const desc = node.payload.ai_decision.goal || t('请配置决策目标');
-  return h('div', { class: `bkflow-node bkflow-decision-card ${status} ${selected ? 'is-selected' : ''}` }, [
-    h('i', { class: 'bkflow-decision-icon' }),
-    h('div', {}, [h('strong', { title }, title), h('small', { title: desc }, desc)]),
-  ]);
 }
 
 function placeholders(node, generate) {

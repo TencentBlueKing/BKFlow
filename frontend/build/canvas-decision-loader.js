@@ -28,7 +28,15 @@ module.exports = function extendCanvas(source) {
   hook('"exclusive-gateway": {\n        component: A0,\n        getSize: () => ({ width: 64, height: 64 })',
     '"exclusive-gateway": { component: A0, getSize: decision.size');
   hook('return (f, m) => (x(), T("div", {\n      class: oe(["bkflow-node bkflow-gateway-node"',
-    'return (f, m) => decision.isDecision(n.value) ? decision.card(I, n.value, d.value, p.value, y) : (x(), T("div", { class: oe(["bkflow-node bkflow-gateway-node"');
+    'return (f, m) => decision.isDecision(n.value) ? Q(Rce) : (x(), T("div", { class: oe(["bkflow-node bkflow-gateway-node"');
+  // 仅借用 SDK 任务卡片的渲染，网关数据、连线和命令仍由网关组件处理。
+  before('!!t.value.payload?.component?.code), l = L(() => String(t.value.id', 'decision.isDecision(t.value) || ');
+  before('t.value.label || t.value.payload?.name || ""), i = L(() => t.value.payload?.stageName',
+    'decision.isDecision(t.value) ? t.value.payload.name || y("AI 决策") : ');
+  before('t.value.payload?.stageName || t.value.payload?.component?.name || "" || "--"',
+    'decision.isDecision(t.value) ? t.value.payload.ai_decision.goal || y("请配置决策目标") : ');
+  before('sce(t.value)), k = L(() => t.value.payload?.errorIgnorable',
+    'decision.isDecision(t.value) ? { iconClass: "bkflow-decision-icon" } : ');
   after('function Fde(e, t) {', 'if (decision.isDecision(e)) return [];');
   after('Qde(),\n        ...r.additionalPlugins', ', decision.plugin(y)');
   before('if (Le.type !== "task" && Le.type !== "subflow" && Le.type !== "SubCanvas") return;',
