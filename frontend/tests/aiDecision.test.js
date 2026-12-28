@@ -99,6 +99,18 @@ form.upstreamKeys = config.computed.upstreamKeys.call(form);
 assert.deepStrictEqual(form.upstreamKeys, ['alarm', 'secret', 'source']);
 assert.deepStrictEqual(config.computed.inputs.call(form), ['alarm', 'source']);
 const record = ui('views/task/TaskExecute/DecisionRecord.vue').default;
+const branchContext = {
+  spec: { branches: [{ key: 'review', name: '人工复核' }] },
+  gate: { conditions: { fallback: { decision_key: 'review' } } },
+  pipeline: { flows: { fallback: { target: 'approval' } }, activities: { approval: { name: '审批' } }, gateways: {} },
+  info: { proposed_branch: 'review' },
+  ...record.methods,
+};
+assert.strictEqual(record.computed.selectedBranch.call(branchContext), '');
+branchContext.info.selected_branch = 'review';
+assert.strictEqual(record.computed.selectedBranch.call(branchContext), '人工复核 → 审批');
+branchContext.info.selected_branch = 'legacy';
+assert.strictEqual(record.computed.selectedBranch.call(branchContext), 'legacy');
 const ctx = {
   info: { analysis: 'FINISHED', route: 'FAILED', route_version: 'g2', proposed_branch: 'review' },
   step: { version: 'p1' },
