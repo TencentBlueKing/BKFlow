@@ -28,7 +28,14 @@ connect('first', 'decision');
 assert.deepStrictEqual(gate.outgoing, ['first']);
 connect('second', 'decision');
 connect('third', 'decision');
-assert.deepStrictEqual(Object.values(gate.conditions).map(c => c.decision_key), ['branch_1', 'branch_2', 'review']);
+const expectedBranches = ['branch_1', 'branch_2', 'review'];
+assert.deepStrictEqual(gate.outgoing, ['first', 'second', 'third']);
+assert.deepStrictEqual(gate.ai_decision.branches.map(branch => branch.key), expectedBranches);
+gate.outgoing.forEach((lineId, index) => {
+  const branch = gate.ai_decision.branches[index];
+  assert.strictEqual(gate.conditions[lineId].decision_key, branch.key);
+  assert.strictEqual(gate.conditions[lineId].name, branch.name);
+});
 const old = gate.conditions.second;
 mutations.setLine(state, { type: 'delete', line: { id: 'second' } });
 mutations.setLine(state, { type: 'delete', line: { id: 'first' } });
