@@ -10,16 +10,15 @@ to the current version of the project delivered to anyone in the future.
 import json
 import logging
 from datetime import datetime, timedelta
-from uuid import uuid4
 
 from bamboo_engine import api as engine_api
 from django.conf import settings
-from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from pipeline.eri.imp.serializer import SerializerMixin
 from pipeline.eri.models import ExecutionData, State
 from pipeline.eri.runtime import BambooDjangoRuntime
+from redis.exceptions import LockNotOwnedError, RedisError
 
 from bkflow.ai_decision.graph import CODE, OUTPUTS, ROUTES, bindings, check, expression
 from bkflow.ai_decision.inference import available, infer, result_for
@@ -347,8 +346,13 @@ def retry_decision(task, node, params, runtime):
     # Serialize confirmations for a failed version without holding a DB transaction over engine dispatch.
     target = retry_target(task, node, params)
     key = f"ai_decision_retry:{task.id}:{target}:{params['decision_version']}"
-    token = uuid4().hex
-    if not cache.add(key, token, timeout=120):
+    # 默认 Django cache 可能是 DummyCache，必须使用引擎各进程共享的 Redis。
+    try:
+        lock = settings.redis_inst.lock(key, timeout=120)
+        acquired = lock.acquire(blocking=False)
+    except (AttributeError, RedisError) as exc:
+        raise ValueError("重试锁不可用，请稍后重试") from exc
+    if not acquired:
         raise ValueError("本轮重试已提交，请刷新")
     accepted = False
     try:
@@ -356,8 +360,14 @@ def retry_decision(task, node, params, runtime):
         accepted = result.result
         return result
     finally:
-        if not accepted and cache.get(key) == token:
-            cache.delete(key)
+        if not accepted:
+            try:
+                lock.release()
+            except LockNotOwnedError:
+                # 锁已过期，不能释放其他请求的新锁。
+                pass
+            except RedisError:
+                logger.warning("AI decision retry lock release failed, waiting for expiry")
 
 
 def _dispatch_retry(task, node, target, version, runtime):
