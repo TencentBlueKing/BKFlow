@@ -84,6 +84,7 @@
 </template>
 <script>
   import { mapActions } from 'vuex';
+  import { PLUGIN_CATALOG_ENABLED } from '@/constants/route.js';
   import { bkCollapse, bkCollapseItem } from 'bk-magic-vue';
   import ConfigDetail from './ConfigDetail.vue';
   import i18n from '@/config/i18n/index.js';
@@ -172,7 +173,7 @@
       ]),
       // 查询空间插件目录迁移状态
       async loadPluginCatalogMigration() {
-        if (!this.spaceId) return;
+        if (!PLUGIN_CATALOG_ENABLED || !this.spaceId) return;
         try {
           this.pluginCatalogMigration = await this.getPluginCatalogMigration(this.spaceId);
         } catch (error) {

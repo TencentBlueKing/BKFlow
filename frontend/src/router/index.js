@@ -4,6 +4,7 @@
 
 import Vue from 'vue';
 import VueRouter from 'vue-router';
+import { PLUGIN_CATALOG_ENABLED } from '@/constants/route.js';
 
 const NotFound = () => import('@/components/common/modal/ErrorCode404.vue');
 const Home = () => import('@/components/common/modal/home.vue');
@@ -156,6 +157,16 @@ const router = new VueRouter({
   base: window.SITE_URL,
   mode: 'history',
   routes,
+});
+
+// 兼容旧收藏链接和同一空间内仅切换 activeTab 的导航。
+router.beforeEach((to, from, next) => {
+  const isPluginTab = to.name === 'spaceAdmin' && to.query.activeTab === 'pluginManage';
+  if (!PLUGIN_CATALOG_ENABLED && (isPluginTab || to.name === 'categoryManage')) {
+    next({ name: 'spaceAdmin', query: { ...to.query, activeTab: 'config' }, replace: true });
+    return;
+  }
+  next();
 });
 
 export default router;
