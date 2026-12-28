@@ -19,7 +19,7 @@
 ```bash
 # 内部调用 token（32 个字符）
 python -c "import uuid; print(uuid.uuid4().hex)"
-# 回调密钥
+# 回调密钥（仅首次部署时生成）
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
@@ -27,14 +27,14 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## 升级已有环境
 
-- 如已有环境沿用了旧版本部署描述中的取值，请在升级时替换为新生成的取值。
+- 升级前将原环境实际使用的回调密钥显式配置到所有模块的 `BKFLOW_DEFAULT_CALLBACK_KEY`。若原密钥来自公开部署文件，请在存量回调完成后尽快轮换。
+- 升级时可显式沿用原模块的 token。按上表核对两个调用方向，确保调用方配置的 token 与接收方的 `APP_INTERNAL_TOKEN` 一致。此前依赖兼容开关自动填值的环境须在发布前补齐配置。若使用过公开默认值，请尽快安排轮换。
 - 重新部署不会修改已登记的默认引擎模块记录。更换 default-engine 的 token 时，需要同时更新环境变量，并将 `ModuleInfo(space_id=0).token` 修改为相同的值，否则接口模块调用引擎会失败。
 - 更换回调密钥后，已发出且尚未回调的链接将无法解密，建议在没有等待回调节点的时间窗口内操作。
-- 如需分步升级，可临时设置 `BKFLOW_ALLOW_LEGACY_DEPLOY_SECRETS=1` 作为过渡，升级完成后请更换配置并移除该开关。
 
 ## 发布前检查
 
-`bin/pre_release.sh` 会在执行迁移前检查上述配置是否完整、格式是否有效。检查失败时不会修改数据库，错误信息只列出缺失的配置项名称，不输出取值。`RUN_MODE=DEVELOP` 的本地开发环境跳过该检查。
+`bin/pre_release.sh` 会在执行迁移前检查上述配置是否完整、格式是否有效。检查失败时不会修改数据库，错误信息只列出缺失的配置项名称，不输出取值。检查在生产和预发布环境执行，先通过 BlueApps 读取旧版加密环境变量或 KMS 信封。
 
 ## 其他配置项
 
