@@ -10,7 +10,16 @@
         class="phase"
         :class="step.state">{{ displayPhase }}</span>
       <bk-button
-        v-if="canRetry && info.action"
+        v-if="canForce"
+        class="right"
+        theme="danger"
+        outline
+        :loading="busy"
+        @click="$emit('force')">
+        {{ $t('强制失败') }}
+      </bk-button>
+      <bk-button
+        v-else-if="canRetry && info.action"
         class="right"
         theme="primary"
         :loading="busy"
@@ -34,12 +43,18 @@
           class="failure">
           <bk-alert
             type="warning"
-            :title="info.error" />
+            :title="failureReason(info)" />
           <bk-button
             text
             @click="showFailureLog">
             {{ $t('查看日志') }}
           </bk-button>
+        </div>
+        <div
+          v-if="info.failure_type === 'forced'"
+          class="force-meta">
+          {{ $t('操作时间') }} · {{ fullTime(info.forced_at) }}
+          <span>{{ $t('操作人') }} · {{ info.operator || $t('未记录') }}</span>
         </div>
         <dl
           class="result"
@@ -49,7 +64,10 @@
             :class="{ matched: selectedBranch }"
             v-text="selectedBranch || $t('尚未选中')" />
           <dd class="elapsed">
-            {{ $t('耗时') }} {{ duration(step.elapsed_time) }}
+            {{ $t('节点总耗时') }} {{ duration(step.elapsed_time) }}
+            <div v-if="info.attempt_elapsed != null">
+              {{ $t('分析耗时') }} {{ duration(info.attempt_elapsed) }}
+            </div>
           </dd>
           <template v-if="!info.is_mock && (info.reason || info.phase === 'analyzing')">
             <dt>{{ $t('判断依据') }}</dt>
@@ -81,29 +99,30 @@
                 <small v-if="!i">{{ $t('本次') }}</small>
               </span>
               <time :title="item.started_at">{{ startTime(item.started_at) }}</time>
-              <span>{{ duration(item.elapsed) }}</span>
+              <span>{{ $t('分析耗时') }} {{ duration(item.elapsed) }}</span>
               <span :class="item.status">{{ attemptLabel(item) }}</span>
               <span class="suggestion">
                 {{ item.selected_branch ? nameOf(item.selected_branch) : $t('未选路') }}
               </span>
             </summary>
             <div class="detail">
-              <span
-                v-if="item.error"
-                class="failed">{{ item.error }}</span>
+              <span>{{ $t('开始时间') }} · {{ fullTime(item.started_at) }}</span>
+              <template v-if="item.status === 'failed'">
+                <span class="failed">{{ $t('失败原因') }} · {{ failureReason(item) }}</span>
+                <template v-if="item.failure_type === 'forced'">
+                  <span>{{ $t('操作时间') }} · {{ fullTime(item.finished_at) }}</span>
+                  <span>{{ $t('操作人') }} · {{ item.operator || $t('未记录') }}</span>
+                </template>
+                <span v-else>{{ $t('结束时间') }} · {{ fullTime(item.finished_at) }}</span>
+              </template>
               <template v-else-if="item.status === 'finished'">
-                <template v-if="!i && info.proposed_branch">
-                  {{ $t('开始时间') }} · {{ fullTime(item.started_at) }}
-                  <span v-if="info.decision_id">{{ $t('决策编号') }} · {{ info.decision_id }}</span>
-                </template>
-                <template v-else>
-                  {{ item.reason }}
-                  <DecisionProcess
-                    compact
-                    :decision="item"
-                    :spec="spec"
-                    :constants="pipeline.constants" />
-                </template>
+                <span v-if="item.decision_id">{{ $t('决策编号') }} · {{ item.decision_id }}</span>
+                <span>{{ $t('判断依据') }} · {{ item.reason || '—' }}</span>
+                <DecisionProcess
+                  compact
+                  :decision="item"
+                  :spec="spec"
+                  :constants="pipeline.constants" />
               </template>
               <span v-else>{{ $t('等待智能体返回结果') }}</span>
             </div>
@@ -204,6 +223,9 @@
       info() {
         return this.step.ai_decision || {};
       },
+      canForce() {
+        return this.canRetry && !this.info.is_mock && this.info.phase === 'analyzing' && !!this.info.force_version;
+      },
       attempts() {
         return [...(this.info.history || [])].reverse();
       },
@@ -244,6 +266,10 @@
       },
     },
     methods: {
+      failureReason(item) {
+        if (item.failure_type === 'forced') return this.$t('分析被强制中止，本轮未选路');
+        return item.error || this.attemptLabel(item);
+      },
       attemptLabel(item) {
         const failures = {
           forced: this.$t('强制失败'),
@@ -288,7 +314,7 @@
       },
       duration(seconds) {
         if (seconds === null || seconds === undefined || seconds === '') return '—';
-        return [Number(Number(seconds).toFixed(2)), this.$tc('秒', 0)].join(' ');
+        return [Number(seconds).toFixed(2), this.$tc('秒', 0)].join(' ');
       },
       showFailureLog() {
         this.logStage = this.info.route === 'FAILED' ? 'route' : 'analysis';
@@ -323,6 +349,7 @@
   nav button { border: 0; border-bottom: 2px solid transparent; height: 42px; padding: 0 8px; background: none; cursor: pointer; }
   nav .active { color: #3a84ff; border-color: #3a84ff; }
   .failure { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; }
+  .force-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
   .result {
     margin: 16px 0 24px; line-height: 22px; grid-template-columns: 80px minmax(0, 1fr) auto;
     border-radius: 4px;
@@ -337,13 +364,13 @@
     h4 span { float: right; color: #63656e; font-size: 14px; font-weight: 400; }
     details { margin-bottom: 6px; background: #f5f7fa; }
     summary {
-      display: grid; grid-template-columns: 12px 1.3fr 1fr 1fr 1.2fr 1fr; gap: 8px; align-items: center;
+      display: grid; grid-template-columns: 12px 1.3fr 1fr 1.6fr 1.2fr 1fr; gap: 8px; align-items: center;
       padding: 12px; cursor: pointer; overflow-wrap: anywhere;
     }
     summary::before { content: ''; width: 6px; height: 6px; border: solid #63656e; border-width: 1px 1px 0 0; transform: rotate(45deg); }
     details[open] summary::before { transform: rotate(135deg); }
     .detail { padding: 4px 16px 14px; overflow-wrap: anywhere; }
-    .detail span { display: block; }
+    .detail > span { display: block; line-height: 24px; }
     .round { color: #313238; }
     small, .running { color: #3a84ff; }
     .finished { color: #00875a; }

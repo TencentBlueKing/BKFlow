@@ -13,24 +13,32 @@ export default {
         inconsistent: this.$t('决策结果与分支不一致'),
       })[phase] || this.$t('未执行');
     },
-    retryDecision() {
-      const { action, version } = this.decisionInfo;
+    operateDecision(force) {
+      const { action, version, force_version: forceVersion } = this.decisionInfo;
+      const redecide = action === 'redecide';
       const id = this.decisionNode;
-      this.$bkInfo({
-        title: action === 'redecide' ? this.$t('确认重新决策？') : this.$t('确认重试选路？'),
-        subTitle: action === 'redecide' ? this.$t('将使用相同输入再次调用 BKFlow 智能体，结果可能变化。')
+      const confirmation = force ? {
+        title: this.$t('确认强制失败？'),
+        subTitle: this.$t('本轮将停止选路，已发出的模型请求可能仍会完成。'),
+        confirmFnText: this.$t('强制失败'),
+      } : {
+        title: redecide ? this.$t('确认重新决策？') : this.$t('确认重试选路？'),
+        subTitle: redecide ? this.$t('将使用相同输入再次调用 BKFlow 智能体，结果可能变化。')
           : this.$t('保留本次分析结果，仅重试选路，不会再次调用智能体。'),
-        confirmFnText: action === 'redecide' ? this.$t('重新决策') : this.$t('重试选路'),
+        confirmFnText: redecide ? this.$t('重新决策') : this.$t('重试选路'),
+      };
+      this.$bkInfo({
+        ...confirmation,
         confirmFn: async () => {
           this.decisionBusy = true;
           try {
             const res = await this.instanceNodeOperate({
-              node_id: id, instance_id: this.instanceId, operation: 'retry',
-              data: { decision_action: action, decision_version: version },
+              node_id: id, instance_id: this.instanceId, operation: force ? 'forced_fail' : 'retry',
+              data: force ? { decision_version: forceVersion } : { decision_action: action, decision_version: version },
             });
             if (res.result) {
               this.isNodeInfoPanelShow = false;
-              this.$bkMessage({ theme: 'success', message: this.$t('已开始重试') });
+              this.$bkMessage({ theme: 'success', message: force ? this.$t('已强制失败') : this.$t('已开始重试') });
             }
           } finally {
             // 失败提示由请求拦截器统一处理，状态过期或抽屉关闭后也需刷新画布。

@@ -19,7 +19,8 @@
         :phase="decisionPhaseText(decisionInfo.phase)"
         :busy="decisionBusy"
         :can-retry="canOperate && taskState.state !== 'REVOKED'"
-        @retry="retryDecision" />
+        @force="operateDecision(true)"
+        @retry="operateDecision(false)" />
     </bk-sideslider>
     <FlowExecuteBridge
       v-if="!pageLoading"

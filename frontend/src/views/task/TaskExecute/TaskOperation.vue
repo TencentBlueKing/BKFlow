@@ -163,7 +163,8 @@
             :phase="decisionPhase"
             :busy="decisionBusy"
             :can-retry="hasOperatePerm && state !== 'REVOKED'"
-            @retry="retryDecision" />
+            @force="operateDecision(true)"
+            @retry="operateDecision(false)" />
         </ExecuteInfo>
         <RetryNode
           v-if="nodeInfoType === 'retryNode'"
