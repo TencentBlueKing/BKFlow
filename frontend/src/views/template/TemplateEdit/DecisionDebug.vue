@@ -137,9 +137,15 @@
           {{ gateway.name }}<span>{{ matched.name }}</span> → {{ targets[matched.key] }}
           <small class="right">{{ $t('预计进入') }}</small>
         </div>
-        <p v-if="real && result">
-          {{ $t('判断依据') }} · {{ result.reason }}
-        </p>
+        <template v-if="real && result && !result.is_mock">
+          <p v-if="result.reason">
+            {{ $t('判断依据') }} · {{ result.reason }}
+          </p>
+          <DecisionProcess
+            :decision="result"
+            :spec="spec"
+            :constants="constants" />
+        </template>
         <table>
           <thead>
             <tr>
@@ -177,10 +183,12 @@
   </section>
 </template>
 <script>
+  import DecisionProcess from '@/components/DecisionProcess.vue';
   import axios from 'axios';
 
   export default {
     name: 'DecisionDebug',
+    components: { DecisionProcess },
     props: {
       gateway: { type: Object, required: true },
       constants: { type: Object, required: true },

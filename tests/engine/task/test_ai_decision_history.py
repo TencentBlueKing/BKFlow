@@ -1,0 +1,218 @@
+"""
+TencentBlueKing is pleased to support the open source community by making
+蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
+Copyright (C) 2024 THL A29 Limited, a Tencent company. All rights reserved.
+Licensed under the MIT License (see LICENSE for details).
+We undertake not to change the open source license (MIT license) applicable
+to the current version of the project delivered to anyone in the future.
+"""
+
+from threading import Lock
+from types import SimpleNamespace
+
+import pytest
+from bamboo_engine import api
+from bamboo_engine.eri import ContextValue, ContextValueType, NodeType
+from django.utils import timezone
+from pipeline.eri.models import State
+from pipeline.eri.runtime import BambooDjangoRuntime
+
+from bkflow.ai_decision.graph import CODE, bindings
+from bkflow.ai_decision.inference import result_for
+from bkflow.task import decision
+from bkflow.task.models import DecisionAttempt, TaskInstance, TaskMockData
+from bkflow.utils.crypt import BaseCrypt
+from tests.decision_canvas import canvas
+
+
+@pytest.fixture
+def running(db, mocker):
+    """隔离队列、统计和 Redis，保留引擎状态及执行数据读写。"""
+    mocker.patch("bkflow.statistics.tasks.task_created_statistics_task.delay")
+    mocker.patch("bkflow.utils.models.BaseSecretField._crypt", BaseCrypt(instance_key="test-only-123456"))
+    mocker.patch("bkflow.task.decision.available", return_value=True)
+    mocker.patch("bkflow.task.decision.settings.redis_inst", create=True).lock.return_value = Lock()
+    task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=canvas())
+    task.is_started = True
+    node, route, gate = next(bindings(task.execution_data))
+    root = task.instance_id
+    State.objects.create(node_id=root, root_id=root, parent_id=root, name="RUNNING", version="root")
+    state = State.objects.create(
+        node_id=node, root_id=root, parent_id=root, name="RUNNING", version="v1", started_time=timezone.now()
+    )
+    runtime = BambooDjangoRuntime()
+    runtime.set_execution_data_inputs(node, {"context": {"alarm": "private"}, "other": "ignored"})
+    pk = decision.enqueue(task.id, node, {"alarm": "private"})
+    runtime.set_execution_data_outputs(node, {"attempt": pk})
+    return SimpleNamespace(task=task, node=node, route=route, gate=gate, state=state, runtime=runtime, pk=pk)
+
+
+def force_failure(run, mocker):
+    """使用引擎原生强制失败逻辑刷新版本并保留执行输出。"""
+    runtime = run.runtime
+    mocker.patch.object(runtime, "get_node", return_value=SimpleNamespace(id=run.node, type=NodeType.ServiceActivity))
+    mocker.patch.object(runtime, "get_process_id_with_current_node_id", return_value=1)
+    mocker.patch.object(runtime, "get_process_info")
+    mocker.patch.object(runtime, "kill")
+    mocker.patch("bamboo_engine.engine.Engine.hook_dispatch")
+    result = api.forced_fail_activity(runtime, run.node, "private", send_post_set_state_signal=False)
+    assert result.result, result.message
+    run.state.refresh_from_db()
+    assert run.state.version != "v1"
+    return {"decision_action": "redecide", "decision_version": run.state.version}
+
+
+def project(run):
+    """用当前引擎版本投影节点状态。"""
+    step = {"state": run.state.name, "version": run.state.version}
+    decision.project_states(run.task, {"children": {run.node: step, run.route: {"state": "CREATED"}}})
+    return step[CODE]
+
+
+@pytest.mark.parametrize("status", ["pending", "running", "failed"])
+def test_forced_retry(running, mocker, status):
+    """强制失败支持单次确认，旧请求、重复请求及迟到的旧调用均不能覆盖重试。"""
+    run = running
+    dispatch = mocker.patch("bamboo_engine.api.retry_node", return_value=SimpleNamespace(result=True))
+
+    def retry(*args, **kwargs):
+        params = force_failure(run, mocker)
+        info = project(run)
+        assert info["action"] == "redecide" and info["version"] == run.state.version
+        assert "history" not in info and "private" not in str(info)
+        with pytest.raises(ValueError):
+            decision.retry_decision(run.task, run.node, dict(params, decision_version="v1"), run.runtime)
+        decision.retry_decision(run.task, run.node, params, run.runtime)
+        with pytest.raises(ValueError):
+            decision.retry_decision(run.task, run.node, params, run.runtime)
+        dispatch.assert_called_once_with(runtime=run.runtime, node_id=run.node, data={"context": {"alarm": "private"}})
+        run.state.name, run.state.version = "RUNNING", "v2"
+        run.state.save()
+        decision.enqueue(run.task.id, run.node, {"alarm": "new"})
+        return result_for(run.gate[CODE], "deploy")
+
+    infer = mocker.patch("bkflow.task.decision.infer", side_effect=retry)
+    if status != "running":
+        DecisionAttempt.objects.filter(pk=run.pk).update(status=status)
+        retry()
+    decision.execute_attempt(run.pk)
+    assert infer.call_count == int(status == "running")
+    old = DecisionAttempt.objects.get(pk=run.pk)
+    assert old.status == "failed" and not old.result
+    if status != "failed":
+        assert not old.payload and old.finished_at
+    assert [item["status"] for item in project(run)["history"]] == ["failed", "pending"]
+
+
+@pytest.mark.parametrize("case", ["no_flag", "wrong_id", "newer", "finished", "stale_output", "old_version"])
+def test_reject_unrelated_failure(running, mocker, case):
+    """缺少同轮强制失败凭据、版本过旧或已有成功结果时禁止重新决策。"""
+    run = running
+    DecisionAttempt.objects.filter(pk=run.pk).update(status="failed")
+    params = force_failure(run, mocker)
+    if case == "no_flag":
+        run.runtime.set_execution_data_outputs(run.node, {"attempt": run.pk})
+    elif case == "wrong_id":
+        run.runtime.set_execution_data_outputs(run.node, {"attempt": run.pk + 1, "_forced_failed": True})
+    elif case == "finished":
+        DecisionAttempt.objects.filter(pk=run.pk).update(status="finished", result=result_for(run.gate[CODE], "review"))
+    elif case == "stale_output":
+        run.state.started_time = timezone.now()
+        run.state.save()
+    else:
+        DecisionAttempt.objects.create(
+            task=run.task, node_id=run.node, version="newer", status="failed", deadline=timezone.now()
+        )
+        if case == "old_version":
+            run.state.version = params["decision_version"] = "v1"
+            run.state.save()
+    assert "action" not in project(run)
+    with pytest.raises(ValueError):
+        decision.retry_target(run.task, run.node, params)
+
+
+def test_history_and_explanation(running, django_assert_num_queries):
+    """历史按轮次升序且仅返回展示字段，路由输出无需包含解释。"""
+    run = running
+    DecisionAttempt.objects.filter(pk=run.pk).update(status="failed", error="timeout")
+    run.state.name, run.state.version = "FINISHED", "v2"
+    run.state.save()
+    values = result_for(run.gate[CODE], "deploy", "需要部署", ["alarm"])
+    explanation = {
+        "facts": [{"source": "alarm", "summary": "发布告警"}],
+        "branches": [{"key": "deploy", "matched": True, "reason": "需要部署"}],
+    }
+    DecisionAttempt.objects.create(
+        task=run.task,
+        node_id=run.node,
+        version="v2",
+        status="finished",
+        deadline=timezone.now(),
+        result=dict(values, explanation=explanation, context="private"),
+    )
+    run.runtime.set_execution_data_outputs(run.node, values)
+    key = run.gate["decision_var"]
+    run.runtime.upsert_plain_context_values(
+        run.task.instance_id, {key: ContextValue(key=key, type=ContextValueType.PLAIN, value="deploy")}
+    )
+    # 任务快照属性读取两次，另有尝试、执行输出、上下文各一次。
+    with django_assert_num_queries(5):
+        info = project(run)
+    assert info["analysis"] == "FINISHED" and info["phase"] == "routing"
+    assert info["explanation"] == explanation
+    assert info["history"] == [
+        dict(status="failed", error="timeout", selected_branch=None, reason="", evidence=[], explanation=None),
+        dict(
+            status="finished",
+            error="",
+            selected_branch="deploy",
+            reason="需要部署",
+            evidence=["alarm"],
+            explanation=explanation,
+        ),
+    ]
+    assert "private" not in str(info)
+
+
+def test_mock_hides_analysis(running):
+    """模拟节点不透出真实分析或历史。"""
+    run = running
+    run.task.create_method = "DEBUG"
+    TaskMockData.objects.create(taskflow_id=run.task.id, data={"nodes": [run.node]})
+    info = project(run)
+    assert info["is_mock"] and info["analysis"] == "RUNNING"
+    assert "history" not in info and "explanation" not in info
+
+
+def test_late_result_before_retry(running, mocker):
+    """强制失败后推理先于重试返回，丢弃旧结果并允许当前失败版本重新决策。"""
+    run = running
+
+    def infer(*args, **kwargs):
+        force_failure(run, mocker)
+        return result_for(run.gate[CODE], "deploy")
+
+    mocker.patch("bkflow.task.decision.infer", side_effect=infer)
+    decision.execute_attempt(run.pk)
+    attempt = DecisionAttempt.objects.get(pk=run.pk)
+    assert attempt.status == "failed" and not attempt.result and not attempt.payload
+    assert project(run)["action"] == "redecide"
+
+
+@pytest.mark.parametrize("forced", [True, False])
+def test_success_before_dispatch(running, mocker, forced):
+    """请求通过初检后出现成功结果，持锁派发时仍要拦截。"""
+    run = running
+    if forced:
+        params = force_failure(run, mocker)
+    else:
+        run.state.name = "FAILED"
+        run.state.save()
+        params = {"decision_action": "redecide", "decision_version": "v1"}
+    DecisionAttempt.objects.filter(pk=run.pk).update(status="failed")
+    target = decision.retry_target(run.task, run.node, params)
+    DecisionAttempt.objects.filter(pk=run.pk).update(status="finished", result=result_for(run.gate[CODE], "deploy"))
+    dispatch = mocker.patch("bamboo_engine.api.retry_node")
+    with pytest.raises(ValueError):
+        decision._dispatch_retry(run.task, run.node, target, params["decision_version"], run.runtime)
+    dispatch.assert_not_called()

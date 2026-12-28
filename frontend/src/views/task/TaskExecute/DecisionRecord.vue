@@ -5,7 +5,8 @@
         class="decision-symbol"
         aria-hidden="true" />
       <strong>{{ gate.name || $t('AI 决策') }}</strong>
-      <span :class="step.state">{{ phase }}</span>
+      <span v-if="info.is_mock">{{ $t('模拟决策') }}</span>
+      <span :class="step.state">{{ displayPhase }}</span>
       <bk-button
         v-if="canRetry && info.action"
         class="right"
@@ -39,23 +40,24 @@
           </bk-button>
         </div>
         <dl class="result">
-          <dt>{{ $t('命中分支') }}</dt>
+          <dt>{{ $t('实际路由') }}</dt>
           <dd
-            :class="{ matched: info.selected_branch }"
+            :class="{ matched: selectedBranch }"
             v-text="selectedBranch || $t('尚未选中')" />
-          <template v-if="info.reason || info.phase === 'analyzing'">
+          <template v-if="!info.is_mock && (info.reason || info.phase === 'analyzing')">
             <dt>{{ $t('判断依据') }}</dt>
             <dd>{{ info.reason || $t('等待智能体返回结果') }}</dd>
           </template>
-          <template v-if="info.proposed_branch && info.proposed_branch !== info.selected_branch">
+          <template v-if="!info.is_mock && info.proposed_branch && info.proposed_branch !== info.selected_branch">
             <dt>{{ $t('分析建议') }}</dt>
             <dd>{{ nameOf(info.proposed_branch) }}</dd>
           </template>
-          <template v-if="evidence.length">
-            <dt>{{ $t('参考信息') }}</dt>
-            <dd>{{ evidence.join('、') }}</dd>
-          </template>
         </dl>
+        <DecisionProcess
+          v-if="!info.is_mock"
+          :decision="info"
+          :spec="spec"
+          :constants="pipeline.constants" />
         <table>
           <thead><tr><th>{{ $t('阶段') }}</th><th>{{ $t('开始时间') }}</th><th>{{ $t('耗时') }}</th><th>{{ $t('状态') }}</th></tr></thead>
           <tbody>
@@ -72,7 +74,7 @@
         </table>
       </template>
       <dl v-else-if="tab === 1">
-        <dt>{{ $t('决策智能体') }}</dt><dd>{{ $t('BKFlow 内置智能体') }}</dd>
+        <dt>{{ $t('决策智能体') }}</dt><dd>{{ info.is_mock ? $t('模拟决策') : $t('BKFlow 内置智能体') }}</dd>
         <dt>{{ $t('决策目标') }}</dt><dd>{{ spec.goal }}</dd>
         <dt>{{ $t('决策依据') }}</dt><dd>{{ spec.context.map(inputName).join('、') }}</dd>
       </dl>
@@ -93,7 +95,7 @@
           v-if="info.route_version"
           v-model="logStage">
           <bk-radio value="analysis">
-            {{ $t('AI 分析') }}
+            {{ info.is_mock ? $t('模拟决策') : $t('AI 分析') }}
           </bk-radio>
           <bk-radio value="route">
             {{ $t('选择分支') }}
@@ -112,12 +114,13 @@
   </div>
 </template>
 <script>
+  import DecisionProcess from '@/components/DecisionProcess.vue';
   import DecisionIcon from '@/components/canvas/ProcessCanvas/components/DecisionIcon.vue';
   import NodeLog from './ExecuteInfo/NodeLog.vue';
 
   export default {
     name: 'DecisionRecord',
-    components: { DecisionIcon, NodeLog },
+    components: { DecisionIcon, DecisionProcess, NodeLog },
     props: {
       gate: { type: Object, required: true },
       pipeline: { type: Object, required: true },
@@ -148,6 +151,12 @@
       info() {
         return this.step.ai_decision || {};
       },
+      displayPhase() {
+        if (this.info.is_mock && ['analyzing', 'analysis_failed'].includes(this.info.phase)) {
+          return this.statusText(this.info.analysis, false);
+        }
+        return this.phase;
+      },
       selectedBranch() {
         const key = this.info.selected_branch;
         if (!key) return '';
@@ -165,7 +174,12 @@
       },
       stages() {
         return [
-          { name: this.$t('AI 分析'), start: this.step.start_time, elapsed: this.info.analysis_elapsed, status: this.info.analysis },
+          {
+            name: this.info.is_mock ? this.$t('模拟决策') : this.$t('AI 分析'),
+            start: this.step.start_time,
+            elapsed: this.info.analysis_elapsed,
+            status: this.info.analysis,
+          },
           { name: this.$t('选择分支'), route: true, start: this.info.route_start_time, elapsed: this.info.route_elapsed, status: this.info.route },
         ];
       },
@@ -184,6 +198,7 @@
         return this.pipeline.constants[key]?.name || key;
       },
       outputValue(field) {
+        if (this.info.is_mock && ['reason', 'evidence'].includes(field)) return '—';
         if (this.info.phase !== 'routed') return '—';
         if (field === 'evidence') return this.evidence.join('、') || '—';
         return this.info[field] || '—';
@@ -197,6 +212,10 @@
         this.tab = 3;
       },
       statusText(state, route) {
+        if (this.info.is_mock && !route) {
+          const mockStatus = { FAILED: this.$t('失败'), RUNNING: this.$t('执行中'), FINISHED: this.$t('完成') };
+          if (mockStatus[state]) return mockStatus[state];
+        }
         return ({
           FAILED: route ? this.$t('选路失败') : this.$t('分析失败'),
           RUNNING: route ? this.$t('选路中') : this.$t('分析中'),

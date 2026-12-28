@@ -574,6 +574,8 @@ class TestStepRunViews:
 @pytest.mark.django_db
 @pytest.mark.parametrize("mode,expected", [("mock", "toreview"), ("real", "todeploy")])
 def test_decision_step(mode, expected, mocker, settings):
+    import json
+
     from bkflow.constants import ValidateType
     from bkflow.pipeline_validate.handler import ValidatorHandler
     from tests.decision_canvas import canvas
@@ -584,10 +586,15 @@ def test_decision_step(mode, expected, mocker, settings):
     settings.BKFLOW_AI_APP_SECRET = "test-secret" if mode == "real" else ""
     settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com"
     settings.PLUGIN_CATALOG_AI_USERNAME = ""
-    chat = mocker.patch(
-        "bkflow.ai_decision.inference.AiLlmClient.chat_llm",
-        return_value={"text": '{"outcome":"selected","selected_branch":"deploy","reason":"相关发布","evidence":["alarm"]}'},
-    )
+    analysis = {
+        "facts": [{"source": "alarm", "summary": "发布失败"}],
+        "branches": [
+            {"key": "deploy", "matched": True, "reason": "发布异常"},
+            {"key": "capacity", "matched": False, "reason": "未提及容量"},
+        ],
+    }
+    answer = dict(outcome="selected", selected_branch="deploy", reason="相关发布", evidence=["alarm"], analysis=analysis)
+    chat = mocker.patch("bkflow.ai_decision.inference.AiLlmClient.chat_llm", return_value={"text": json.dumps(answer)})
     svc = DebugService(template_id=1, space_id=10, pipeline_tree=tree)
     client = mocker.MagicMock()
     mocker.patch.object(svc, "_task_client", return_value=client)
@@ -603,6 +610,10 @@ def test_decision_step(mode, expected, mocker, settings):
     assert result["selected_flow_ids"] == []
     assert result["preview_flow_ids"] == [expected]
     assert "route_key" not in result["decision"]
+    if mode == "mock":
+        assert result["decision"]["is_mock"] and "explanation" not in result["decision"]
+    else:
+        assert result["decision"]["explanation"] == analysis
     client.create_task.assert_not_called()
     if mode == "mock":
         context = svc.get_or_create_context()
