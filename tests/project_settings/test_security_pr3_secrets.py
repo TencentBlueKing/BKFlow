@@ -16,6 +16,7 @@ specific language governing permissions and limitations under the License.
 import os
 import subprocess
 import sys
+from base64 import urlsafe_b64encode
 from pathlib import Path
 
 import yaml
@@ -39,7 +40,7 @@ def _run_pre_release_secret_check(extra_env):
         "BKFLOW_MODULE_TYPE": "interface",
         "APP_INTERNAL_TOKEN": "rotated-interface-token",
         "DEFAULT_ENGINE_APP_INTERNAL_TOKEN": "rotated-engine-token",
-        "BKFLOW_DEFAULT_CALLBACK_KEY": "pTTvRRyxCJsUbAB-6V31p_EnDMvbiFPEf3p4rICGCYM=",
+        "BKFLOW_DEFAULT_CALLBACK_KEY": urlsafe_b64encode(os.urandom(32)).decode(),
     }
     env.update(extra_env)
     # 只执行脚本前半段 Python 校验块，不依赖 manage.py
@@ -65,18 +66,54 @@ def test_app_desc_contains_no_hardcoded_internal_secrets():
             assert item.get("name") not in KNOWN_SECRET_NAMES, f"{module_name} still hardcodes {item.get('name')}"
 
 
-def test_pre_release_rejects_known_default_callback_key_and_peer_tokens():
-    """pre_release.sh 校验回调密钥和模块间令牌已替换为独立配置值。"""
-    # 合法轮换值通过
+def _check_runtime_key(process_env):
+    """在独立进程加载实际启动配置并核对显式传入的密钥。"""
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import env, os; assert env.CALLBACK_KEY == os.environ['BKFLOW_DEFAULT_CALLBACK_KEY'].encode()",
+        ],
+        cwd=REPO_ROOT,
+        env=process_env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_callback_key_survives_upgrade():
+    """启动配置必须保留升级前签发的回调链接所用密钥。"""
+    key = urlsafe_b64encode(os.urandom(32)).decode()
+    for environment in ("prod", "stag"):
+        process_env = {
+            "BKPAAS_ENVIRONMENT": environment,
+            "APP_INTERNAL_TOKEN": "fixture-token",
+            "BKFLOW_DEFAULT_CALLBACK_KEY": key,
+        }
+        result = _run_pre_release_secret_check(process_env)
+        assert result.returncode == 0, result.stderr
+        result = _check_runtime_key(process_env)
+        assert result.returncode == 0, result.stderr
+
+
+def test_callback_key_required_even_with_legacy_tokens():
+    """内部令牌兼容开关不能跳过回调密钥检查。"""
+    for key in ("", "invalid"):
+        process_env = {
+            "BKPAAS_ENVIRONMENT": "prod",
+            "BKFLOW_DEFAULT_CALLBACK_KEY": key,
+            "BKFLOW_ALLOW_LEGACY_DEPLOY_SECRETS": "1",
+        }
+        for check in (_run_pre_release_secret_check, _check_runtime_key):
+            result = check(process_env)
+            assert result.returncode != 0
+            assert "BKFLOW_DEFAULT_CALLBACK_KEY" in result.stderr
+
+
+def test_pre_release_accepts_configured_key_and_rejects_default_tokens():
+    """显式配置的回调密钥可沿用，模块间令牌仍需独立配置。"""
     ok = _run_pre_release_secret_check({})
     assert ok.returncode == 0, ok.stderr
-
-    # 仓库默认回调密钥必须被拒
-    bad_cb = _run_pre_release_secret_check(
-        {"BKFLOW_DEFAULT_CALLBACK_KEY": "jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY="}
-    )
-    assert bad_cb.returncode != 0
-    assert "BKFLOW_DEFAULT_CALLBACK_KEY" in bad_cb.stderr
 
     # interface 侧默认 engine token 必须被拒
     bad_engine_tok = _run_pre_release_secret_check(

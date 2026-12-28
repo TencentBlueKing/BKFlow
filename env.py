@@ -19,7 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 import os
-from base64 import urlsafe_b64encode
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from hashlib import sha256
 
 from bkflow.contrib.diagnostics.config import resolve_switches
@@ -155,21 +155,20 @@ _OPEN_PLUGIN_CALLBACK_TOKEN_TTL = os.getenv("BKAPP_OPEN_PLUGIN_CALLBACK_TOKEN_TT
 OPEN_PLUGIN_CALLBACK_TOKEN_TTL = int(_OPEN_PLUGIN_CALLBACK_TOKEN_TTL) if _OPEN_PLUGIN_CALLBACK_TOKEN_TTL else None
 OPEN_PLUGIN_CALLBACK_REF_CLEAN_CRONTAB = os.getenv("BKAPP_OPEN_PLUGIN_CALLBACK_REF_CLEAN_CRONTAB", "0 * * * *")
 
-_KNOWN_CALLBACK_KEYS = {
-    "jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY=",
-}
-
 
 def _resolve_callback_key():
-    """生产/预发布必须显式配置并轮换回调密钥；开发和测试从应用密钥派生。"""
+    """生产/预发布必须显式配置回调密钥；开发和测试从应用密钥派生。"""
     key = os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", "").strip()
     if key:
-        if _is_prod_or_stag() and key in _KNOWN_CALLBACK_KEYS and not ALLOW_LEGACY_DEPLOY_SECRETS:
-            raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must be rotated outside local development")
+        if _is_prod_or_stag():
+            try:
+                raw_key = urlsafe_b64decode(key)
+            except ValueError:
+                raw_key = b""
+            if len(raw_key) != 32:
+                raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must decode to 32 bytes")
         return key.encode("utf-8")
     if _is_prod_or_stag():
-        if ALLOW_LEGACY_DEPLOY_SECRETS:
-            return b"jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY="
         raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY is required in production/staging")
     seed = os.getenv("BKPAAS_APP_SECRET") or "bkflow-dev-callback-key"
     return urlsafe_b64encode(sha256(seed.encode("utf-8")).digest())
