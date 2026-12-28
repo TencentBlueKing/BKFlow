@@ -825,7 +825,9 @@
               }
             }
             if (this.state === 'RUNNING' || (!this.isTopTask && this.state === 'FINISHED' && !['FINISHED', 'REVOKED', 'FAILED'].includes(this.rootState)) || suspendedRunning) {
-              if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
+              if (this.isNodeInfoPanelShow && this.decisionInfo.phase === 'analyzing') {
+                this.setTaskStatusTimer(500);
+              } else if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
                 this.setTaskStatusTimer(1000);
               } else {
                 this.setTaskStatusTimer();
@@ -1038,7 +1040,8 @@
           if (res.result) {
             this.state = 'RUNNING';
             if (this.useCanvasEditor) this.iframeCanvasKey += 1;
-            this.setTaskStatusTimer();
+            const hasDecision = Object.values(this.pipelineData?.gateways || {}).some(gate => gate.ai_decision);
+            this.setTaskStatusTimer(hasDecision ? 250 : undefined);
             this.$bkMessage({
               message: i18n.t('任务开始执行'),
               theme: 'success',

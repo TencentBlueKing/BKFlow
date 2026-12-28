@@ -603,7 +603,7 @@ def test_decision_step(mode, expected, mocker, settings):
         node_id="d",
         operator="admin",
         mode=mode,
-        input_overrides={"alarm": "failed", "unused": "excluded"} if mode == "real" else {},
+        input_overrides={"alarm": "发布失败", "unused": "excluded"} if mode == "real" else {},
         mock_outputs={"selected_branch": "review"},
     )
     assert result["status"] == "finished"
@@ -613,7 +613,7 @@ def test_decision_step(mode, expected, mocker, settings):
     if mode == "mock":
         assert result["decision"]["is_mock"] and "explanation" not in result["decision"]
     else:
-        assert result["decision"]["explanation"] == analysis
+        assert result["decision"]["explanation"] == dict(analysis, verified=True)
     client.create_task.assert_not_called()
     if mode == "mock":
         context = svc.get_or_create_context()
@@ -643,3 +643,21 @@ def test_unconfigured_decision_preserves_debug_context(mocker, settings):
     ctx.refresh_from_db()
     assert ctx.status == "idle" and ctx.global_vars == {"saved": True}
     client.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_decision_parse_failure_detail(mocker, settings):
+    """单步调试显示具体校验分类，不暴露模型正文，也不执行下游。"""
+    from tests.decision_canvas import canvas
+
+    settings.BKFLOW_AI_APP_CODE = "test-agent"
+    settings.BKFLOW_AI_APP_SECRET = "test-secret"
+    settings.BKFLOW_AI_APIGW_URL_TMPL = "https://{api_name}.example.com"
+    svc = DebugService(template_id=1, space_id=10, pipeline_tree=canvas())
+    mocker.patch("bkflow.ai_decision.inference.available", return_value=True)
+    mocker.patch("bkflow.ai_decision.inference.AiLlmClient.chat_llm", return_value={"text": "private"})
+    svc.sync_node_states()
+    response = svc.step_run(node_id="d", operator="admin", mode="real", input_overrides={"alarm": "x"})
+    assert response["status"] == "failed" and not response["selected_flow_ids"]
+    assert "JSON 语法错误" in response["error_detail"]["message"]
+    assert "private" not in str(response)

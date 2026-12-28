@@ -30,10 +30,21 @@ export default {
       this.$bkInfo({
         ...confirmation,
         confirmFn: async () => {
+          if (force && (id !== this.decisionNode || forceVersion !== this.decisionInfo.force_version)) {
+            this.$bkMessage({ theme: 'warning', message: this.$t('决策状态已变化，无法强制失败') });
+            this.refreshDecision();
+            return;
+          }
           this.decisionBusy = true;
           try {
             const res = await this.instanceNodeOperate({
               node_id: id, instance_id: this.instanceId, operation: force ? 'forced_fail' : 'retry',
+              businessErrorFormatter: force ? ({ data }) => {
+                const reason = data?.message || data?.error;
+                if (!['任务不可操作', '决策状态已变化，请刷新', '本轮决策已结束，无法强制失败'].includes(reason)) return undefined;
+                const title = this.$t('决策状态已变化，无法强制失败');
+                return { title, message: title, singleLine: true };
+              } : undefined,
               data: force ? { decision_version: forceVersion } : { decision_action: action, decision_version: version },
             });
             if (res.result) {

@@ -106,3 +106,36 @@ def test_bad_explanation_does_not_change_route(change):
     result = parse(canvas()["gateways"]["d"]["ai_decision"], json.dumps(answer))
     assert result["route_key"] == "deploy"
     assert "explanation" not in result
+
+
+def test_duplicate_final_branch_brace():
+    """仅兼容模型最后一个候选对象的额外右括号，仍检查路由、重复键和完整边界。"""
+    spec = canvas()["gateways"]["d"]["ai_decision"]
+    body = json.dumps(_answer())
+    broken = body[:-3] + "}" + body[-3:]
+    assert parse(spec, broken)["route_key"] == "deploy"
+    assert parse(spec, f"```json\n{broken}\n```")["explanation"]
+    for invalid in [
+        broken + "text",
+        broken + body,
+        broken.replace("deploy", "unknown"),
+        broken.replace('{"outcome"', '{"outcome":"selected","outcome"'),
+        broken.replace("branches", "other"),
+        body[:-3],
+    ]:
+        with pytest.raises(ValueError):
+            parse(spec, invalid)
+
+
+def test_verified_excerpts(mocker):
+    """只展示输入中确有的短摘录，拒绝模型改写的数字。"""
+    from bkflow.ai_decision.inference import infer
+
+    spec = canvas()["gateways"]["d"]["ai_decision"]
+    answer = _answer()
+    answer["analysis"]["facts"] = [{"source": "alarm", "summary": value} for value in ("94%、95%、97%", "95%、96%、97%")]
+    mocker.patch("bkflow.ai_decision.inference.available", return_value=True)
+    mocker.patch("bkflow.ai_decision.inference.AiLlmClient.chat_llm", return_value={"text": json.dumps(answer)})
+    result = infer(spec, {"alarm": "最后三个采样值：95%、96%、97%"}, username="admin")
+    assert result["explanation"]["facts"] == answer["analysis"]["facts"][1:]
+    assert result["explanation"]["verified"]

@@ -352,3 +352,22 @@ def test_force_analysis_guard(running, case):
         decision.force_fail_decision(run.task, node, "v1", "alice", run.runtime)
     run.state.refresh_from_db()
     assert run.state.name == "RUNNING"
+
+
+def test_decision_timing_and_sync(running):
+    """模型返回后即停止等待模型，亚秒耗时与引擎等待分别展示。"""
+    from datetime import timedelta
+
+    run = running
+    attempt = DecisionAttempt.objects.get(pk=run.pk)
+    start = attempt.created_at
+    end = start + timedelta(milliseconds=160)
+    DecisionAttempt.objects.filter(pk=run.pk).update(status="finished", finished_at=end)
+    info = project(run)
+    assert info["phase"] == "syncing" and "force_version" not in info
+    step = {CODE: info}
+    decision._decision_times(step, (start, None), (None, None), end + timedelta(seconds=2))
+    assert info["analysis_elapsed"] == 0.16 and info["wait_elapsed"] == 2
+    assert step["elapsed_time"] == 2.16
+    decision._decision_times(step, (start, end), (None, None), end)
+    assert step["elapsed_time"] == 0.16
