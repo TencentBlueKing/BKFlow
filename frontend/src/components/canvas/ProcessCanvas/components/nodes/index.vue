@@ -75,7 +75,9 @@
     computed: {
       comp() {
         const node = this.getNode();
-        const { type, code } = node.getData();
+        const { type, code, isDecision } = node.getData();
+        // 决策保留网关的连线和操作规则，仅复用任务节点的外观。
+        if (type === 'branch-gateway' && isDecision) return Task;
         // 独立任务下子流程节点的判断
         if (code === 'subprocess_plugin' || type === 'SubProcess') {
           return NODE_COMP_MAP.subflow;

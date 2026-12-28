@@ -1709,6 +1709,12 @@
       },
       // 停止拖动边时校验连线是否生效
       handleValidateEdge({ edge }) {
+        const gate = this.gateways[edge.getSourceCellId()];
+        if ((gate || {}).ai_decision && !gate.outgoing.includes(edge.id)
+          && gate.outgoing.length >= gate.ai_decision.branches.length) {
+          this.$bkMessage({ theme: 'warning', message: this.$t('请先添加决策分支') });
+          return false;
+        }
         // 判断当前连线的id已存在
         let existLineInfo = null;
         const lines = this.lines.filter((item) => {
@@ -1902,6 +1908,11 @@
         const $branchEl = e.target;
         const lineId = $branchEl.dataset.lineid;
         const nodeId = $branchEl.dataset.nodeid;
+        if (this.editable && (this.gateways[nodeId] || {}).ai_decision) {
+          e.stopPropagation();
+          this.onShowNodeConfig(nodeId);
+          return;
+        }
         const branchInfo = this.getBranchConditions(nodeId);
         const { name, evaluate: value, tag, loc } = branchInfo && branchInfo[lineId];
         if ($branchEl.classList.contains('branch-condition')) {
@@ -1981,6 +1992,7 @@
             textDom.style.padding = '0 6px';
             document.body.appendChild(textDom);
             let { width = 0 } = textDom.getBoundingClientRect();
+            if (conditionInfo.decision_key) width = Math.ceil(width) + 2;
             width = width > 60 ? width : 60;
             width = width > 112 ? 112 : width;
             document.body.removeChild(textDom);
@@ -2610,6 +2622,13 @@
       onUpdateNodeInfo(id, data) {
         const nodeInstance = this.getNodeInstance(id);
         nodeInstance && nodeInstance.setData(data);
+        if (nodeInstance && data.selectedFlows) {
+          (this.graph.getOutgoingEdges(nodeInstance) || []).forEach((edge) => {
+            const selected = data.selectedFlows.includes(edge.id);
+            edge.attr('line/stroke', selected ? '#2dcb56' : '#a9adb6');
+            edge.attr('line/strokeWidth', selected ? 3 : 2);
+          });
+        }
       },
       setCanvasPosition(id, pos = 'center') {
         const nodeInstance = this.getNodeInstance(id);
