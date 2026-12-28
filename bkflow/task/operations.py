@@ -928,6 +928,16 @@ class TaskNodeOperation:
     @record_operation(RecordType.task_node.name, TaskOperationType.forced_fail.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def forced_fail(self, operator: str, *args, **kwargs) -> OperationResult:
+        if "decision_version" in kwargs and self._is_decision():
+            from bkflow.task.decision import force_fail_decision
+
+            try:
+                return force_fail_decision(
+                    self.task_instance, self.node_id, kwargs["decision_version"], operator, self.runtime
+                )
+            except ValueError as error:
+                return OperationResult(result=False, message=str(error))
+
         suppress_side_effects = kwargs.get("suppress_failure_side_effects", False)
         if suppress_side_effects and self.task_instance.create_method != "DEBUG":
             suppress_side_effects = False

@@ -14,15 +14,19 @@ from types import SimpleNamespace
 import pytest
 from bamboo_engine import api
 from bamboo_engine.eri import ContextValue, ContextValueType, NodeType
+from django.conf import settings
 from django.utils import timezone
 from pipeline.eri.models import State
 from pipeline.eri.runtime import BambooDjangoRuntime
 from requests.exceptions import ReadTimeout
+from rest_framework.test import APIRequestFactory
 
 from bkflow.ai_decision.graph import CODE, bindings
 from bkflow.ai_decision.inference import result_for
+from bkflow.exceptions import ValidationError
 from bkflow.task import decision
 from bkflow.task.models import DecisionAttempt, TaskInstance, TaskMockData
+from bkflow.task.views import TaskInstanceViewSet
 from bkflow.utils.crypt import BaseCrypt
 from tests.decision_canvas import canvas
 
@@ -49,7 +53,7 @@ def running(db, mocker):
     return SimpleNamespace(task=task, node=node, route=route, gate=gate, state=state, runtime=runtime, pk=pk)
 
 
-def force_failure(run, mocker):
+def prepare_failure(run, mocker):
     """使用引擎原生强制失败逻辑刷新版本并保留执行输出。"""
     runtime = run.runtime
     mocker.patch.object(runtime, "get_node", return_value=SimpleNamespace(id=run.node, type=NodeType.ServiceActivity))
@@ -57,7 +61,11 @@ def force_failure(run, mocker):
     mocker.patch.object(runtime, "get_process_info")
     mocker.patch.object(runtime, "kill")
     mocker.patch("bamboo_engine.engine.Engine.hook_dispatch")
-    result = api.forced_fail_activity(runtime, run.node, "private", send_post_set_state_signal=False)
+
+
+def force_failure(run, mocker):
+    prepare_failure(run, mocker)
+    result = api.forced_fail_activity(run.runtime, run.node, "private", send_post_set_state_signal=False)
     assert result.result, result.message
     run.state.refresh_from_db()
     assert run.state.version != "v1"
@@ -184,6 +192,8 @@ def test_history_and_explanation(running, django_assert_num_queries):
         dict(
             started_at=second.created_at.isoformat(),
             elapsed=1.25,
+            finished_at=(second.created_at + timedelta(seconds=1.25)).isoformat(),
+            decision_id=values["decision_id"],
             status="finished",
             error="",
             selected_branch="deploy",
@@ -276,3 +286,69 @@ def test_interrupted_history(running):
     decision.execute_attempt(run.pk)
     decision.enqueue(run.task.id, run.node, {"alarm": "new"})
     assert project(run)["history"][0]["failure_type"] == "interrupted"
+
+
+def test_force_analysis_from_detail(running, mocker):
+    run = running
+    prepare_failure(run, mocker)
+    mocker.patch("bkflow.task.operations.BambooDjangoRuntime", return_value=run.runtime)
+    view = TaskInstanceViewSet.as_view({"post": "node_operate"})
+
+    def send(node, **data):
+        request = APIRequestFactory().post("/", {"operator": "alice", "space_id": 1, **data}, format="json")
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
+        request.META[f"HTTP_{settings.APP_INTERNAL_SPACE_ID_HEADER_KEY}"] = "1"
+        return view(request, pk=run.task.pk, node_id=node, operation="forced_fail")
+
+    info = project(run)
+    assert info["force_version"] == "v1"
+    with pytest.raises(ValueError):
+        decision.force_fail_decision(run.task, run.node, "stale", "alice", run.runtime)
+    with pytest.raises(ValidationError):
+        send(run.node)
+    with pytest.raises(ValidationError):
+        send(run.node, decision_version="v1", ex_data="invalid")
+    with pytest.raises(ValidationError):
+        send(run.route, decision_version="v1")
+    response = send(run.node, decision_version="v1")
+    assert response.data["result"], response.data
+    run.state.refresh_from_db()
+    info = project(run)
+    assert info["operator"] == "alice" and info["forced_at"] == run.state.archived_time.isoformat()
+    assert "force_version" not in info and info["action"] == "redecide"
+    assert not info["selected_flow_ids"] and "private" not in str(info)
+    with pytest.raises(ValueError):
+        decision.force_fail_decision(run.task, run.node, "v1", "bob", run.runtime)
+    mocker.patch("bamboo_engine.api.retry_node", return_value=SimpleNamespace(result=True))
+    decision.retry_decision(
+        run.task, run.node, {"decision_action": "redecide", "decision_version": run.state.version}, run.runtime
+    )
+    run.state.name, run.state.version = "RUNNING", "v2"
+    run.state.save()
+    decision.enqueue(run.task.id, run.node, {"alarm": "new"})
+    old = project(run)["history"][0]
+    assert old["operator"] == "alice" and old["finished_at"] == info["forced_at"]
+    assert old["failure_type"] == "forced" and not old["selected_branch"]
+
+
+@pytest.mark.parametrize("case", ["finished", "paused", "route", "stale_output", "gateway"])
+def test_force_analysis_guard(running, case):
+    run = running
+    node = run.node
+    if case == "finished":
+        DecisionAttempt.objects.filter(pk=run.pk).update(status="finished")
+        assert "force_version" not in project(run)
+    elif case == "paused":
+        State.objects.filter(node_id=run.task.instance_id).update(name="SUSPENDED")
+    elif case == "route":
+        State.objects.create(
+            node_id=run.route, root_id=run.task.instance_id, parent_id=run.task.instance_id, name="RUNNING", version="g"
+        )
+    elif case == "stale_output":
+        run.runtime.set_execution_data_outputs(node, {"attempt": run.pk + 1})
+    else:
+        node = run.route
+    with pytest.raises(ValueError):
+        decision.force_fail_decision(run.task, node, "v1", "alice", run.runtime)
+    run.state.refresh_from_db()
+    assert run.state.name == "RUNNING"

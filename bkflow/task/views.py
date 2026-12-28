@@ -385,8 +385,15 @@ class TaskInstanceViewSet(
         task_instance = self.get_object()
 
         routes = (task_instance.extra_info or {}).get(ROUTES, {})
-        if node_id in routes.values() or (node_id in routes and operation != "retry"):
-            raise ValidationError("请通过 AI 决策节点重试")
+        if node_id in routes.values() or (node_id in routes and operation not in ("retry", "forced_fail")):
+            raise ValidationError("不支持该决策节点操作")
+        if node_id in routes and operation == "forced_fail":
+            if not request.data.get("decision_version") or set(request.data) - {
+                "space_id",
+                "decision_version",
+                "operator",
+            }:
+                raise ValidationError("请通过 AI 决策节点强制失败")
         with start_trace(
             "operate_task_node_engine",
             propagate=True,

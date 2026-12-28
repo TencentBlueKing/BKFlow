@@ -1,4 +1,13 @@
 const en = {
+  输入一致: 'Identical inputs',
+  节点总耗时: 'Total node time',
+  分析耗时: 'Analysis time',
+  未记录: 'Not recorded',
+  失败原因: 'Failure reason',
+  '分析被强制中止，本轮未选路': 'Analysis was stopped before routing',
+  '确认强制失败？': 'Force this decision to fail?',
+  '本轮将停止选路，已发出的模型请求可能仍会完成。': 'No branch will run for this attempt. A pending model request may still finish.',
+  已强制失败: 'Decision stopped',
   决策过程: 'Decision process',
   强制失败: 'Forced failure',
   未选路: 'Not routed',

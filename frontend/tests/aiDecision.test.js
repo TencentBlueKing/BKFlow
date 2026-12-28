@@ -238,9 +238,21 @@ const history = [
 recordView.step.ai_decision = { ...decision, history, phase: 'routed', proposed_branch: 'review' };
 const historyText = collectNodes(recordView.$options.render.call(recordView)).map(node => node.text)
   .join('');
-assert.match(historyText, /决策历史.*第 2 次.*本次.*2 秒.*分析成功.*继续观察.*第 1 次.*0 秒.*强制失败.*人工终止/s);
+assert.match(historyText, /决策历史.*第 2 次.*本次.*2\.00 秒.*分析成功.*继续观察.*第 1 次.*0\.00 秒.*强制失败.*分析被强制中止.*操作时间.*操作人.*未记录/s);
 assert.strictEqual(history[0].status, 'failed');
-assert.strictEqual(historyText.split('证据不足').length, 2);
+assert.strictEqual(historyText.split('证据不足').length, 3);
+assert.strictEqual(collectNodes(recordView.$options.render.call(recordView))
+  .filter(node => node.componentOptions?.tag === 'DecisionProcess').length, 2);
+recordView.step.ai_decision = { phase: 'analyzing', force_version: 'v1' };
+assert.strictEqual(recordView.canForce, false);
+recordView.canRetry = true;
+assert.strictEqual(recordView.canForce, true);
+for (const phase of ['routing', 'paused', 'routed', 'revoked']) {
+  recordView.step.ai_decision = { phase, force_version: 'v1' };
+  assert.strictEqual(recordView.canForce, false);
+}
+recordView.step.ai_decision = { phase: 'analyzing', is_mock: true, force_version: 'v1' };
+assert.strictEqual(recordView.canForce, false);
 assert.strictEqual(recordView.startTime(null), '—');
 assert.strictEqual(recordView.attemptLabel({ status: 'failed', failure_type: 'timeout' }), '分析超时');
 assert.strictEqual(recordView.attemptLabel({ status: 'failed', failure_type: 'invalid_response' }), '响应解析失败');
