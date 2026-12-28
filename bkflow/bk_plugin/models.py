@@ -26,7 +26,6 @@ from django.utils.timezone import localtime
 from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import ValidationError
 
-import env
 from bkflow.constants import ALL_SPACE, WHITE_LIST
 from bkflow.exceptions import PluginUnAuthorization
 
@@ -193,11 +192,13 @@ def get_default_list_config():
 
 
 class BKPluginAuthorizationManager(models.Manager):
-    def get_codes_by_space_id(self, space_id: str):
+    def get_codes_by_space_id(self, space_id: str, plugin_codes=None):
         """
         根据空间ID获取已被授权的插件code
         """
         authorized_dict = self.filter(status=AuthStatus.authorized)
+        if plugin_codes is not None:
+            authorized_dict = authorized_dict.filter(code__in=plugin_codes)
         result_codes = []
         for obj in authorized_dict:
             white_list = obj.white_list
@@ -207,7 +208,7 @@ class BKPluginAuthorizationManager(models.Manager):
 
     # 批量检查插件授权状态
     def batch_check_authorization(self, exist_code_list, space_id: str):
-        if not env.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        if not settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
             return
         authorized_codes = set(self.filter(code__in=exist_code_list).values_list("code", flat=True)) & set(
             self.get_codes_by_space_id(space_id)

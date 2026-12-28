@@ -20,6 +20,7 @@ to the current version of the project delivered to anyone in the future.
 import logging
 
 import django_filters
+from django.conf import settings
 from django.db.models import Q
 from django.utils.timezone import localtime
 from django_filters.filterset import FilterSet
@@ -29,7 +30,6 @@ from rest_framework import mixins
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-import env
 from bkflow.bk_plugin.models import (
     BKPlugin,
     BKPluginAuthorization,
@@ -73,7 +73,7 @@ class BKPluginFilterSet(FilterSet):
 
     @staticmethod
     def filter_by_space_id(queryset, name, value):
-        if env.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
             authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(value)
             queryset = queryset.filter(code__in=authorized_codes)
         return queryset

@@ -26,9 +26,8 @@ from django.core.cache import cache
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.component_framework.models import ComponentModel
 
-from bkflow.bk_plugin.models import AuthStatus, BKPlugin, BKPluginAuthorization
+from bkflow.bk_plugin.models import BKPlugin, BKPluginAuthorization
 from bkflow.bk_plugin.tenant import get_plugin_tenant_id
-from bkflow.constants import ALL_SPACE
 from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
 from bkflow.plugin.models import (
     OPEN_PLUGIN_WRAPPER_VERSION,
@@ -237,17 +236,12 @@ class PluginSchemaService:
 
     def _list_remote_plugins(self, keyword=None):
         plugins = BKPlugin.objects.for_space(self.space_id)
-        authorized = BKPluginAuthorization.objects.filter(status=AuthStatus.authorized.value)
-        auth_map = {a.code: a.white_list for a in authorized}
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+            codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(self.space_id))
+            plugins = plugins.filter(code__in=codes)
 
         results = []
         for plugin in plugins:
-            white_list = auth_map.get(plugin.code)
-            if white_list is None:
-                continue
-            if ALL_SPACE not in white_list and str(self.space_id) not in white_list:
-                continue
-
             info = {
                 "code": plugin.code,
                 "name": plugin.name,

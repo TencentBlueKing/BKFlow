@@ -468,8 +468,12 @@ def authorized_remote_plugin():
 
 
 @patch("bkflow.plugin.services.plugin_detail.PluginServiceApiClient")
-def test_remote_adapter_preserves_renderform(client_cls, authorized_remote_plugin, service):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_remote_adapter_preserves_renderform(client_cls, authorized_remote_plugin, service, settings, enabled):
     """远程插件 renderform 保持原始脚本，不改写为 schema。"""
+    settings.ENABLE_BK_PLUGIN_AUTHORIZATION = enabled
+    if not enabled:
+        authorized_remote_plugin.objects.get_codes_by_space_id.return_value = []
     client_cls.return_value.get_meta.return_value = {
         "result": True,
         "data": {"versions": ["1.1.0", "1.0.0"]},
@@ -508,8 +512,9 @@ def test_remote_adapter_preserves_renderform(client_cls, authorized_remote_plugi
     client_cls.return_value.get_detail.assert_called_once_with("1.0.0")
 
 
-def test_remote_adapter_rejects_plugin_without_space_grant(service):
+def test_remote_adapter_rejects_plugin_without_space_grant(service, settings):
     """远程插件未授权给当前空间时不得查询远端详情。"""
+    settings.ENABLE_BK_PLUGIN_AUTHORIZATION = True
     with patch("bkflow.plugin.services.plugin_detail.BKPluginAuthorization") as authorization:
         authorization.objects.get_codes_by_space_id.return_value = []
 

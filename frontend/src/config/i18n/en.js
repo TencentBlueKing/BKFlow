@@ -954,6 +954,7 @@ const en = {
   授权状态修改时间: 'Authorization Status Modification Time',
   授权状态修改人: 'Authorization Status Modified By',
   我的插件: 'My Plugins',
+  '搜索插件名称、code、管理员': 'Search Plugin Name, Code, Administrator',
   '搜索插件名称、code、授权状态、管理员、授权状态修改人': 'Search Plugin Name, Code, Authorization Status, Administrator, Authorizer',
   编辑使用范围: 'Edit Scope of Use',
   未授权: 'Unauthorized',

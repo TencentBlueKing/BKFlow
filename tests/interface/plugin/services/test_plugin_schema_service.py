@@ -151,19 +151,16 @@ class TestRemotePlugins:
 
     @patch("bkflow.plugin.services.plugin_schema_service.BKPluginAuthorization")
     @patch("bkflow.plugin.services.plugin_schema_service.BKPlugin")
-    def test_list_remote_plugins(self, mock_bp, mock_auth):
+    def test_list_remote_plugins(self, mock_bp, mock_auth, settings):
         """测试蓝鲸插件列表"""
         mock_plugin = MagicMock()
+        settings.ENABLE_BK_PLUGIN_AUTHORIZATION = True
         mock_plugin.code = "my_plugin"
         mock_plugin.name = "我的插件"
         mock_plugin.introduction = "自定义插件"
 
-        mock_bp.objects.for_space.return_value = [mock_plugin]
-
-        mock_auth_obj = MagicMock()
-        mock_auth_obj.code = "my_plugin"
-        mock_auth_obj.white_list = ["*"]
-        mock_auth.objects.filter.return_value = [mock_auth_obj]
+        mock_auth.objects.get_codes_by_space_id.return_value = ["my_plugin"]
+        mock_bp.objects.for_space.return_value.filter.return_value = [mock_plugin]
 
         service = PluginSchemaService(space_id=1)
         results = service._list_remote_plugins()
@@ -175,19 +172,16 @@ class TestRemotePlugins:
 
     @patch("bkflow.plugin.services.plugin_schema_service.BKPluginAuthorization")
     @patch("bkflow.plugin.services.plugin_schema_service.BKPlugin")
-    def test_list_remote_plugins_auth_filter(self, mock_bp, mock_auth):
+    def test_list_remote_plugins_auth_filter(self, mock_bp, mock_auth, settings):
         """测试蓝鲸插件授权过滤 — 非授权空间的插件不展示"""
         mock_plugin = MagicMock()
+        settings.ENABLE_BK_PLUGIN_AUTHORIZATION = True
         mock_plugin.code = "restricted_plugin"
         mock_plugin.name = "受限插件"
         mock_plugin.introduction = ""
 
-        mock_bp.objects.for_space.return_value = [mock_plugin]
-
-        mock_auth_obj = MagicMock()
-        mock_auth_obj.code = "restricted_plugin"
-        mock_auth_obj.white_list = ["999"]
-        mock_auth.objects.filter.return_value = [mock_auth_obj]
+        mock_auth.objects.get_codes_by_space_id.return_value = []
+        mock_bp.objects.for_space.return_value.filter.return_value = []
 
         service = PluginSchemaService(space_id=1)
         results = service._list_remote_plugins()

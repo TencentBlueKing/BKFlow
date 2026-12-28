@@ -213,3 +213,25 @@ def test_foreign_schema_and_detail_rejected_before_cache_or_upstream(catalog):
         with pytest.raises(PermissionDenied):
             PluginDetailService(space.pk, None, "admin")._get_remote_plugin_detail("other", "1.0.0", "bkflow")
         client.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("multi_tenant", [False, True])
+def test_legacy_plugin_without_space_grant(catalog, settings, enabled, multi_tenant):
+    """升级后存量插件没有二次授权记录，仍遵循租户边界。"""
+    settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
+    settings.ENABLE_BK_PLUGIN_AUTHORIZATION = enabled
+    space = Space.objects.create(name="legacy-space", tenant_id="a", app_code="app")
+    code = "own" if multi_tenant else "legacy"
+    handler = BluekingPluginHandler(
+        {"space_id": space.pk, "blueking": [{"plugin_code": code}], "target_fields": ["name"]}
+    )
+    plugins = PluginSchemaService(space.pk)._list_remote_plugins()
+    if enabled:
+        assert plugins == []
+        with pytest.raises(PermissionDenied):
+            handler.get_plugin_detail()
+    else:
+        expected = {"own", "shared"} if multi_tenant else {"own", "shared", "other", "legacy"}
+        assert {plugin["code"] for plugin in plugins} == expected
+        assert handler.get_plugin_detail()[code]["name"] == code
