@@ -48,8 +48,10 @@ class DecisionService(BKFlowBaseService):
         if attempt.status != "finished":
             data.set_outputs("ex_data", attempt.error)
             return False
+        # 解释只保留在决策记录中，不进入下游变量或引擎路由。
         for key, value in attempt.result.items():
-            data.set_outputs(key, value)
+            if key != "explanation":
+                data.set_outputs(key, value)
         return True
 
 

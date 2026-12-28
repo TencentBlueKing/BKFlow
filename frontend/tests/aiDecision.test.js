@@ -249,3 +249,95 @@ spec.branches.splice(1, 1);
 single.save();
 assert.deepStrictEqual(saved.conditions.fallback, { decision_key: 'review', name: '继续观察' });
 assert.strictEqual(debug.computed.matched.call({ spec, result: { selected_branch: 'review' } }).name, '继续观察');
+
+const Vue = require('vue');
+const compiler = require('vue/compiler-sfc');
+
+function compileView(file) {
+  const source = fs.readFileSync(path.join(__dirname, '../src', file), 'utf8');
+  const template = compiler.parseComponent(source).template.content;
+  const { code, errors } = compiler.compileTemplate({ source: template, filename: file });
+  assert.deepStrictEqual(errors, []);
+  const component = ui(file).default;
+  return Vue.extend({
+    ...component,
+    ...require('vm').runInNewContext(`${code};\n({ render, staticRenderFns })`),
+    methods: {
+      ...component.methods,
+      $t: (key, args) => key.replace('{n}', args?.n),
+      $tc: key => key,
+    },
+  });
+}
+
+function collectNodes(node) {
+  return [node, ...(node.children || []).flatMap(collectNodes)];
+}
+
+const ProcessView = compileView('components/DecisionProcess.vue');
+const RecordView = compileView('views/task/TaskExecute/DecisionRecord.vue');
+const DebugView = compileView('views/template/TemplateEdit/DecisionDebug.vue');
+const variables = { '${alarm}': { name: '告警名称', value: '原始输入' } };
+const decision = {
+  selected_branch: 'review',
+  reason: '证据不足',
+  explanation: {
+    facts: [{ source: 'alarm', summary: '仅触发一次' }, { source: 'legacy', summary: '未知变量' }],
+    branches: [{ key: 'deploy', matched: false, reason: '未发生发布' }],
+  },
+};
+function renderProcess(value) {
+  const view = new ProcessView({ propsData: { spec, constants: variables, decision: value } });
+  const nodes = collectNodes(view.$options.render.call(view));
+  return {
+    count: nodes.filter(node => node.tag === 'details').length,
+    text: nodes.map(node => node.text || node.data?.domProps?.textContent).join(''),
+  };
+}
+const once = renderProcess({ ...decision, history: [decision] });
+assert.strictEqual(once.count, 1);
+assert(!once.text.includes('决策历史'));
+for (const label of ['判断', '告警名称', '(alarm)', '仅触发一次', 'legacy', '发布', '未命中', '未发生发布', '兜底分支', '继续观察']) {
+  assert(once.text.includes(label), label);
+}
+assert(!once.text.includes('原始输入'));
+const history = [
+  { status: 'failed', error: '超时' },
+  { status: 'finished', ...decision },
+  { status: 'pending' },
+  { status: 'running' },
+];
+const many = renderProcess({ history });
+assert.strictEqual(many.count, history.length);
+assert.match(many.text, /第 1 次.*超时.*第 2 次.*分析成功.*证据不足.*等待分析.*本次.*分析中/s);
+assert.strictEqual(renderProcess({ history, is_mock: true }).count, 0);
+assert.match(renderProcess({ evidence: ['alarm'] }).text, /告警名称/);
+assert.strictEqual(renderProcess({ reason: '旧数据' }).count, 0);
+
+const gateway = { ...draft, ai_decision: spec };
+const recordView = new RecordView({
+  propsData: {
+    gate: gateway, pipeline: { ...branchContext.pipeline, constants: variables },
+    step: { ai_decision: { ...decision, analysis: 'FINISHED', proposed_branch: 'deploy' } },
+    nodeConfig: {}, phase: '选路成功',
+  },
+});
+const debugView = new DebugView({
+  propsData: { gateway, constants, targets: { review: '审批' }, templateId: 1, spaceId: 1 },
+});
+function processProps(view) {
+  return collectNodes(view.$options.render.call(view)).find(node => node.componentOptions?.tag === 'DecisionProcess')?.componentOptions.propsData;
+}
+assert.strictEqual(processProps(recordView).decision.analysis, 'FINISHED');
+assert.strictEqual(recordView.selectedBranch, '继续观察 → 审批');
+assert(collectNodes(recordView.$options.render.call(recordView)).some(node => node.text === '分析建议'));
+recordView.step.ai_decision = { ...decision, is_mock: true, phase: 'routed' };
+assert.strictEqual(processProps(recordView), undefined);
+assert.strictEqual(recordView.outputValue('reason'), '—');
+assert.strictEqual(recordView.outputValue('evidence'), '—');
+recordView.step.ai_decision = { is_mock: true, phase: 'analyzing', analysis: 'RUNNING' };
+assert.strictEqual(recordView.displayPhase, '执行中');
+debugView.result = decision;
+assert.strictEqual(processProps(debugView).decision, decision);
+debugView.mode = 'mock';
+assert.strictEqual(processProps(debugView), undefined);
