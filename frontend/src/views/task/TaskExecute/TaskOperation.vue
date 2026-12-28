@@ -854,7 +854,9 @@
               }
             }
             if (this.state === 'RUNNING' || (!this.isTopTask && this.state === 'FINISHED' && !['FINISHED', 'REVOKED', 'FAILED'].includes(this.rootState)) || suspendedRunning) {
-              if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
+              if (this.isNodeInfoPanelShow && this.decisionInfo.phase === 'analyzing') {
+                this.setTaskStatusTimer(500);
+              } else if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
                 this.setTaskStatusTimer(1000);
               } else {
                 this.setTaskStatusTimer();
@@ -1060,7 +1062,8 @@
           });
           if (res.result) {
             this.state = 'RUNNING';
-            this.setTaskStatusTimer();
+            const hasDecision = Object.values(this.pipelineData?.gateways || {}).some(gate => gate.ai_decision);
+            this.setTaskStatusTimer(hasDecision ? 250 : undefined);
             this.$bkMessage({
               message: i18n.t('任务开始执行'),
               theme: 'success',
@@ -2226,10 +2229,21 @@
         this.$bkInfo({
           ...confirmation,
           confirmFn: async () => {
+            if (force && (id !== this.decisionNode || forceVersion !== this.decisionInfo.force_version)) {
+              this.$bkMessage({ theme: 'warning', message: this.$t('决策状态已变化，无法强制失败') });
+              this.setTaskStatusTimer(0);
+              return;
+            }
             this.decisionBusy = true;
             try {
               const res = await this.instanceNodeOperate({
                 node_id: id, instance_id: this.instanceId, operation: force ? 'forced_fail' : 'retry',
+                businessErrorFormatter: force ? ({ data }) => {
+                  const reason = data?.message || data?.error;
+                  if (!['任务不可操作', '决策状态已变化，请刷新', '本轮决策已结束，无法强制失败'].includes(reason)) return undefined;
+                  const title = this.$t('决策状态已变化，无法强制失败');
+                  return { title, message: title, singleLine: true };
+                } : undefined,
                 data: force ? { decision_version: forceVersion } : { decision_action: action, decision_version: version },
               });
               if (res.result) {

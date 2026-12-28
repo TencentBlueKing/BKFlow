@@ -139,7 +139,7 @@
                 <td>{{ row.name }}</td><td>{{ row.start || '—' }}</td>
                 <td>{{ duration(row.elapsed) }}</td>
                 <td :class="row.status">
-                  {{ statusText(row.status, row.route) }}
+                  {{ row.status ? statusText(row.status, row.route) : '—' }}
                 </td>
               </tr>
             </tbody>
@@ -258,10 +258,15 @@
         return [
           {
             name: this.info.is_mock ? this.$t('模拟决策') : this.$t('AI 分析'),
-            start: this.step.start_time,
-            elapsed: this.info.analysis_elapsed,
-            status: this.info.analysis,
+            start: this.info.attempt_started_at ? this.fullTime(this.info.attempt_started_at) : this.step.start_time,
+            elapsed: this.info.attempt_elapsed ?? this.info.analysis_elapsed,
+            status: ({ finished: 'FINISHED', failed: 'FAILED' })[this.info.attempt_status] || this.info.analysis,
           },
+          ...(this.info.wait_elapsed >= 0.005 ? [{
+            name: this.$t('引擎等待'),
+            elapsed: this.info.wait_elapsed,
+            status: this.info.phase === 'syncing' ? 'syncing' : '',
+          }] : []),
           { name: this.$t('选择分支'), route: true, start: this.info.route_start_time, elapsed: this.info.route_elapsed, status: this.info.route },
         ];
       },
@@ -327,6 +332,7 @@
           if (mockStatus[state]) return mockStatus[state];
         }
         return ({
+          syncing: this.$t('正在同步决策结果'),
           FAILED: route ? this.$t('选路失败') : this.$t('分析失败'),
           RUNNING: route ? this.$t('选路中') : this.$t('分析中'),
           FINISHED: route ? this.$t('选路成功') : this.$t('分析成功'),

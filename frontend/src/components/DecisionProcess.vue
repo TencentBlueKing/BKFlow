@@ -11,7 +11,7 @@
         <dd>{{ spec.goal }}</dd>
       </template>
       <template v-if="facts.length">
-        <dt>{{ $t('参考事实') }}</dt>
+        <dt>{{ $t(decision.explanation.verified ? '输入摘录' : '模型摘要') }}</dt>
         <dd>
           <div
             v-for="(fact, i) in facts"
