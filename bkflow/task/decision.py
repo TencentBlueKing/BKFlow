@@ -202,6 +202,12 @@ def _history_item(attempt, now):
     }
     if attempt["status"] == "failed":
         item["failure_type"] = FAILURE_TYPES.get(attempt["error"], "analysis")
+    if attempt["finished_at"]:
+        item["finished_at"] = attempt["finished_at"].isoformat()
+    if attempt["error"] == FORCED:
+        item["operator"] = attempt["result"].get("operator")
+    if result.get("decision_id"):
+        item["decision_id"] = result["decision_id"]
     return item
 
 
@@ -247,6 +253,8 @@ def _evidence(task, steps, tree):
         if node in forced and latest["status"] != "finished":
             latest.update(status="failed", error=FORCED, finished_at=forced[node] or latest["finished_at"])
         record = latest.copy() if node in forced or latest["version"] == steps[node].get("version") else {}
+        if record:
+            record["detail"] = _history_item(latest, now)
         if len(history) > 1:
             record["history"] = [_history_item(item, now) for item in history]
         records[node] = record
@@ -316,6 +324,11 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
     }
     if record.get("status") == "mock":
         info["is_mock"] = True
+    if "detail" in record:
+        info["attempt_elapsed"] = record["detail"]["elapsed"]
+        if record["error"] == FORCED:
+            info["forced_at"] = record["detail"].get("finished_at")
+            info["operator"] = record["detail"]["operator"]
     if "history" in record:
         info["history"] = record["history"]
     if any(s.get("skip") or s.get("error_ignored") for s in (step, gateway)):
@@ -335,6 +348,8 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
     if plugin_state != "FINISHED":
         if plugin_state == "RUNNING":
             info.update(phase="analyzing")
+            if active and route_state == "CREATED" and record.get("status") in ("pending", "running"):
+                info["force_version"] = record["version"]
         return
 
     step["state"] = "RUNNING"
@@ -422,6 +437,41 @@ def project_states(task, status):
             status["state"] = "FAILED"
         if "ex_data" in status and step["state"] == "FAILED":
             errors[node] = info.get("error", "AI 决策失败")
+
+
+@transaction.atomic
+def force_fail_decision(task, node, version, operator, runtime):
+    """与模型回写按相同顺序锁定状态和本轮记录，拒绝迟到的确认。"""
+    route = (task.extra_info or {}).get(ROUTES, {}).get(node)
+    if not route or task.is_revoked or task.is_finished or task.is_expired:
+        raise ValueError("任务不可操作")
+    states = State.objects.filter(root_id=task.instance_id)
+    if not states.filter(node_id=task.instance_id, name="RUNNING").exists():
+        raise ValueError("任务不可操作")
+    state = states.select_for_update().filter(node_id=node, name="RUNNING", version=version).first()
+    if not state or states.filter(node_id=route).exclude(name="CREATED").exists():
+        raise ValueError("决策状态已变化，请刷新")
+    attempt = (
+        DecisionAttempt.objects.select_for_update()
+        .only("id")
+        .filter(task_id=task.id, node_id=node, version=version, status__in=("pending", "running"))
+        .first()
+    )
+    if not attempt or runtime.get_execution_data_outputs(node).get("attempt") != attempt.pk:
+        raise ValueError("决策状态已变化，请刷新")
+    result = engine_api.forced_fail_activity(runtime=runtime, node_id=node, ex_data=FORCED)
+    if not result.result:
+        transaction.set_rollback(True)
+        return result
+    state.refresh_from_db(fields=["archived_time"])
+    DecisionAttempt.objects.filter(pk=attempt.pk).update(
+        status="failed",
+        error=FORCED,
+        payload="",
+        finished_at=state.archived_time or timezone.now(),
+        result={"operator": operator},
+    )
+    return result
 
 
 def retry_target(task, node, params):
