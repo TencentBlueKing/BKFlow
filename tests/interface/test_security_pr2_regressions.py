@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+from base64 import urlsafe_b64encode
 from unittest import mock
 
 import pytest
@@ -142,7 +143,7 @@ class TestSecurityPR2Regressions:
         base_env.update(
             {
                 "BKPAAS_ENVIRONMENT": "development",
-                "BKFLOW_DEFAULT_CALLBACK_KEY": "test-only-callback-key",
+                "BKFLOW_DEFAULT_CALLBACK_KEY": urlsafe_b64encode(os.urandom(32)).decode(),
                 "APP_INTERNAL_TOKEN": "test-only-internal-token",
                 "CELERY_SEND_EVENTS": "false",
                 "DISABLE_REGISTER_BKFLOW_TO_BKNOTICE": "0",
