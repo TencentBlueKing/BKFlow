@@ -10,14 +10,12 @@
       { 'unchecked ': node.mode === 'select' && node.optional && !node.checked }
     ]">
     <div class="node-status-block">
-      <img
+      <DecisionIcon
         v-if="node.isDecision"
         class="ai-symbol"
-        src="@/assets/images/ai-decision.svg"
+        aria-hidden="true"
         width="16"
-        height="16"
-        draggable="false"
-        alt="">
+        height="16" />
       <i
         v-else
         :class="['node-icon-font', getIconCls(node)]" />
@@ -42,8 +40,10 @@
 <script>
   import i18n from '@/config/i18n/index.js';
   import { SYSTEM_GROUP_ICON, BK_PLUGIN_ICON } from '@/constants/index.js';
+  import DecisionIcon from '../DecisionIcon.vue';
   export default {
     name: 'Task',
+    components: { DecisionIcon },
     props: {
       node: {
         type: Object,
@@ -116,7 +116,7 @@
     border-radius: 4px;
     .ai-symbol {
       flex: none;
-      pointer-events: none;
+      color: #fff;
     }
     .node-status-block {
       display: flex;

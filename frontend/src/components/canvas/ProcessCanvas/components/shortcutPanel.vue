@@ -20,12 +20,13 @@
           v-if="item.key === 'SubCanvas'"
           class="node-subcanvas-icon"
           :src="subcanvasIcon">
-        <img
+        <DecisionIcon
           v-if="item.key === 'decision'"
-          :src="decisionIcon"
-          :alt="item.tips"
+          framed
+          role="img"
+          :aria-label="item.tips"
           width="24"
-          height="24">
+          height="24" />
       </li>
     </ul>
     <ul
@@ -82,10 +83,11 @@
   import { uuid } from '@/utils/uuid.js';
   import { mapState } from 'vuex';
   import utilsTools from '@/utils/tools.js';
-  import decisionIcon from '@/assets/images/ai-decision.svg';
   import subcanvasIcon from '@/assets/images/subcanvas-node-icon.svg';
+  import DecisionIcon from './DecisionIcon.vue';
   export default {
     name: 'ShortcutPanel',
+    components: { DecisionIcon },
     props: {
       instance: Graph,
       activeCell: Cell,
@@ -104,7 +106,6 @@
         nodeType: '',
         operate: '',
         subcanvasIcon,
-        decisionIcon,
       };
     },
     computed: {
@@ -666,8 +667,4 @@
     }
   }
 }
-  .common-icon-node-decision-shortcut img {
-    display: block;
-    pointer-events: none;
-  }
 </style>
