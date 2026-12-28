@@ -87,7 +87,7 @@
     </div>
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
-      :width="960"
+      :width="decisionGate.ai_decision && nodeInfoType === 'executeInfo' ? 1225 : 960"
       :quick-close="true"
       :before-close="onBeforeClose"
       @hidden="onHiddenSideslider">
@@ -144,7 +144,20 @@
           @onModifyTimeClick="onModifyTimeClick"
           @onTaskNodeResumeClick="onTaskNodeResumeClick"
           @onApprovalClick="onApprovalClick"
-          @onClickTreeNode="onClickTreeNode" />
+          @onClickTreeNode="onClickTreeNode">
+          <DecisionRecord
+            v-if="decisionGate.ai_decision"
+            slot="decision"
+            :key="decisionNode"
+            :gate="decisionGate"
+            :pipeline="pipelineData"
+            :step="(instanceStatus.children || {})[decisionNode] || {}"
+            :node-config="nodeDetailConfig"
+            :phase="decisionPhase"
+            :busy="decisionBusy"
+            :can-retry="hasOperatePerm && state !== 'REVOKED'"
+            @retry="retryDecision" />
+        </ExecuteInfo>
         <RetryNode
           v-if="nodeInfoType === 'retryNode'"
           ref="retryNode"
@@ -244,6 +257,8 @@
   import tools from '@/utils/tools.js';
   import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js';
   import ModifyParams from './ModifyParams.vue';
+  import decisionActions from './decisionActions';
+  import DecisionRecord from './DecisionRecord.vue';
   import ExecuteInfo from './SideDrawerExecuteInfo.vue';
   import RetryNode from './RetryNode.vue';
   import ModifyTime from './ModifyTime.vue';
@@ -300,6 +315,7 @@
   export default {
     name: 'TaskOperation',
     components: {
+      DecisionRecord,
       ModifyParams,
       ExecuteInfo,
       RetryNode,
@@ -317,7 +333,7 @@
       TaskExecuteDetail: () => import('./TaskExecuteDetail/index.vue'),
       WebhookCallback,
     },
-    mixins: [permission, tplPerspective],
+    mixins: [permission, tplPerspective, decisionActions],
     props: {
       spaceId: {
         type: [Number, String],
@@ -409,6 +425,7 @@
         selectedNodeId: '',
         selectedFlowPath: path, // 选择面包屑路径
         cacheStatus: undefined, // 总任务缓存状态信息；只有总任务完成、终止时才存在
+        decisionBusy: false,
         instanceStatus: {},
         subCanvasChildrenStatus: {}, // 已收集的子画布子节点执行状态缓存
         taskParamsType: '',
@@ -490,6 +507,18 @@
       };
     },
     computed: {
+      decisionNode() {
+        return this.nodeDetailConfig.node_id;
+      },
+      decisionGate() {
+        return this.pipelineData?.gateways?.[this.decisionNode] || {};
+      },
+      decisionInfo() {
+        return (this.instanceStatus.children?.[this.decisionNode] || {}).ai_decision || {};
+      },
+      decisionPhase() {
+        return this.decisionPhaseText(this.decisionInfo.phase);
+      },
       ...mapState({
         view_mode: state => state.view_mode,
         isIframe: state => state.isIframe,
@@ -520,6 +549,7 @@
           return { ...item, mode, checked: true, code, ready: true };
         });
         return graphToJson({
+          gateways: this.pipelineData.gateways,
           locations,
           lines: line,
           activities,
@@ -1304,6 +1334,11 @@
             task_state: this.state, // 任务状态
           };
 
+          if (currentNode.ai_decision) {
+            data.isDecision = true;
+            data.selectedFlows = currentNode.ai_decision.selected_flow_ids;
+            data.decisionPhase = this.decisionPhaseText(currentNode.ai_decision.phase);
+          }
           this.setTaskNodeStatus(id, data);
         });
       },
@@ -1429,6 +1464,7 @@
       },
       // eslint-disable-next-line no-unused-vars
       async onRetryClick(id, subflowInfo, isTopSubflow = false, isLoopOperate) {
+        if ((this.pipelineData?.gateways?.[id] || {}).ai_decision) return this.onNodeClick(id);
         try {
           const h = this.$createElement;
           this.$bkInfo({
@@ -1817,10 +1853,10 @@
           if (gateway) {
             const gatewayClone = tools.deepClone(gateway);
             copyOrdered.push(gatewayClone);
-            const name = NODE_DICT[gateway.type.toLowerCase()];
+            const name = gateway.ai_decision ? gateway.name : NODE_DICT[gateway.type.toLowerCase()];
             gateway.title = name;
             gateway.name = name;
-            gateway.expanded = false;
+            gateway.expanded = !!gateway.ai_decision;
             gateway.children = [];
             // 条件网关处理（包含条件分支和默认分支）
             if (isAt && (gateway.conditions || gateway.default_condition)) {
@@ -2128,6 +2164,9 @@
           window.parent.postMessage({ eventName: 'bk-flow-task-operation-click', actionType: action }, '*');
         }
         this[actionType]();
+      },
+      refreshDecision() {
+        this.setTaskStatusTimer(0);
       },
       // type表示第一个节点的类型
       async onNodeClick(id, type, conditionData) {

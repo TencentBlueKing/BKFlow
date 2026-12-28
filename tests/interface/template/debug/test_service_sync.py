@@ -611,3 +611,46 @@ class TestSyncFromDebugTask:
         ns = DebugNodeState.objects.get(debug_context=ctx, node_id="A")
         assert ctx.status == "running"  # 未释放锁（Must-fix #1）
         assert ns.status == "not_run"  # 无任何回写
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("routed", [True, False])
+def test_sync_decision_uses_frozen_template_edges(mocker, routed):
+    from tests.decision_canvas import canvas
+
+    tree = canvas()
+    svc = DebugService(template_id=1, space_id=10, pipeline_tree=tree)
+    ctx = svc.sync_node_states()
+    ctx.status = "running"
+    ctx.active_task_id = 456
+    ctx.active_run_type = "global"
+    ctx.global_vars = {"branch": "stale"}
+    ctx.save()
+    state = "FINISHED" if routed else "FAILED"
+    info = {
+        "phase": "routed" if routed else "route_failed",
+        "proposed_branch": "deploy",
+        "selected_flow_ids": ["runtime_edge"] if routed else [],
+    }
+    if routed:
+        info.update(selected_branch="deploy")
+    else:
+        info.update(version="g2", error="选路失败")
+    client = mocker.MagicMock()
+    client.get_task_states.return_value = {
+        "result": True,
+        "data": {"state": state, "children": {"runtime_node": {"state": state, "version": "p1", "ai_decision": info}}},
+    }
+    client.get_node_id_map.return_value = {"result": True, "data": {"d": "runtime_node"}}
+    mocker.patch.object(svc, "_task_client", return_value=client)
+    mocker.patch.object(DebugService, "_acts_outputs", return_value={"d": {"selected_branch": "branch"}})
+    svc.sync_from_debug_task(ctx)
+    ctx.refresh_from_db()
+    ns = DebugNodeState.objects.get(debug_context=ctx, node_id="d")
+    assert ns.status == state.lower()
+    assert ns.outputs["selected_flow_ids"] == (["todeploy"] if routed else [])
+    assert "selected_flow_ids" not in ns.outputs["decision"]
+    assert ns.outputs["decision"]["proposed_branch"] == "deploy"
+    assert ns.log_ref["version"] == ("p1" if routed else "g2")
+    assert ctx.global_vars.get("branch") == ("deploy" if routed else None)
+    client.get_task_node_detail.assert_not_called()
