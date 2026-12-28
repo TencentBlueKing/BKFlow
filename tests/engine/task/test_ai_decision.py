@@ -9,6 +9,7 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 from datetime import timedelta
+from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -381,10 +382,18 @@ def test_component_polls_until_terminal(status):
         assert data.outputs["route_key"] == "deploy"
 
 
+@pytest.fixture
+def retry_lock(mocker):
+    # CI 不启动 Redis，使用同样支持非阻塞 acquire 的互斥锁验证提交与释放。
+    redis = mocker.patch("bkflow.task.decision.settings.redis_inst", create=True)
+    redis.lock.return_value = Lock()
+    return redis.lock
+
+
 @pytest.mark.django_db
 @patch("bkflow.utils.models.BaseSecretField._crypt", BaseCrypt(instance_key="test-only-123456"))
 @patch("bkflow.statistics.tasks.task_created_statistics_task.delay")
-def test_retry_reads_frozen_outputs_and_preserves_attempt(_stats, mocker):
+def test_retry_reads_frozen_outputs_and_preserves_attempt(_stats, mocker, retry_lock):
     from bamboo_engine.eri import ContextValue, ContextValueType
     from pipeline.eri.models import State
     from pipeline.eri.runtime import BambooDjangoRuntime
@@ -422,7 +431,7 @@ def test_retry_reads_frozen_outputs_and_preserves_attempt(_stats, mocker):
 @pytest.mark.django_db
 @patch("bkflow.utils.models.BaseSecretField._crypt", BaseCrypt(instance_key="test-only-123456"))
 @patch("bkflow.statistics.tasks.task_created_statistics_task.delay")
-def test_redecide_uses_last_execution_input(_stats, mocker):
+def test_redecide_uses_last_execution_input(_stats, mocker, retry_lock):
     from pipeline.eri.models import State
     from pipeline.eri.runtime import BambooDjangoRuntime
 
@@ -455,7 +464,7 @@ def test_redecide_uses_last_execution_input(_stats, mocker):
 
 
 @pytest.mark.parametrize("failure", ["state", "deserialize", "invalid_input", "rejected", "exception"])
-def test_failed_retry_releases_lock(mocker, failure):
+def test_failed_retry_releases_lock(mocker, failure, retry_lock):
     """同版本失败可立即重试，成功后继续去重。"""
     from bkflow.task.decision import retry_decision
 
@@ -488,4 +497,5 @@ def test_failed_retry_releases_lock(mocker, failure):
     assert retry_decision(task, "node", params, None).result
     with pytest.raises(ValueError, match="本轮重试已提交"):
         retry_decision(task, "node", params, None)
+    retry_lock.assert_called_with(f"ai_decision_retry:42:node:{failure}", timeout=120)
     dispatch.assert_called_once()
