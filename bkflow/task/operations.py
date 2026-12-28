@@ -600,6 +600,14 @@ class TaskOperation:
                 elif bamboo_engine_states.SUSPENDED in child_status:
                     status_tree["state"] = "NODE_SUSPENDED"
 
+        # 通用格式化会丢掉微秒。只为当前任务的决策节点保留引擎原始时间。
+        routes = (self.task_instance.extra_info or {}).get(ROUTES, {})
+        decision_times = {}
+        if routes:
+            children = task_states.get("children", {})
+            for key in set(routes).union(routes.values()):
+                if key in children:
+                    decision_times[key] = (children[key].get("started_time"), children[key].get("archived_time"))
         format_bamboo_engine_status(task_states)
 
         if include_schedule:
@@ -675,10 +683,10 @@ class TaskOperation:
                 else:
                     task_states["ex_data"][node_id] = data_result.data.get("ex_data")
 
-        if (self.task_instance.extra_info or {}).get(ROUTES):
+        if routes:
             from bkflow.task.decision import project_states
 
-            project_states(self.task_instance, task_states)
+            project_states(self.task_instance, task_states, decision_times)
         return OperationResult(result=True, data=task_states)
 
     @uniform_task_operation_result

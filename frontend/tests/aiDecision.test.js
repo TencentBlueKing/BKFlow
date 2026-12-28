@@ -243,6 +243,14 @@ assert.strictEqual(history[0].status, 'failed');
 assert.strictEqual(historyText.split('证据不足').length, 3);
 assert.strictEqual(collectNodes(recordView.$options.render.call(recordView))
   .filter(node => node.componentOptions?.tag === 'DecisionProcess').length, 2);
+recordView.step.ai_decision = {
+  phase: 'syncing', analysis: 'RUNNING', attempt_status: 'finished', attempt_elapsed: 0.16, wait_elapsed: 1.2,
+};
+assert.strictEqual(recordView.stages[0].elapsed, 0.16);
+assert.strictEqual(recordView.stages[0].status, 'FINISHED');
+assert.strictEqual(recordView.stages[1].name, '引擎等待');
+assert.strictEqual(recordView.stages[1].elapsed, 1.2);
+assert.strictEqual(recordView.canForce, false);
 recordView.step.ai_decision = { phase: 'analyzing', force_version: 'v1' };
 assert.strictEqual(recordView.canForce, false);
 recordView.canRetry = true;

@@ -1289,8 +1289,15 @@ class DebugService:
         return self._step_run_real(ctx, ns, operator, values)
 
     def _evaluate_decision(self, node_id, values, mode, mock, operator):
+        from requests.exceptions import RequestException, Timeout
+
         from bkflow.ai_decision.graph import bindings, compile_tree
-        from bkflow.ai_decision.inference import infer, result_for
+        from bkflow.ai_decision.inference import (
+            InvalidDecisionResponse,
+            infer,
+            result_for,
+        )
+        from bkflow.utils.ai_client import AiNotConfigured, AiResponseError
 
         try:
             tree = compile_tree(self.pipeline_tree)
@@ -1301,8 +1308,17 @@ class DebugService:
                 output["is_mock"] = True
             else:
                 context = {k[2:-1]: values[k] if k in values else values[k[2:-1]] for k in spec["context"]}
-                output = infer(spec, context, username=operator)
+                try:
+                    output = infer(spec, context, username=operator)
+                except InvalidDecisionResponse as error:
+                    raise GatewayEvaluationError(str(error)) from error
+                except (Timeout, TimeoutError) as error:
+                    raise GatewayEvaluationError("AI 分析超时，请重新决策") from error
+                except (AiNotConfigured, AiResponseError, RequestException) as error:
+                    raise GatewayEvaluationError("模型调用失败，请检查模型网关和应用配置") from error
             result = evaluate_gateway(tree, route, {gate["decision_var"]: output.pop("route_key")})
+        except GatewayEvaluationError:
+            raise
         except Exception as error:
             raise GatewayEvaluationError("AI 决策失败，请检查分支连线、调试变量和模型配置") from error
         result["decision"] = output
