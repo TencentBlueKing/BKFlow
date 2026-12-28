@@ -162,6 +162,16 @@ const updateIncoming = (incoming, id, type) => {
   return data;
 };
 
+function updateDecisionContext(gateways, replacements) {
+  Object.values(gateways).forEach(({ ai_decision: decision }) => {
+    if (!decision?.context?.some(key => key in replacements)) return;
+    function replaceKey(key) {
+      return key in replacements ? replacements[key] : key;
+    }
+    decision.context = decision.context.map(replaceKey).filter(Boolean);
+  });
+}
+
 const template = {
   namespaced: true,
   state: {
@@ -445,11 +455,13 @@ const template = {
     // 编辑全局变量
     editVariable(state, payload) {
       const { key, variable } = payload;
+      if (key !== variable.key) updateDecisionContext(state.gateways, { [key]: variable.key });
       Vue.delete(state.constants, key);
       Vue.set(state.constants, variable.key, variable);
     },
     // 删除全局变量
     deleteVariable(state, key) {
+      updateDecisionContext(state.gateways, { [key]: null });
       const constant = state.constants[key];
       const { source_info } = constant;
 
@@ -1080,8 +1092,30 @@ const template = {
         Vue.set(state, 'end_event', {});
       }
     },
+    // 决策输出别名可以互换，按输出字段一次性更新下游引用。
+    updateDecisionOutputs(state, { id, constants }) {
+      const aliases = {};
+      Object.entries(constants).forEach(([key, variable]) => {
+        const field = variable.source_info?.[id]?.[0];
+        if (field) aliases[field] = key;
+      });
+      const replacements = {};
+      Object.entries(state.constants).forEach(([key, variable]) => {
+        const field = variable.source_info?.[id]?.[0];
+        if (field && aliases[field] !== key) replacements[key] = aliases[field];
+      });
+      updateDecisionContext(state.gateways, replacements);
+      Object.keys(replacements).forEach((key) => {
+        if (!constants[key]) this.commit('template/deleteVariable', key);
+      });
+    },
     // 更新全局变量
     setConstants(state, data) {
+      const removed = {};
+      Object.keys(state.constants).forEach((key) => {
+        if (!data[key]) removed[key] = null;
+      });
+      updateDecisionContext(state.gateways, removed);
       state.constants = tools.deepClone(data);
     },
     // 全局变量勾选是否为输出

@@ -624,7 +624,7 @@
         'setPipelineTree',
         'setInternalVariable',
         'setConstants',
-        'deleteVariable',
+        'updateDecisionOutputs',
         'editLoopInnerVariable',
         'addLoopInnerVariable',
         'deleteLoopInnerVariable',
@@ -1528,9 +1528,7 @@
       saveDecision(gateway, constants) {
         const current = this.gateways[gateway.id];
         const renamed = gateway.outgoing.filter(id => current.conditions[id].name !== gateway.conditions[id].name);
-        Object.keys(this.constants).forEach((key) => {
-          if (!constants[key] && this.constants[key].source_info?.[gateway.id]) this.deleteVariable(key);
-        });
+        this.updateDecisionOutputs({ id: gateway.id, constants });
         this.setGateways({ type: 'edit', location: gateway });
         const location = this.locations.find(item => item.id === gateway.id);
         this.setLocation({ type: 'edit', location: { ...location, name: gateway.name, isDecision: true } });
@@ -2403,6 +2401,10 @@
       // 全局变量引用详情点击回调
       onCitedNodeClick(data) {
         const { group, id } = data;
+        if (group === 'activities' && (this.gateways[id] || {}).ai_decision) {
+          this.activeSettingTab = '';
+          return this.onShowNodeConfig(id);
+        }
         this.backToVariablePanel = true;
         if (group === 'activities') {
           this.activeSettingTab = '';

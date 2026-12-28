@@ -6,7 +6,7 @@
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
       :width="960"
-      :title="$t('AI 决策')"
+      :title="$t('节点详情')"
       :quick-close="true">
       <DecisionRecord
         v-if="isNodeInfoPanelShow"

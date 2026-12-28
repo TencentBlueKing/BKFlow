@@ -54,7 +54,6 @@
 <script>
 
   import { bkTree } from 'bk-magic-vue';
-  import decisionIcon from '@/assets/images/ai-decision.svg';
   import tools from '@/utils/tools.js';
 
   export default {
@@ -352,8 +351,8 @@
         if (node.ai_decision) {
           return (
             <span>
-              <img src={decisionIcon} width="20" height="20" style="vertical-align:middle;margin-right:6px" />
-              <span class={isActive} data-node-id={node.id} onClick={e => this.onSelectNode(e, node, 'gateway')}>{node.name}</span>
+              <i class="bkflow-decision-icon" aria-hidden="true" style="display:inline-block;vertical-align:middle;width:16px;height:16px;margin-right:6px;color:#3a84ff" />
+              <span class={isActive} data-node-id={node.id} onClick={e => this.onSelectNode(e, node, 'gateway')}>{node.name || this.$t('AI 决策')}</span>
             </span>
           );
         }

@@ -1,12 +1,11 @@
 <template>
   <div class="decision-record">
     <header>
-      <img
-        src="@/assets/images/ai-decision.svg"
-        width="28"
-        height="28"
-        alt="">
-      <strong>{{ $t('AI 决策') }} · {{ gate.name }}</strong>
+      <i
+        class="decision-symbol bkflow-decision-icon"
+        aria-hidden="true" />
+      <strong>{{ gate.name || $t('AI 决策') }}</strong>
+      <span :class="step.state">{{ phase }}</span>
       <bk-button
         v-if="canRetry && info.action"
         class="right"
@@ -27,31 +26,36 @@
         </button>
       </nav>
       <template v-if="tab === 0">
-        <bk-alert
+        <div
           v-if="info.error"
-          type="warning"
-          :title="info.error" />
-        <h4>
-          {{ $t('执行概况') }} <small :class="step.state">{{ phase }}</small>
+          class="failure">
+          <bk-alert
+            type="warning"
+            :title="info.error" />
           <bk-button
-            v-if="info.error"
             text
-            class="right"
             @click="showFailureLog">
             {{ $t('查看日志') }}
           </bk-button>
-        </h4>
-        <div class="stages">
-          <span>{{ $t('读取输入') }}</span>
-          <span
-            v-for="row in stages"
-            :key="row.name"
-            :class="row.status">{{ row.name }}</span>
         </div>
-        <div class="overview">
-          <span>{{ $t('决策智能体') }}</span> {{ $t('BKFlow 内置智能体') }}
-          <span>{{ $t('耗时') }}</span> {{ duration(step.elapsed_time) }}
-        </div>
+        <dl class="result">
+          <dt>{{ $t('命中分支') }}</dt>
+          <dd
+            :class="{ matched: info.selected_branch }"
+            v-text="selectedBranch || $t('尚未选中')" />
+          <template v-if="info.reason || info.phase === 'analyzing'">
+            <dt>{{ $t('判断依据') }}</dt>
+            <dd>{{ info.reason || $t('等待智能体返回结果') }}</dd>
+          </template>
+          <template v-if="info.proposed_branch && info.proposed_branch !== info.selected_branch">
+            <dt>{{ $t('分析建议') }}</dt>
+            <dd>{{ nameOf(info.proposed_branch) }}</dd>
+          </template>
+          <template v-if="evidence.length">
+            <dt>{{ $t('参考信息') }}</dt>
+            <dd>{{ evidence.join('、') }}</dd>
+          </template>
+        </dl>
         <table>
           <thead><tr><th>{{ $t('阶段') }}</th><th>{{ $t('开始时间') }}</th><th>{{ $t('耗时') }}</th><th>{{ $t('状态') }}</th></tr></thead>
           <tbody>
@@ -62,53 +66,6 @@
               <td>{{ duration(row.elapsed) }}</td>
               <td :class="row.status">
                 {{ statusText(row.status, row.route) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <h4>{{ $t('决策详情') }}</h4>
-        <dl>
-          <dt>{{ $t('分析建议') }}</dt><dd>{{ nameOf(info.proposed_branch) || '—' }}</dd>
-          <dt>{{ $t('选中分支') }}</dt>
-          <dd
-            v-if="info.selected_branch"
-            class="FINISHED">
-            {{ nameOf(info.selected_branch) }} → {{ target(info.selected_branch) }}
-          </dd>
-          <dd v-else>
-            {{ $t('尚未选中') }}
-          </dd>
-          <dt v-if="info.reason || info.phase === 'analyzing'">
-            {{ $t('判断依据') }}
-          </dt><dd v-if="info.reason || info.phase === 'analyzing'">
-            {{ info.reason || $t('等待智能体返回结果') }}
-          </dd>
-          <dt v-if="evidence.length">
-            {{ $t('参考信息') }}
-          </dt><dd v-if="evidence.length">
-            {{ evidence.join('、') }}
-          </dd>
-          <dt v-if="info.decision_id">
-            {{ $t('决策编号') }}
-          </dt><dd v-if="info.decision_id">
-            {{ info.decision_id }}
-          </dd>
-        </dl>
-        <h4>{{ $t('分支记录') }}</h4>
-        <table>
-          <thead><tr><th>{{ $t('分支名称') }}</th><th>{{ $t('分支键') }}</th><th>{{ $t('下一节点') }}</th><th>{{ $t('状态') }}</th></tr></thead>
-          <tbody>
-            <tr
-              v-for="branch in spec.branches"
-              :key="branch.key">
-              <td>{{ branch.name }}</td><td>{{ branch.key }}</td><td>{{ target(branch.key) }}</td>
-              <td
-                v-if="info.selected_branch === branch.key"
-                class="FINISHED">
-                {{ $t('已选中') }}
-              </td>
-              <td v-else>
-                {{ info.selected_branch ? $t('未选中') : '—' }}
               </td>
             </tr>
           </tbody>
@@ -126,9 +83,9 @@
             :title="field">
             {{ label }}
           </dt>
-          <dd :key="field + '-value'">
-            {{ outputValue(field) }}
-          </dd>
+          <dd
+            :key="field + '-value'"
+            v-text="outputValue(field)" />
         </template>
       </dl>
       <template v-else>
@@ -190,6 +147,13 @@
       info() {
         return this.step.ai_decision || {};
       },
+      selectedBranch() {
+        const key = this.info.selected_branch;
+        if (!key) return '';
+        const name = this.nameOf(key);
+        const next = this.target(key);
+        return next ? `${name} → ${next}` : name;
+      },
       logInfo() {
         return this.logStage === 'route' && this.info.route_version
           ? { state: this.info.route, version: this.info.route_version }
@@ -207,7 +171,7 @@
     },
     methods: {
       nameOf(key) {
-        return this.spec.branches.find(b => b.key === key)?.name;
+        return this.spec.branches.find(b => b.key === key)?.name || key;
       },
       target(key) {
         const { conditions } = this.gate;
@@ -245,19 +209,19 @@
 <style scoped lang="scss">
 .decision-record {
   flex: 1; min-width: 0; overflow: auto; background: #f5f7fa; color: #63656e; font-size: 14px;
-  header, nav, h4, .stages { display: flex; gap: 16px; align-items: center; color: #313238; }
+  header, nav { display: flex; gap: 16px; align-items: center; color: #313238; }
   header { background: white; padding: 18px 20px; }
+  .decision-symbol { flex: none; width: 22px; height: 22px; color: #3a84ff; }
+  header strong { overflow-wrap: anywhere; }
+  header span, .right { flex: none; }
   .right { margin-left: auto; }
   article { margin: 16px; padding: 6px 20px 24px; background: white; }
   nav { margin-bottom: 18px; border-bottom: 1px solid #dcdee5; }
   nav button { border: 0; border-bottom: 2px solid transparent; height: 42px; padding: 0 8px; background: none; cursor: pointer; }
   nav .active { color: #3a84ff; border-color: #3a84ff; }
-  h4 { margin: 24px 0 16px; padding-left: 10px; border-left: 3px solid #3a84ff; font-weight: 500; }
-  .overview { display: flex; gap: 16px; padding: 16px 0; }
-  .overview span { color: #979ba5; }
-  .overview span + span { margin-left: 8%; }
-  .stages { justify-content: space-around; padding: 16px; }
-  .stages span::before { content: '●'; margin-right: 8px; }
+  .failure { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; }
+  .result { margin: 16px 0 24px; line-height: 22px; grid-template-columns: 100px 1fr; }
+  .matched { color: #313238; font-size: 16px; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; }
   th { font-weight: 400; background: #f0f1f5; }
   th, td { padding: 10px 12px; border-bottom: 1px solid #eaebf0; overflow-wrap: anywhere; }
