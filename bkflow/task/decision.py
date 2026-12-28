@@ -21,14 +21,32 @@ from pipeline.eri.imp.serializer import SerializerMixin
 from pipeline.eri.models import ExecutionData, State
 from pipeline.eri.runtime import BambooDjangoRuntime
 from redis.exceptions import LockNotOwnedError, RedisError
+from requests.exceptions import Timeout
 
 from bkflow.ai_decision.graph import CODE, OUTPUTS, ROUTES, bindings, check, expression
-from bkflow.ai_decision.inference import available, infer, result_for
+from bkflow.ai_decision.inference import (
+    InvalidDecisionResponse,
+    available,
+    infer,
+    result_for,
+)
 from bkflow.task.models import DecisionAttempt, TaskInstance, TaskMockData
 
 logger = logging.getLogger(__name__)
 ATTEMPT_TIMEOUT = timedelta(seconds=120)
 INTERRUPTED = "本轮已失效"
+FORCED = "强制失败"
+TIMEOUT = "AI 分析超时"
+INVALID_RESPONSE = "模型响应格式无效"
+MODEL_ERROR = "模型调用失败"
+FAILURE_TYPES = {
+    MODEL_ERROR: "model",
+    INTERRUPTED: "interrupted",
+    FORCED: "forced",
+    TIMEOUT: "timeout",
+    "timeout": "timeout",
+    INVALID_RESPONSE: "invalid_response",
+}
 
 
 def _log_failure(stage, pk, exc):
@@ -94,7 +112,7 @@ def execute_attempt(pk):
     now = timezone.now()
     if not rows.filter(status="pending", deadline__gt=now).update(status="running", deadline=now + ATTEMPT_TIMEOUT):
         rows.filter(status="pending", deadline__lte=now).update(
-            error="AI 分析超时", status="failed", finished_at=now, payload=""
+            error=TIMEOUT, status="failed", finished_at=now, payload=""
         )
         return
     entry = rows.select_related("task").get()
@@ -111,13 +129,18 @@ def execute_attempt(pk):
         result = infer(spec, json.loads(entry.payload), username=entry.task.executor)
     except Exception as exc:
         _log_failure("execute", pk, exc)
-        error = "AI 分析失败，请检查模型配置、输入或模型响应"
+        if isinstance(exc, (Timeout, TimeoutError)):
+            error = TIMEOUT
+        elif isinstance(exc, InvalidDecisionResponse):
+            error = INVALID_RESPONSE
+        else:
+            error = MODEL_ERROR
     # 与引擎切换版本互斥，避免强制失败后迟到的结果写成成功。
     with transaction.atomic():
         if not current.select_for_update().exists() or not active.exists():
             result, error = {}, INTERRUPTED
         elif entry.deadline <= timezone.now():
-            result, error = {}, "AI 分析超时"
+            result, error = {}, TIMEOUT
         rows.filter(status="running").update(
             status="failed" if error else "finished", finished_at=timezone.now(), result=result, error=error, payload=""
         )
@@ -126,7 +149,7 @@ def execute_attempt(pk):
 def poll(pk, node):
     rows = DecisionAttempt.objects.filter(pk=pk, node_id=node)
     rows.filter(status__in=["pending", "running"], deadline__lte=timezone.now()).update(
-        status="failed", finished_at=timezone.now(), error="AI 分析超时", payload=""
+        status="failed", finished_at=timezone.now(), error=TIMEOUT, payload=""
     )
     return rows.defer("payload").get()
 
@@ -148,22 +171,28 @@ def _decision_outputs(done, candidates):
     )
     if candidates:
         states = State.objects.filter(node_id=OuterRef("node_id"))
-        rows = rows.annotate(started_time=Subquery(states.values("started_time")))
+        rows = rows.annotate(
+            started_time=Subquery(states.values("started_time")), archived_time=Subquery(states.values("archived_time"))
+        )
     serializer = SerializerMixin()
-    outputs, forced = {}, set()
+    outputs, forced = {}, {}
     for row in rows:
         values = serializer._deserialize(row.outputs, row.outputs_serializer)
         if row.node_id in done:
             outputs[row.node_id] = values
         elif _forced_attempt(candidates[row.node_id], values, row.started_time):
-            forced.add(row.node_id)
+            forced[row.node_id] = row.archived_time
     return outputs, forced
 
 
-def _history_item(attempt):
+def _history_item(attempt, now):
     """历史只投影已校验的分析字段，排除输入和内部路由信息。"""
     result = attempt["result"] if attempt["status"] == "finished" else {}
-    return {
+    started = attempt["created_at"]
+    end = now if attempt["status"] in ("pending", "running") else attempt["finished_at"]
+    item = {
+        "started_at": started.isoformat(),
+        "elapsed": max(0, (end - started).total_seconds()) if end else None,
         "status": attempt["status"],
         "error": attempt["error"],
         "selected_branch": result.get("selected_branch"),
@@ -171,6 +200,9 @@ def _history_item(attempt):
         "evidence": result.get("evidence", []),
         "explanation": result.get("explanation"),
     }
+    if attempt["status"] == "failed":
+        item["failure_type"] = FAILURE_TYPES.get(attempt["error"], "analysis")
+    return item
 
 
 def _forced_attempt(attempt, outputs, started_time):
@@ -196,7 +228,7 @@ def _evidence(task, steps, tree):
     attempts = (
         DecisionAttempt.objects.filter(task_id=task.id, node_id__in=steps.keys() - records.keys())
         .order_by("id")
-        .values("id", "node_id", "version", "status", "result", "error", "created_at")
+        .values("id", "node_id", "version", "status", "result", "error", "created_at", "finished_at")
     )
     histories = defaultdict(list)
     for attempt in attempts:
@@ -209,13 +241,14 @@ def _evidence(task, steps, tree):
         and all(item["version"] != steps[node]["version"] for item in history)
     }
     outputs, forced = _decision_outputs(done, candidates)
+    now = timezone.now()
     for node, history in histories.items():
         latest = history[-1]
-        if node in forced and latest["status"] in ("running", "pending"):
-            latest.update(status="failed", error=INTERRUPTED)
+        if node in forced and latest["status"] != "finished":
+            latest.update(status="failed", error=FORCED, finished_at=forced[node] or latest["finished_at"])
         record = latest.copy() if node in forced or latest["version"] == steps[node].get("version") else {}
         if len(history) > 1:
-            record["history"] = [_history_item(item) for item in history]
+            record["history"] = [_history_item(item, now) for item in history]
         records[node] = record
     if not done:
         return records, {}, {}
@@ -294,8 +327,10 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
             info.update(phase="inconsistent", error="已有执行结果，请核对决策状态")
             return
         info.update(phase="analysis_failed", error=record.get("error") or "AI 分析失败", version=step.get("version"))
-        if active and info["version"] and record.get("status") == "failed" and available():
-            info["action"] = "redecide"
+        if record.get("status") == "failed":
+            info["failure_type"] = FAILURE_TYPES.get(record["error"], "analysis")
+            if active and info["version"] and available():
+                info["action"] = "redecide"
         return
     if plugin_state != "FINISHED":
         if plugin_state == "RUNNING":
@@ -442,15 +477,18 @@ def _close_forced_attempt(states, attempts, outputs):
     """持锁核对强制失败对应的最新尝试，终止尚未返回的分析。"""
     with transaction.atomic():
         state = states.select_for_update().first()
-        latest = attempts.select_for_update().values("id", "status", "created_at").first()
+        latest = attempts.select_for_update().values("id", "status", "created_at", "finished_at").first()
         if not state or not latest or not _forced_attempt(latest, outputs, state.started_time):
             raise ValueError("决策状态已变化，请刷新")
-        if latest["status"] in ("pending", "running"):
-            DecisionAttempt.objects.filter(pk=latest["id"]).update(
-                status="failed", error=INTERRUPTED, payload="", finished_at=timezone.now()
-            )
-        elif latest["status"] != "failed":
+        if latest["status"] not in ("pending", "running", "failed"):
             raise ValueError("决策状态已变化，请刷新")
+        # 迟到的 worker 可能已将本轮记为失效，重试覆盖执行输出前保留强制失败凭据。
+        DecisionAttempt.objects.filter(pk=latest["id"]).update(
+            status="failed",
+            error=FORCED,
+            payload="",
+            finished_at=state.archived_time or latest["finished_at"] or timezone.now(),
+        )
 
 
 def _dispatch_retry(task, node, target, version, runtime):
