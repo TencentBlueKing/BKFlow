@@ -212,3 +212,28 @@ checkCanvasApi().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+
+const draft = {
+  id: 'single',
+  name: '决策',
+  conditions: { fallback: { decision_key: 'review', name: '转人工' } },
+};
+const spec = {
+  goal: '判断', context: ['alarm'],
+  branches: [{ key: 'deploy', name: '发布', when: '发布异常' }, { key: 'review', name: '继续观察' }],
+};
+let saved;
+const single = {
+  ...config.methods, spec, draft, inputs: ['alarm'], constants: {}, aliases: {},
+  $t: key => key,
+  $emit: (event, gateway) => {
+    if (event === 'save') saved = gateway;
+  },
+};
+assert.strictEqual(single.removeTitle('deploy'), '至少保留一个业务分支');
+single.add();
+assert.strictEqual(single.removeTitle('deploy'), '删除');
+spec.branches.splice(1, 1);
+single.save();
+assert.deepStrictEqual(saved.conditions.fallback, { decision_key: 'review', name: '继续观察' });
+assert.strictEqual(debug.computed.matched.call({ spec, result: { selected_branch: 'review' } }).name, '继续观察');
