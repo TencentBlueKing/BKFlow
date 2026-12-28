@@ -14,12 +14,13 @@
         ]"
         :data-type="node.id"
         :style="node.icon === 'subcanvas' ? { backgroundImage: `url(${subcanvasIcon})` } : {}">
-        <img
+        <DecisionIcon
           v-if="node.id === 'ai-decision'"
+          framed
+          role="img"
+          :aria-label="node.name"
           width="28"
-          height="28"
-          :alt="node.name"
-          :src="decisionIcon">
+          height="28" />
       </li>
     </ul>
   </div>
@@ -37,8 +38,9 @@
   import Guide from '@/utils/guide.js';
   import dom from '@/utils/dom.js';
   import i18n from '@/config/i18n/index.js';
-  import decisionIcon from '@/assets/images/ai-decision.svg';
   import subcanvasIcon from '@/assets/images/subcanvas-node-icon.svg';
+
+  import DecisionIcon from '../DecisionIcon.vue';
 
   const NODES = [
     { id: 'start', icon: 'startpoint-zh', name: i18n.t('开始节点') },
@@ -53,9 +55,9 @@
     { id: 'converge-gateway', icon: 'convergegateway', name: i18n.t('汇聚节点') },
     // { id: 'group', icon: 'group', name: '分组节点' },
   ];
-
   export default {
     name: 'ProcessDnd',
+    components: { DecisionIcon },
     props: {
       instance: Graph,
       canvasData: {
@@ -68,7 +70,6 @@
         NODES,
         dnd: null,
         subcanvasIcon,
-        decisionIcon,
       };
     },
     computed: {
@@ -489,9 +490,7 @@
       }
     }
   }
-  .node-item[data-type=ai-decision] img {
-    display: block;
+  .node-item[data-type=ai-decision] .decision-icon {
     margin: auto;
-    pointer-events: none;
   }
 </style>
