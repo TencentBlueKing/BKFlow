@@ -28,7 +28,14 @@ connect('first', 'decision');
 assert.deepStrictEqual(gate.outgoing, ['first']);
 connect('second', 'decision');
 connect('third', 'decision');
-assert.deepStrictEqual(Object.values(gate.conditions).map(c => c.decision_key), ['branch_1', 'branch_2', 'review']);
+const expectedBranches = ['branch_1', 'branch_2', 'review'];
+assert.deepStrictEqual(gate.outgoing, ['first', 'second', 'third']);
+assert.deepStrictEqual(gate.ai_decision.branches.map(branch => branch.key), expectedBranches);
+gate.outgoing.forEach((lineId, index) => {
+  const branch = gate.ai_decision.branches[index];
+  assert.strictEqual(gate.conditions[lineId].decision_key, branch.key);
+  assert.strictEqual(gate.conditions[lineId].name, branch.name);
+});
 const old = gate.conditions.second;
 mutations.setLine(state, { type: 'delete', line: { id: 'second' } });
 mutations.setLine(state, { type: 'delete', line: { id: 'first' } });
@@ -137,8 +144,9 @@ const added = transform(change, preview({}), context).commands;
 const edges = added.filter(c => c.edge).map(c => c.edge);
 assert.strictEqual(edges.length, 3);
 ai.payload = added.find(c => c.type === 'node.set-payload').value;
-const keys = payload => Object.values(payload.conditions).map(c => c.decision_key);
-assert.deepStrictEqual(keys(ai.payload), ['branch_1', 'branch_2', 'review']);
+edges.forEach((edge, index) => {
+  assert.strictEqual(ai.payload.conditions[edge.id].decision_key, expectedBranches[index]);
+});
 context.flowModel.value.nodes.ai = ai;
 const reconnect = { commands: [{ type: 'edge.add', edge: edges[0] }] };
 const replacement = { ...edges[1], id: 'new' };
