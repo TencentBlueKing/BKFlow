@@ -10,7 +10,7 @@ to the current version of the project delivered to anyone in the future.
 import json
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from bamboo_engine import api as engine_api
 from django.conf import settings
@@ -47,6 +47,13 @@ FAILURE_TYPES = {
     "timeout": "timeout",
     INVALID_RESPONSE: "invalid_response",
 }
+
+
+def _failure_type(error):
+    """兼容旧版固定错误文案与新版校验分类。"""
+    if error and error.startswith(INVALID_RESPONSE + "（"):
+        return "invalid_response"
+    return FAILURE_TYPES.get(error, "analysis")
 
 
 def _log_failure(stage, pk, exc):
@@ -132,7 +139,7 @@ def execute_attempt(pk):
         if isinstance(exc, (Timeout, TimeoutError)):
             error = TIMEOUT
         elif isinstance(exc, InvalidDecisionResponse):
-            error = INVALID_RESPONSE
+            error = str(exc)
         else:
             error = MODEL_ERROR
     # 与引擎切换版本互斥，避免强制失败后迟到的结果写成成功。
@@ -201,7 +208,7 @@ def _history_item(attempt, now):
         "explanation": result.get("explanation"),
     }
     if attempt["status"] == "failed":
-        item["failure_type"] = FAILURE_TYPES.get(attempt["error"], "analysis")
+        item["failure_type"] = _failure_type(attempt["error"])
     if attempt["finished_at"]:
         item["finished_at"] = attempt["finished_at"].isoformat()
     if attempt["error"] == FORCED:
@@ -326,6 +333,8 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
         info["is_mock"] = True
     if "detail" in record:
         info["attempt_elapsed"] = record["detail"]["elapsed"]
+        info["attempt_started_at"] = record["detail"]["started_at"]
+        info["attempt_status"] = record["status"]
         if record["error"] == FORCED:
             info["forced_at"] = record["detail"].get("finished_at")
             info["operator"] = record["detail"]["operator"]
@@ -341,12 +350,15 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
             return
         info.update(phase="analysis_failed", error=record.get("error") or "AI 分析失败", version=step.get("version"))
         if record.get("status") == "failed":
-            info["failure_type"] = FAILURE_TYPES.get(record["error"], "analysis")
+            info["failure_type"] = _failure_type(record["error"])
             if active and info["version"] and available():
                 info["action"] = "redecide"
         return
     if plugin_state != "FINISHED":
         if plugin_state == "RUNNING":
+            if record.get("status") in ("finished", "failed"):
+                info.update(phase="syncing")
+                return
             info.update(phase="analyzing")
             if active and route_state == "CREATED" and record.get("status") in ("pending", "running"):
                 info["force_version"] = record["version"]
@@ -355,10 +367,6 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
     step["state"] = "RUNNING"
     step["finish_time"] = gateway.get("finish_time", "")
     step["elapsed_time"] = (info["analysis_elapsed"] or 0) + (info["route_elapsed"] or 0)
-    if step.get("start_time") and step["finish_time"]:
-        step["elapsed_time"] = (
-            datetime.fromisoformat(step["finish_time"]) - datetime.fromisoformat(step["start_time"])
-        ).total_seconds()
     if (
         not values
         or not record.get("status")
@@ -395,7 +403,29 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
         info.update(phase="routing")
 
 
-def project_states(task, status):
+def _decision_times(step, plugin, gateway, now):
+    """区分分析请求、引擎等待和选路，使用同一时钟，旧无时间数据时沿用原值。"""
+    info = step[CODE]
+    start, end = plugin
+    route_start, route_end = gateway
+    if not start:
+        return
+    if route_start:
+        info["route_elapsed"] = max(0, ((route_end or now) - route_start).total_seconds())
+    finish = (route_end or now) if route_start else (end or now)
+    total = max(0, (finish - start).total_seconds())
+    analysis = info.get("attempt_elapsed")
+    if analysis is not None:
+        info["analysis_elapsed"] = analysis
+        measured = analysis + (info.get("route_elapsed") or 0)
+        info["wait_elapsed"] = max(0, total - measured)
+        total = max(total, measured)
+    else:
+        info["analysis_elapsed"] = max(0, ((end or now) - start).total_seconds())
+    step["elapsed_time"] = total
+
+
+def project_states(task, status, times=None):
     mapping = (task.extra_info or {}).get(ROUTES)
     if not mapping:
         return
@@ -406,6 +436,7 @@ def project_states(task, status):
     revoked = task.is_revoked or status.get("state") == "REVOKED"
     paused = status.get("state") in ("SUSPENDED", "NODE_SUSPENDED", "BLOCKED")
     active = not (revoked or paused or task.is_finished or task.is_expired)
+    now = timezone.now()
     for node, route in mapping.items():
         gateway = children.pop(route, {})
         errors = status.get("ex_data", {})
@@ -422,6 +453,8 @@ def project_states(task, status):
         step = steps[node]
         _project_one(task, node, route, children, gateway, tree, evidence, active)
         info = step[CODE]
+        if times and node in times:
+            _decision_times(step, times[node], times.get(route, (None, None)), now)
         step.pop("schedule_type", None)
         if info["phase"] != "routed":
             states = {info["analysis"], info["route"]}
@@ -443,7 +476,9 @@ def project_states(task, status):
 def force_fail_decision(task, node, version, operator, runtime):
     """与模型回写按相同顺序锁定状态和本轮记录，拒绝迟到的确认。"""
     route = (task.extra_info or {}).get(ROUTES, {}).get(node)
-    if not route or task.is_revoked or task.is_finished or task.is_expired:
+    if task.is_finished:
+        raise ValueError("本轮决策已结束，无法强制失败")
+    if not route or task.is_revoked or task.is_expired:
         raise ValueError("任务不可操作")
     states = State.objects.filter(root_id=task.instance_id)
     if not states.filter(node_id=task.instance_id, name="RUNNING").exists():
