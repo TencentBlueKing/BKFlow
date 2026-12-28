@@ -17,7 +17,7 @@
       <bk-button
         theme="primary"
         :loading="loading"
-        :disabled="real ? !available : !branchKey"
+        :disabled="comparing || (real ? !available : !branchKey)"
         @click="run">
         {{ real && result ? $t('重新决策') : $t('执行单步') }}
       </bk-button>
@@ -78,8 +78,52 @@
           v-if="error"
           type="error"
           :title="error" />
+        <section
+          v-if="history.length"
+          class="history">
+          <h4>
+            {{ $t('调试记录') }}
+            <bk-button
+              class="right"
+              text
+              :disabled="loading || history.length < 2"
+              @click="comparing = !comparing">
+              {{ comparing ? $t('返回调试') : $t('对比结果') }}
+            </bk-button>
+          </h4>
+          <div
+            v-for="round in history"
+            :key="round.id"
+            class="round">
+            <button
+              type="button"
+              class="round-link"
+              :disabled="loading"
+              @click="inspect(round)">
+              {{ $t('第 {n} 次', { n: round.id }) }} · {{ round.mode === 'real' ? $t('真实决策') : $t('模拟决策') }}
+            </button>
+            <span
+              :class="round.error ? 'failed' : 'success'"
+              :title="round.error || round.name">
+              {{ round.error ? $t('调试失败') : round.name }}
+            </span>
+            <small>{{ round.duration }} ms</small>
+            <bk-button
+              text
+              :disabled="loading"
+              @click="restore(round)">
+              {{ $t('恢复输入') }}
+            </bk-button>
+          </div>
+        </section>
       </aside>
-      <main v-if="real && !result">
+      <main v-if="comparing">
+        <DecisionDebugCompare
+          :history="history"
+          :spec="spec"
+          :constants="constants" />
+      </main>
+      <main v-else-if="real && !result">
         <h4>
           {{ $t('本次输入') }}
           <bk-button
@@ -144,17 +188,15 @@
           <DecisionProcess
             :decision="result"
             :spec="spec"
-            :constants="constants" />
+            :constants="constants"
+            :targets="targets" />
         </template>
-        <table>
+        <table v-else>
           <thead>
             <tr>
               <th>{{ $t('分支名称') }}</th>
-              <th v-if="real">
-                {{ $t('分支键') }}
-              </th>
               <th>{{ $t('下一节点') }}</th><th>{{ $t('判断结果') }}</th>
-              <th v-if="!real">
+              <th>
                 {{ $t('来源') }}
               </th>
             </tr>
@@ -163,13 +205,11 @@
             <tr
               v-for="b in spec.branches"
               :key="b.key">
-              <td>{{ b.name }}</td><td v-if="real">
-                {{ b.key }}
-              </td><td>{{ targets[b.key] }}</td>
+              <td>{{ b.name }}</td><td>{{ targets[b.key] }}</td>
               <td :class="{ success: matched === b }">
                 {{ matched ? (matched === b ? $t('命中') : $t('未命中')) : '—' }}
               </td>
-              <td v-if="!real">
+              <td>
                 {{ $t('模拟') }}
               </td>
             </tr>
@@ -184,11 +224,12 @@
 </template>
 <script>
   import DecisionProcess from '@/components/DecisionProcess.vue';
+  import DecisionDebugCompare from './DecisionDebugCompare.vue';
   import axios from 'axios';
 
   export default {
     name: 'DecisionDebug',
-    components: { DecisionProcess },
+    components: { DecisionProcess, DecisionDebugCompare },
     props: {
       gateway: { type: Object, required: true },
       constants: { type: Object, required: true },
@@ -198,9 +239,15 @@
       available: Boolean,
     },
     data() {
-      return { mode: 'real', branchKey: '', samples: {}, result: null, error: '', loading: false, editing: false };
+      return {
+        mode: 'real', branchKey: '', samples: {}, result: null, error: '', loading: false, editing: false,
+        history: [], comparing: false,
+      };
     },
     computed: {
+      scope() {
+        return JSON.stringify([this.spaceId, this.templateId, this.gateway.id]);
+      },
       spec() {
         return this.gateway.ai_decision;
       },
@@ -211,11 +258,36 @@
         return this.spec.branches.find(b => b.key === (this.result || {}).selected_branch);
       },
     },
-    created() {
-      this.reset();
+    watch: {
+      scope: {
+        immediate: true,
+        handler() {
+          this.history = [];
+          this.loading = false;
+          this.mode = 'real';
+          this.reset();
+        },
+      },
+    },
+    beforeDestroy() {
+      this.history = [];
     },
     methods: {
+      inspect(round) {
+        this.restore(round);
+        this.editing = false;
+        this.result = round.result;
+        this.error = round.error;
+      },
+      restore(round) {
+        this.clearResult();
+        this.mode = round.mode;
+        this.branchKey = round.branchKey;
+        this.editing = this.real;
+        if (this.real) this.samples = { ...round.inputs };
+      },
       clearResult() {
+        this.comparing = false;
         this.result = null;
         this.error = '';
       },
@@ -231,7 +303,7 @@
         });
       },
       async run() {
-        if (this.loading || (this.real && !this.available)) return;
+        if (this.loading || (this.real ? !this.available : !this.branchKey)) return;
         this.clearResult();
         if (this.real && this.spec.context.some(key => !this.samples[key]?.trim())) {
           this.editing = true;
@@ -239,25 +311,47 @@
           return;
         }
         this.loading = true;
+        const { history, mode, scope } = this;
+        const inputs = this.real ? { ...this.samples } : {};
+        const branchKey = this.real ? '' : this.branchKey;
+        const started = performance.now();
+        const current = () => history === this.history && scope === this.scope;
         try {
           const { data } = await axios.post('api/template/debug/step_run/', {
             space_id: this.spaceId, template_id: this.templateId, node_id: this.gateway.id, mode: this.mode,
-            input_overrides: this.real ? this.samples : {},
-            mock_outputs: this.real ? {} : { selected_branch: this.branchKey },
+            input_overrides: inputs,
+            mock_outputs: this.real ? {} : { selected_branch: branchKey },
           }, { timeout: 75000, businessErrorFormatter: () => null });
+          if (!current()) return;
           const output = data.data || {};
+          const decision = output.decision || {};
           const preview = output.preview_flow_ids || [];
           const hit = this.gateway.conditions[preview[0]];
           if (data.result && output.status === 'finished' && preview.length === 1 && hit
-            && hit.decision_key === (output.decision || {}).selected_branch) {
-            this.result = output.decision;
+            && (!output.node_id || output.node_id === this.gateway.id)
+            && (decision.is_mock === undefined || decision.is_mock === (mode === 'mock'))
+            && decision.selected_branch && hit.decision_key === decision.selected_branch) {
+            this.result = decision;
           } else {
             this.error = output.error_detail?.message || data.message || this.$t('调试失败');
           }
         } catch {
-          this.error = this.$t('调试失败');
+          if (current()) this.error = this.$t('调试失败');
         } finally {
-          this.loading = false;
+          if (current()) {
+            this.loading = false;
+            history.unshift({
+              id: (history[0]?.id || 0) + 1,
+              mode,
+              inputs,
+              branchKey,
+              duration: Math.round(performance.now() - started),
+              result: this.result,
+              error: this.error,
+              name: this.matched?.name || (this.result || {}).selected_branch,
+            });
+            if (history.length > 10) history.pop();
+          }
         }
       },
     },
@@ -270,7 +364,7 @@
   left: 240px;
   right: 0;
   background: #fff;
-  height: min(442px, 65vh);
+  height: min(540px, 65vh);
   box-shadow: 0 -4px 15px #25324a1a;
   z-index: 1010;
   color: #63656e;
@@ -293,6 +387,14 @@
   table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; }
   th { font-weight: 400; background: #f0f1f5; }
   th, td { padding: 10px 12px; border-bottom: 1px solid #eaebf0; }
+  .history { border-top: 1px solid #dcdee5; padding-top: 14px; margin-top: 18px; }
+  .history h4 { margin-bottom: 6px; }
+  .round { display: grid; grid-template-columns: auto minmax(40px, 1fr) auto auto; gap: 8px; align-items: center; font-size: 12px; }
+  .round-link { border: 0; padding: 0; color: #1763c5; font: inherit; background: transparent; cursor: pointer; }
+  .round-link:hover { text-decoration: underline; }
+  .round span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .round small { color: #63656e; font-size: inherit; }
+  .failed { color: #c42929; }
   .success { color: #14a876; }
   .path-preview { margin-bottom: 12px; padding: 16px; background: #f5f7fa; }
   .path-preview span, small { color: #3a84ff; }

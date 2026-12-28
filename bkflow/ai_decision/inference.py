@@ -15,6 +15,10 @@ from bkflow.ai_decision.graph import PRIVATE
 from bkflow.utils.ai_client import AiLlmClient
 
 
+class InvalidDecisionResponse(ValueError):
+    """模型返回的内容未通过决策格式校验。"""
+
+
 def available():
     return AiLlmClient.is_configured()
 
@@ -125,4 +129,8 @@ def infer(spec, values, *, username):
     """使用任务执行人或单步调试人身份直调模型网关。"""
     if not available():
         raise ValueError("平台尚未配置 AI 决策所需的模型网关或应用凭证")
-    return parse(spec, AiLlmClient.chat_llm(request_text(spec, values), username=username)["text"])
+    response = AiLlmClient.chat_llm(request_text(spec, values), username=username)
+    try:
+        return parse(spec, response["text"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise InvalidDecisionResponse("模型响应格式无效") from exc
