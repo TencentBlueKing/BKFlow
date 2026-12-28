@@ -10,8 +10,8 @@ to the current version of the project delivered to anyone in the future.
 from bkflow.ai_decision.graph import CODE
 
 
-def canvas(lang="boolrule"):
-    branches = [{"key": k, "name": k, "when": k} for k in ("deploy", "capacity", "review")]
+def canvas(lang="boolrule", keys=("deploy", "capacity", "review")):
+    branches = [{"key": k, "name": k, "when": k} for k in keys]
     gate = {
         "type": "ExclusiveGateway",
         "id": "d",

@@ -50,6 +50,33 @@ def test_roundtrip(lang):
     assert gate["decision_var"] not in view["constants"]
 
 
+def test_single_business_branch():
+    raw = canvas(keys=("deploy", "review"))
+    gateway = raw["gateways"]["d"]
+    spec = gateway[CODE]
+    spec["branches"][1]["name"] = gateway["conditions"]["toreview"]["name"] = "继续观察"
+    prompt = request_text(spec, {"alarm": "未知"})
+    assert [b["key"] for b in json.loads(prompt.split("\n")[-1])["choices"]] == ["deploy"]
+    tree = compile_tree(raw)
+    assert SchemaValidator.validate(tree).is_valid
+    _, route, gate = next(bindings(tree))
+    for outcome, selected, expected in [("selected", "deploy", "deploy"), ("abstained", None, "review")]:
+        response = dict(outcome=outcome, selected_branch=selected, reason="分析结果", evidence=["alarm"])
+        result = parse(spec, json.dumps(response))
+        assert result["decision_status"] == outcome
+        routed = evaluate_gateway(tree, route, {gate["decision_var"]: result["route_key"]})
+        assert routed["selected_flow_ids"] == ["to" + expected]
+    assert fold(tree)["gateways"]["d"]["conditions"]["toreview"]["name"] == "继续观察"
+
+
+def test_branch_limits():
+    business = [f"b{i}" for i in range(20)]
+    compile_tree(canvas(keys=business[:19] + ["review"]))
+    for keys in [["review"], business + ["review"], business[:2]]:
+        with pytest.raises(PipelineException):
+            compile_tree(canvas(keys=keys))
+
+
 def test_validation():
     from bkflow.constants import ValidateType
     from bkflow.pipeline_validate.handler import ValidatorHandler

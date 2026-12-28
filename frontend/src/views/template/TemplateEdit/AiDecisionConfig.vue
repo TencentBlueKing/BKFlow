@@ -134,7 +134,7 @@
                       :maxlength="1000" />
                     <span
                       v-else
-                      class="tip">{{ $t('信息不足或证据冲突，无法确定原因时进入此分支。') }}</span>
+                      class="tip">{{ $t('兜底分支，可改名。无匹配或证据不足时进入。') }}</span>
                   </td>
                   <td :class="{ linked: flow(branch.key) }">
                     {{ target(branch.key) }}
@@ -147,8 +147,8 @@
                       v-else-if="!readonly"
                       :aria-label="$t('删除')"
                       class="remove"
-                      :title="flow(branch.key) ? $t('请先在画布断开连线') : $t('至少保留两个业务分支')"
-                      :disabled="!!flow(branch.key) || spec.branches.length <= 3"
+                      :title="removeTitle(branch.key)"
+                      :disabled="!!flow(branch.key) || spec.branches.length <= 2"
                       @click="spec.branches.splice(index, 1)">
                       <i class="bk-icon icon-delete" />
                     </button>
@@ -159,7 +159,7 @@
             <bk-alert
               type="info"
               :title="allLinked
-                ? $t('证据不足时转人工。智能体超时或返回无效结果时，节点暂停，等待重新决策。')
+                ? $t('无匹配或证据不足时进入兜底分支。智能体超时或返回无效结果时，节点暂停，等待重新决策。')
                 : $t('确定后可在画布上快捷追加节点，或从连接点拖线。新连线按顺序填入未连接的分支。')" />
           </template>
           <template v-else>
@@ -202,7 +202,7 @@
               </tbody>
             </table>
             <p class="tip">
-              {{ $t('只有明确无法判断时才转人工。请求失败时，流程在当前节点暂停。') }}
+              {{ $t('无匹配或证据不足时进入兜底分支。请求失败时，流程在当前节点暂停。') }}
             </p>
           </template>
         </div>
@@ -372,6 +372,10 @@
       target(key) {
         const line = this.lines.find(l => l.id === this.flow(key));
         return line ? this.locations.find(n => n.id === line.target.id)?.name || this.$t('已连接') : this.$t('未连接');
+      },
+      removeTitle(key) {
+        if (this.flow(key)) return this.$t('请先在画布断开连线');
+        return this.spec.branches.length <= 2 ? this.$t('至少保留一个业务分支') : this.$t('删除');
       },
       add() {
         this.spec.branches.splice(-1, 0, { key: `b_${Date.now()}`, name: '', when: '' });
