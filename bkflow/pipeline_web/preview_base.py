@@ -266,6 +266,8 @@ class PipelineTemplateWebPreviewer:
                     for key, value in list(gw["conditions"].items())
                 }
                 data.update(gw_data)
+                if gw.get("ai_decision"):
+                    data[f"{gw_id}_ai_decision_context"] = {"value": gw["ai_decision"].get("context", [])}
 
         # get all referenced constants in flow
         constants = pipeline_tree[PE.constants]

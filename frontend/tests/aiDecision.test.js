@@ -18,7 +18,7 @@ const add = (id, isDecision) => mutations.setGateways(state, {
 });
 const connect = (id, source, condition) => mutations.setLine(state, {
   type: 'add',
-  line: { id, source: { id: source }, target: { id: 'target-' + id }, condition },
+  line: { id, source: { id: source }, target: { id: `target-${id}` }, condition },
 });
 
 add('decision', true);
@@ -99,6 +99,18 @@ form.upstreamKeys = config.computed.upstreamKeys.call(form);
 assert.deepStrictEqual(form.upstreamKeys, ['alarm', 'secret', 'source']);
 assert.deepStrictEqual(config.computed.inputs.call(form), ['alarm', 'source']);
 const record = ui('views/task/TaskExecute/DecisionRecord.vue').default;
+const branchContext = {
+  spec: { branches: [{ key: 'review', name: '人工复核' }] },
+  gate: { conditions: { fallback: { decision_key: 'review' } } },
+  pipeline: { flows: { fallback: { target: 'approval' } }, activities: { approval: { name: '审批' } }, gateways: {} },
+  info: { proposed_branch: 'review' },
+  ...record.methods,
+};
+assert.strictEqual(record.computed.selectedBranch.call(branchContext), '');
+branchContext.info.selected_branch = 'review';
+assert.strictEqual(record.computed.selectedBranch.call(branchContext), '人工复核 → 审批');
+branchContext.info.selected_branch = 'legacy';
+assert.strictEqual(record.computed.selectedBranch.call(branchContext), 'legacy');
 const ctx = {
   info: { analysis: 'FINISHED', route: 'FAILED', route_version: 'g2', proposed_branch: 'review' },
   step: { version: 'p1' },
@@ -118,3 +130,28 @@ assert.strictEqual(ctx.logStage, 'analysis');
 const debug = ui('views/template/TemplateEdit/DecisionDebug.vue').default;
 assert.strictEqual(debug.computed.matched.call({ spec: gate.ai_decision, result: ctx.info }), undefined);
 assert.strictEqual(debug.computed.matched.call({ spec: gate.ai_decision, result: { selected_branch: 'review' } }).key, 'review');
+
+const draft = {
+  id: 'single',
+  name: '决策',
+  conditions: { fallback: { decision_key: 'review', name: '转人工' } },
+};
+const spec = {
+  goal: '判断', context: ['alarm'],
+  branches: [{ key: 'deploy', name: '发布', when: '发布异常' }, { key: 'review', name: '继续观察' }],
+};
+let saved;
+const single = {
+  ...config.methods, spec, draft, inputs: ['alarm'], constants: {}, aliases: {},
+  $t: key => key,
+  $emit: (event, gateway) => {
+    if (event === 'save') saved = gateway;
+  },
+};
+assert.strictEqual(single.removeTitle('deploy'), '至少保留一个业务分支');
+single.add();
+assert.strictEqual(single.removeTitle('deploy'), '删除');
+spec.branches.splice(1, 1);
+single.save();
+assert.deepStrictEqual(saved.conditions.fallback, { decision_key: 'review', name: '继续观察' });
+assert.strictEqual(debug.computed.matched.call({ spec, result: { selected_branch: 'review' } }).name, '继续观察');

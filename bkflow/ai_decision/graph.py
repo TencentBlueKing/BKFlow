@@ -61,7 +61,7 @@ def validate(tree, node):
     check(isinstance(spec.get("goal"), str) and 0 < len(spec["goal"].strip()) <= 2000, "请填写决策目标")
     _validate_context(tree, node, spec.get("context"))
     branches = spec.get("branches")
-    check(isinstance(branches, list) and 3 <= len(branches) <= 20, "需要 2 至 19 个业务分支和一个转人工分支")
+    check(isinstance(branches, list) and 2 <= len(branches) <= 20, "需要 1 至 19 个业务分支和一个兜底分支")
     keys, names = set(), set()
     for item in branches:
         check(isinstance(item, dict), "无效分支")
@@ -72,7 +72,7 @@ def validate(tree, node):
         check(key == "review" or (isinstance(when, str) and when.strip() and len(when) <= 1000), "请填写判断条件")
         keys.add(key)
         names.add(name.strip())
-    check("review" in keys, "缺少转人工分支")
+    check("review" in keys, "缺少兜底分支")
     outgoing = gateway["outgoing"]
     conditions = gateway["conditions"]
     check(len(keys) == len(outgoing) == len(conditions) and set(conditions) == set(outgoing), "请连接全部分支")
