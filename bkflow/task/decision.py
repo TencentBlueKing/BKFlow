@@ -9,11 +9,13 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 import logging
+from collections import defaultdict
 from datetime import datetime, timedelta
 
 from bamboo_engine import api as engine_api
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Exists, OuterRef, Subquery
 from django.utils import timezone
 from pipeline.eri.imp.serializer import SerializerMixin
 from pipeline.eri.models import ExecutionData, State
@@ -26,6 +28,7 @@ from bkflow.task.models import DecisionAttempt, TaskInstance, TaskMockData
 
 logger = logging.getLogger(__name__)
 ATTEMPT_TIMEOUT = timedelta(seconds=120)
+INTERRUPTED = "本轮已失效"
 
 
 def _log_failure(stage, pk, exc):
@@ -55,8 +58,8 @@ def enqueue(task_id, node_id, values):
     """Replay of a single engine version always observes the original attempt."""
     task = TaskInstance.objects.get(pk=task_id, is_revoked=False, is_finished=False)
     check(node_id in task.extra_info.get(ROUTES, {}), "未绑定决策节点")
-    state = State.objects.get(node_id=node_id, root_id=task.instance_id)
     with transaction.atomic():
+        state = State.objects.select_for_update().get(node_id=node_id, root_id=task.instance_id, name="RUNNING")
         attempt, created = DecisionAttempt.objects.get_or_create(
             task=task,
             node_id=node_id,
@@ -109,13 +112,15 @@ def execute_attempt(pk):
     except Exception as exc:
         _log_failure("execute", pk, exc)
         error = "AI 分析失败，请检查模型配置、输入或模型响应"
-    if not current.exists() or not active.exists():
-        result, error = {}, "本轮已失效"
-    if entry.deadline <= timezone.now():
-        result, error = {}, "AI 分析超时"
-    rows.filter(status="running").update(
-        status="failed" if error else "finished", finished_at=timezone.now(), result=result, error=error, payload=""
-    )
+    # 与引擎切换版本互斥，避免强制失败后迟到的结果写成成功。
+    with transaction.atomic():
+        if not current.select_for_update().exists() or not active.exists():
+            result, error = {}, INTERRUPTED
+        elif entry.deadline <= timezone.now():
+            result, error = {}, "AI 分析超时"
+        rows.filter(status="running").update(
+            status="failed" if error else "finished", finished_at=timezone.now(), result=result, error=error, payload=""
+        )
 
 
 def poll(pk, node):
@@ -136,30 +141,87 @@ def prepare_mock(tree, mock):
         outputs[node] = result_for(gateway[CODE], key)
 
 
-def _decision_outputs(nodes):
-    """Read all completed decisions in one query per status poll."""
-    rows = ExecutionData.objects.filter(node_id__in=nodes).only("node_id", "outputs", "outputs_serializer")
+def _decision_outputs(done, candidates):
+    """批量读取执行输出。强制失败时检查本轮开始时间，排除重试前遗留的输出。"""
+    rows = ExecutionData.objects.filter(node_id__in=done | candidates.keys()).only(
+        "node_id", "outputs", "outputs_serializer"
+    )
+    if candidates:
+        states = State.objects.filter(node_id=OuterRef("node_id"))
+        rows = rows.annotate(started_time=Subquery(states.values("started_time")))
     serializer = SerializerMixin()
-    return {row.node_id: serializer._deserialize(row.outputs, row.outputs_serializer) for row in rows}
+    outputs, forced = {}, set()
+    for row in rows:
+        values = serializer._deserialize(row.outputs, row.outputs_serializer)
+        if row.node_id in done:
+            outputs[row.node_id] = values
+        elif _forced_attempt(candidates[row.node_id], values, row.started_time):
+            forced.add(row.node_id)
+    return outputs, forced
+
+
+def _history_item(attempt):
+    """历史只投影已校验的分析字段，排除输入和内部路由信息。"""
+    result = attempt["result"] if attempt["status"] == "finished" else {}
+    return {
+        "status": attempt["status"],
+        "error": attempt["error"],
+        "selected_branch": result.get("selected_branch"),
+        "reason": result.get("reason", ""),
+        "evidence": result.get("evidence", []),
+        "explanation": result.get("explanation"),
+    }
+
+
+def _forced_attempt(attempt, outputs, started_time):
+    """强制失败刷新版本，但引擎会保留插件本轮写入的尝试 ID。"""
+    return (
+        isinstance(outputs, dict)
+        and outputs.get("_forced_failed") is True
+        and type(outputs.get("attempt")) is int
+        and outputs["attempt"] == attempt["id"]
+        and (not started_time or attempt["created_at"] >= started_time)
+    )
 
 
 def _evidence(task, steps, tree):
-    """Load the current attempts, actual outputs and hidden variables in batches."""
+    """一次加载所有轮次，仅为完成和疑似强制失败的节点读取执行输出。"""
     done = {node for node, step in steps.items() if step.get("state") == "FINISHED"}
-    attempts = DecisionAttempt.objects.filter(
-        task_id=task.id, node_id__in=steps, version__in=[step.get("version") for step in steps.values()]
-    ).values("node_id", "version", "status", "result", "error")
-    records = {a["node_id"]: a for a in attempts if steps[a["node_id"]].get("version") == a["version"]}
+    records = {}
     if task.create_method in ("DEBUG", "MOCK"):
         mock = TaskMockData.objects.filter(taskflow_id=task.id).first()
         if mock:
             for node in set(mock.data.get("nodes", [])) & steps.keys():
                 records[node] = {"status": "mock", "result": mock.data.get("outputs", {}).get(node, {})}
+    attempts = (
+        DecisionAttempt.objects.filter(task_id=task.id, node_id__in=steps.keys() - records.keys())
+        .order_by("id")
+        .values("id", "node_id", "version", "status", "result", "error", "created_at")
+    )
+    histories = defaultdict(list)
+    for attempt in attempts:
+        histories[attempt["node_id"]].append(attempt)
+    candidates = {
+        node: history[-1]
+        for node, history in histories.items()
+        if steps[node]["state"] == "FAILED"
+        and steps[node].get("version")
+        and all(item["version"] != steps[node]["version"] for item in history)
+    }
+    outputs, forced = _decision_outputs(done, candidates)
+    for node, history in histories.items():
+        latest = history[-1]
+        if node in forced and latest["status"] in ("running", "pending"):
+            latest.update(status="failed", error=INTERRUPTED)
+        record = latest.copy() if node in forced or latest["version"] == steps[node].get("version") else {}
+        if len(history) > 1:
+            record["history"] = [_history_item(item) for item in history]
+        records[node] = record
     if not done:
         return records, {}, {}
     keys = {gate["decision_var"] for node, _, gate in bindings(tree) if node in done}
     context = BambooDjangoRuntime().get_context_values(task.instance_id, keys)
-    return records, _decision_outputs(done), {c.key: c.value for c in context}
+    return records, outputs, {c.key: c.value for c in context}
 
 
 def _matched_flow(tree, node, route, values, hidden, children, routed):
@@ -219,6 +281,10 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
         "route_start_time": gateway.get("start_time"),
         "route_version": gateway.get("version"),
     }
+    if record.get("status") == "mock":
+        info["is_mock"] = True
+    if "history" in record:
+        info["history"] = record["history"]
     if any(s.get("skip") or s.get("error_ignored") for s in (step, gateway)):
         info.update(phase="inconsistent")
         step["state"] = "FAILED"
@@ -245,7 +311,7 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
         ).total_seconds()
     if (
         not values
-        or not record
+        or not record.get("status")
         or (route_state != "FINISHED" and tree["gateways"][route]["decision_var"] not in hidden)
     ):
         info.update(phase="syncing")
@@ -265,6 +331,8 @@ def _project_one(task, node, route, children, gateway, tree, evidence, active):
         return
     key = original["selected_branch"]
     info.update(proposed_branch=key, **{k: original[k] for k in OUTPUTS if k != "selected_branch"})
+    if record["status"] == "finished" and original.get("explanation"):
+        info["explanation"] = original["explanation"]
     if routed:
         step["state"] = "FINISHED"
         info.update(phase="routed", selected_flow_ids=[hit], selected_branch=key, route_source="derived")
@@ -370,14 +438,39 @@ def retry_decision(task, node, params, runtime):
                 logger.warning("AI decision retry lock release failed, waiting for expiry")
 
 
+def _close_forced_attempt(states, attempts, outputs):
+    """持锁核对强制失败对应的最新尝试，终止尚未返回的分析。"""
+    with transaction.atomic():
+        state = states.select_for_update().first()
+        latest = attempts.select_for_update().values("id", "status", "created_at").first()
+        if not state or not latest or not _forced_attempt(latest, outputs, state.started_time):
+            raise ValueError("决策状态已变化，请刷新")
+        if latest["status"] in ("pending", "running"):
+            DecisionAttempt.objects.filter(pk=latest["id"]).update(
+                status="failed", error=INTERRUPTED, payload="", finished_at=timezone.now()
+            )
+        elif latest["status"] != "failed":
+            raise ValueError("决策状态已变化，请刷新")
+
+
 def _dispatch_retry(task, node, target, version, runtime):
     """持锁复核节点版本，重新分析时复用原执行输入。"""
-    if not State.objects.filter(node_id=target, root_id=task.instance_id, name="FAILED", version=version).exists():
-        raise ValueError("决策状态已变化，请刷新")
+    state = dict(node_id=target, root_id=task.instance_id, name="FAILED", version=version)
     if target != node:
+        if not State.objects.filter(**state).exists():
+            raise ValueError("决策状态已变化，请刷新")
         return engine_api.retry_node(runtime=runtime, node_id=target)
-    row = ExecutionData.objects.filter(node_id=node).only("inputs", "inputs_serializer").first()
-    inputs = SerializerMixin()._deserialize(row.inputs, row.inputs_serializer) if row else {}
+    row = ExecutionData.objects.filter(node_id=node).first()
+    serializer = SerializerMixin()
+    inputs = serializer._deserialize(row.inputs, row.inputs_serializer) if row else {}
     if not isinstance(inputs, dict) or not isinstance(inputs.get("context"), dict):
         raise ValueError("本次分析输入已失效")
+    outputs = serializer._deserialize(row.outputs, row.outputs_serializer)
+    attempts = DecisionAttempt.objects.filter(task_id=task.id, node_id=node).order_by("-id")
+    if isinstance(outputs, dict) and outputs.get("_forced_failed") is True:
+        _close_forced_attempt(State.objects.filter(**state), attempts, outputs)
+    else:
+        latest_failed = attempts.filter(pk=Subquery(attempts.values("pk")[:1]), version=version, status="failed")
+        if not State.objects.filter(Exists(latest_failed), **state).exists():
+            raise ValueError("决策状态已变化，请刷新")
     return engine_api.retry_node(runtime=runtime, node_id=node, data={"context": inputs["context"]})
