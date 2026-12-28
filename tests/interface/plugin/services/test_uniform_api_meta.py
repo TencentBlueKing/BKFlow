@@ -128,3 +128,39 @@ def test_extract_uniform_api_meta_data_rejects_invalid_schema():
     """缺少 url/methods 等必填字段时必须失败。"""
     with pytest.raises((UniformAPIMetaError, ValidationError)):
         extract_uniform_api_meta_data(_result(data={"id": "sops_execute", "name": "x", "inputs": []}))
+
+
+def test_v4_output_metadata_keeps_explicit_fields_and_old_descriptions():
+    """根声明只补全缺失的字段定义，不修改旧字段或原始响应。"""
+    root = {"properties": {"hosts": {"type": "array", "description": "成功主机"}, "id": {"type": "integer"}}}
+    meta = _meta_data(
+        wrapper_version="v4.0.0",
+        plugin_source="third_party",
+        plugin_code="job",
+        plugin_version="1.2.0",
+        output_schema=root,
+        outputs=[
+            {"key": "hosts", "name": "主机"},
+            {"key": "id", "name": "ID", "schema": {"type": "string"}, "desc": "旧字段"},
+        ],
+    )
+    data = extract_uniform_api_meta_data(_result(meta))
+    assert data["outputs"][0]["type"] == "array"
+    assert data["outputs"][0]["description"] == "成功主机"
+    assert data["outputs"][1]["schema"] == {"type": "string"}
+    assert data["outputs"][1]["desc"] == "旧字段"
+    assert "schema" not in meta["outputs"][0]
+
+
+def test_v4_rejects_non_object_output_schema():
+    """根声明必须为对象，避免非法声明进入缓存和快照。"""
+    meta = _meta_data(
+        wrapper_version="v4.0.0",
+        plugin_source="third_party",
+        plugin_code="job",
+        plugin_version="1.2.0",
+        outputs=[],
+        output_schema=[],
+    )
+    with pytest.raises(UniformAPIMetaError):
+        extract_uniform_api_meta_data(_result(meta))

@@ -649,6 +649,11 @@ class TestUniformApiPlugins:
             enabled=True,
         )
 
+        hosts = {"type": "array", "description": "成功主机", "items": {"$ref": "#/definitions/Host"}}
+        root = {
+            "properties": {"hosts": hosts},
+            "definitions": {"Host": {"properties": {"ip": {"type": "string", "description": "内网 IP"}}}},
+        }
         mock_client = MagicMock()
         mock_client.request.return_value = uniform_meta_result(
             {
@@ -659,7 +664,8 @@ class TestUniformApiPlugins:
                 "inputs": [
                     {"key": "biz_id", "name": "业务ID", "type": "int", "required": True},
                 ],
-                "outputs": [],
+                "outputs": [{"key": "hosts", "name": "主机", "type": "list"}],
+                "output_schema": root,
             }
         )
         mock_client_cls.return_value = mock_client
@@ -671,6 +677,11 @@ class TestUniformApiPlugins:
         assert schema["plugin_code"] == "job_execute_task"
         assert schema["version"] == "1.2.0"
         assert schema["wrapper_version"] == "v4.0.0"
+        assert schema["output_schema"] == root
+        assert schema["outputs"] == [
+            {"key": "hosts", "name": "主机", "type": "list", "description": "成功主机", "schema": hosts}
+        ]
+        assert mock_cache.set.call_args.args[1]["output_schema"] == root
         mock_client.request.assert_called_once()
         assert mock_client.request.call_args.kwargs["url"].endswith("version=1.2.0")
 

@@ -34,6 +34,11 @@ from bkflow.pipeline_plugins.components.collections.approve.v1_0 import ApproveC
 
 
 class BkApproveComponentTest(TestCase, ComponentTestMixin):
+    def test_ticket_id_schema(self):
+        fields = {field.key: field for field in ApproveComponent.bound_service().outputs_format()}
+        self.assertEqual(fields["id"].schema.as_dict()["type"], "int")
+        self.assertTrue(fields["id"].schema.description)
+
     def component_cls(self):
         return ApproveComponent
 

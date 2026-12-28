@@ -19,12 +19,11 @@
         :label="$t('名称')"
         :width="180"
         prop="name">
-        <p
+        <output-field-name
           slot-scope="{ row }"
-          v-bk-tooltips="{ content: row.description, disabled: !row.description }"
-          :class="['output-name', { 'has-tips': row.description }]">
-          {{ row.name }}
-        </p>
+          :name="row.name"
+          :fields="[row.field]"
+          :root="outputSchema" />
       </bk-table-column>
       <bk-table-column label="KEY">
         <div
@@ -70,11 +69,13 @@
   </div>
 </template>
 <script>
+  import OutputFieldName from '@/components/common/OutputFieldName.vue';
   import { random4 } from '@/utils/uuid.js';
   import NoData from '@/components/common/base/NoData.vue';
   export default {
     name: 'OutputParams',
     components: {
+      OutputFieldName,
       NoData,
     },
     props: {
@@ -104,6 +105,7 @@
         type: String,
         default: '',
       }, // 标准插件版本或子流程版本
+      outputSchema: { type: Object, default: null },
       uniformOutputs: {
         type: Array,
         default: () => ([]),
@@ -155,13 +157,11 @@
             }
             return result;
           });
-          let desc = param.schema ? param.schema.description : '--';
-          desc = param.fromDmn ? param.tips : desc;
           const info = {
             key: param.key,
             varKey,
             name: param.name,
-            description: desc,
+            field: param.fromDmn ? { key: param.key, description: param.tips } : param,
             version: param.version,
             status: param.status,
             hooked: isHooked,
@@ -345,17 +345,6 @@
           }
         }
       }
-    }
-    .output-name {
-        display: inline-block;
-        max-width: 100%;
-        cursor: default;
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-        &.has-tips {
-          border-bottom: 1px dashed #979ba5;
-        }
     }
     .hook-icon {
         display: inline-block;

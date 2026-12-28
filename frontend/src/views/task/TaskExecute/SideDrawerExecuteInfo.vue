@@ -1346,6 +1346,7 @@
           }, []);
         }
         let outputsInfo = [];
+        let outputMetadata = null;
         const renderData = {};
         const activity = Object.assign({}, this.subCanvsActivityCollection, this.pipelineData.activities);
         let { constants } = this.pipelineData;
@@ -1361,7 +1362,7 @@
           this.renderConfig = await this.getSubflowInputsConfig(constants);
         } else if (componentCode) { // 任务节点需要加载标准插件
           const pluginVersion = componentData.plugin_version?.value;
-          await this.getNodeConfig(componentCode, version, pluginVersion, { inputs, outputs, state });
+          outputMetadata = await this.getNodeConfig(componentCode, version, pluginVersion, { inputs, outputs, state });
         }
         if (!isCurrentRecord()) return null;
         inputsInfo = Object.keys(inputs).reduce((acc, cur) => {
@@ -1443,6 +1444,7 @@
         this.$set(record, 'renderData', renderData);
         this.$set(record, 'renderConfig', this.renderConfig);
         this.$set(record, 'outputRenderConfig', this.outputRenderConfig);
+        this.$set(record, 'outputMetadata', outputMetadata);
         this.$set(record, 'outputRenderData', buildOutputRenderData(outputs));
         this.$set(record, 'isRenderOutputForm', this.isRenderOutputForm);
         this.$set(record, 'constants', constants);
@@ -1539,6 +1541,7 @@
             this.outputRenderConfig = result.output || [];
             this.outputs = result.detail.outputs || [];
             this.isRenderOutputForm = result.isRenderOutputForm;
+            return { fields: this.outputs, root: result.detail.output_schema };
           } catch (error) {
             if (!canApply()) return;
             if (error && error.businessErrorHandled) return;

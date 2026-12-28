@@ -72,6 +72,7 @@
           :is-ready-status="isReadyStatus"
           :admin-view="adminView"
           :outputs="executeInfo.outputsInfo"
+          :output-metadata="executeInfo.outputMetadata"
           :render-config="executeInfo.outputRenderConfig"
           :render-data="executeInfo.outputRenderData"
           :is-render-output-form="executeInfo.isRenderOutputForm"

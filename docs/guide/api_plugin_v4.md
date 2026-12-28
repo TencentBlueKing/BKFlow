@@ -244,6 +244,7 @@ GET /open-plugins/open_plugin_001?version=1.2.0&source_key=sops&scope_type=biz&s
 | `methods` | string[] | 是 | 非空，仅支持 `GET`、`POST`；V4 执行入口推荐使用 `POST` |
 | `inputs` | object[] | 是 | 输入字段列表；没有输入时返回空数组 |
 | `outputs` | object[] | 是 | 输出字段列表；没有输出时返回空数组 |
+| `output_schema` | object | 否 | 完整输出结构，保留根级约束与本地引用定义 |
 | `forms` | object | 否 | 原生输入/输出表单描述；未提供时根据 `inputs/form_schema` 构造通用表单 |
 | `form_schema` | object | 否 | 通用 JSON Schema；存在 `properties` 时优先于 `inputs` 生成通用表单 |
 | `form_context` | object | 否 | 原生表单运行上下文 |
@@ -257,6 +258,39 @@ GET /open-plugins/open_plugin_001?version=1.2.0&source_key=sops&scope_type=biz&s
 - 非空对象仍须完整包含 `url`、`task_tag_key`、`success_tag`、`fail_tag`、`running_tag`；三个状态标记须为包含 `key`、`value` 的对象，并满足各字段的类型约束。
 - 不接受 `null`、数组、字符串等非对象类型，也不接受仅含部分字段的非空配置。
 - 这项兼容不改变运行状态要求：仅回调时使用 `WAITING_CALLBACK`；返回 `CREATED` 或 `RUNNING` 仍必须提供完整的轮询配置。
+
+### 6.3 声明嵌套输出
+
+`outputs` 仍决定顶层字段顺序和可绑定的变量。每项必须提供 `key` 和 `name`，可提供兼容类型 `type`、说明 `description` 或 `desc`，以及原始字段定义 `schema`。未提供字段定义时，BKFlow 按 `key` 读取 `output_schema.properties` 中的对应项。
+
+以下详情片段声明了一个主机数组。标准插件的 `definitions` 或 `$defs` 保存在根文档中，字段定义中的 `$ref` 以 `output_schema` 为根。
+
+```json
+{
+  "outputs": [
+    {
+      "key": "hosts",
+      "name": "成功主机",
+      "type": "list",
+      "description": "执行成功的主机列表",
+      "schema": {"type": "array", "items": {"$ref": "#/definitions/Host"}}
+    }
+  ],
+  "output_schema": {
+    "type": "object",
+    "properties": {"hosts": {"type": "array", "items": {"$ref": "#/definitions/Host"}}},
+    "required": ["hosts"],
+    "definitions": {
+      "Host": {
+        "type": "object",
+        "properties": {"ip": {"type": "string", "description": "主机内网 IP"}}
+      }
+    }
+  }
+}
+```
+
+在画布输出参数处悬停字段名，可查看 `hosts[].ip` 的类型和说明。执行记录的通用表格在 `data` 对应的名称上显示同样的信息。页面只解析本地引用，遇到循环引用或展示上限时以省略号收起。原始结构仍可通过 `get_plugin_schema` 查询。输出声明用于说明字段，不改变执行结果、变量绑定或原生输出表单。
 
 ## 7. 表单协议
 

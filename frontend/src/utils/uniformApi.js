@@ -39,6 +39,7 @@ export const buildV4DetailFromSchemaSnapshot = (snapshot) => {
     plugin_source: snapshot.plugin_source,
     inputs: snapshot.inputs || [],
     outputs: snapshot.outputs || [],
+    output_schema: snapshot.output_schema,
     description: snapshot.description || '',
     forms: { input: null, output: null },
   };
