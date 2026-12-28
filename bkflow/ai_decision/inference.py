@@ -8,6 +8,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import json
+import re
 import uuid
 
 from bkflow.ai_decision.graph import PRIVATE
@@ -57,7 +58,9 @@ def result_for(spec, key, reason="", evidence=None):
 
 
 def parse(spec, text):
-    obj = json.loads(text, object_pairs_hook=_unique)
+    # 模型有时会将整个 JSON 包在 Markdown 代码块中，不从混杂正文中截取对象。
+    block = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*)\r?\n```", text.strip(), re.IGNORECASE | re.DOTALL)
+    obj = json.loads(block.group(1) if block else text, object_pairs_hook=_unique)
     if not isinstance(obj, dict) or set(obj) != {"outcome", "selected_branch", "reason", "evidence"}:
         raise ValueError("响应格式无效")
     key, reason, evidence = obj["selected_branch"], obj["reason"], obj["evidence"]
