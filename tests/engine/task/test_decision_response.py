@@ -7,6 +7,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import json
+
 import pytest
 
 from bkflow.ai_decision.inference import parse
@@ -44,3 +46,63 @@ def test_reject_invalid_fenced_decision(text):
     """拒绝不完整或夹杂其他输出的代码块，保留字段校验。"""
     with pytest.raises(ValueError):
         parse(canvas()["gateways"]["d"]["ai_decision"], text)
+
+
+def _answer():
+    return {
+        "outcome": "selected",
+        "selected_branch": "deploy",
+        "reason": "发布异常",
+        "evidence": ["alarm"],
+        "analysis": {
+            "facts": [{"source": "alarm", "summary": "发布后出现故障"}],
+            "branches": [
+                {"key": "capacity", "matched": False, "reason": "无容量异常"},
+                {"key": "deploy", "matched": True, "reason": "故障紧随发布"},
+            ],
+        },
+    }
+
+
+@pytest.mark.parametrize("abstain", [False, True])
+def test_decision_explanation(abstain):
+    """按配置顺序展示解释，兜底由平台生成，路由只取核心结果。"""
+    answer = _answer()
+    if abstain:
+        answer.update(outcome="abstained", selected_branch=None)
+        answer["analysis"]["branches"][1].update(matched=False, reason="证据不足")
+    result = parse(canvas()["gateways"]["d"]["ai_decision"], json.dumps(answer))
+    assert result["route_key"] == ("review" if abstain else "deploy")
+    assert result["explanation"]["facts"] == answer["analysis"]["facts"]
+    assert result["explanation"]["branches"] == answer["analysis"]["branches"][::-1]
+    assert "analysis" not in result
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda a: a.update(analysis=None),
+        lambda a: a.update(analysis=[]),
+        lambda a: a["analysis"].update(facts=[{}]),
+        lambda a: a["analysis"].update(branches=[None, None]),
+        lambda a: a["analysis"]["facts"][0].update(source="other"),
+        lambda a: a["analysis"]["facts"][0].update(summary="密钥"),
+        lambda a: a["analysis"]["facts"][0].update(summary="${alarm}"),
+        lambda a: a["analysis"]["facts"][0].update(summary="a" * 201),
+        lambda a: a["analysis"]["facts"][0].update(raw="private"),
+        lambda a: a["analysis"]["branches"].pop(),
+        lambda a: a["analysis"]["branches"][0].update(key=[]),
+        lambda a: a["analysis"]["branches"][0].update(key="review"),
+        lambda a: a["analysis"]["branches"][1].update(key="capacity", matched=False),
+        lambda a: a["analysis"]["branches"][0].update(matched=True),
+        lambda a: a["analysis"]["branches"][1].update(matched=1),
+        lambda a: a["analysis"]["branches"][1].update(reason="password"),
+    ],
+)
+def test_bad_explanation_does_not_change_route(change):
+    """扩展内容异常时仍保留核心选路结果。"""
+    answer = _answer()
+    change(answer)
+    result = parse(canvas()["gateways"]["d"]["ai_decision"], json.dumps(answer))
+    assert result["route_key"] == "deploy"
+    assert "explanation" not in result

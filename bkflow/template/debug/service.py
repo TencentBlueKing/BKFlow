@@ -1298,6 +1298,7 @@ class DebugService:
             spec = gate["ai_decision"]
             if mode == "mock":
                 output = result_for(spec, mock.get("selected_branch"))
+                output["is_mock"] = True
             else:
                 context = {k[2:-1]: values[k] if k in values else values[k[2:-1]] for k in spec["context"]}
                 output = infer(spec, context, username=operator)
