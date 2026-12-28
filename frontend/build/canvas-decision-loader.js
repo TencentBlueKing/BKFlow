@@ -43,6 +43,8 @@ module.exports = function extendCanvas(source) {
     'if (decision.isDecision(Le)) return decision.edit(r.value.$el, lt, Le, k.value, wl, nn);');
   before('const ht = Je.payload ?? {}, Et = ht.conditions ?? {}',
     'if (decision.isDecision(Je)) { de({nodeId: Je.id}); return true; } ');
+  // SDK 默认按下游状态推断路径，AI 决策出口必须使用实际选路记录。
+  hook('Zbe(B)', 'decision.executionPlugin(Zbe(B), B, _, Q6, L)');
   // 执行页禁止走普通网关的跳过操作，节点与条件详情统一展示决策记录。
   before('const k = CD(m, f), w = aM(g, k);', 'if (m?.gateways?.[f]?.ai_decision) return r(); ');
   before('d.value = re, p.value = !1, W.open(re), Ae(',

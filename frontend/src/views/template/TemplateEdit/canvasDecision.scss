@@ -5,3 +5,14 @@
   background-color: currentColor;
   mask: url('~@/assets/images/decision-branch.svg') center / contain no-repeat;
 }
+
+.bkflow-decision-hit .x6-edge-label {
+  rect {
+    fill: #dcf7ed;
+    stroke: #72cbb0;
+  }
+
+  text {
+    fill: #00876a;
+  }
+}

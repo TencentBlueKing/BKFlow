@@ -7,6 +7,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from datetime import timedelta
 from threading import Lock
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from bamboo_engine.eri import ContextValue, ContextValueType, NodeType
 from django.utils import timezone
 from pipeline.eri.models import State
 from pipeline.eri.runtime import BambooDjangoRuntime
+from requests.exceptions import ReadTimeout
 
 from bkflow.ai_decision.graph import CODE, bindings
 from bkflow.ai_decision.inference import result_for
@@ -79,6 +81,7 @@ def test_forced_retry(running, mocker, status):
         params = force_failure(run, mocker)
         info = project(run)
         assert info["action"] == "redecide" and info["version"] == run.state.version
+        assert info["failure_type"] == "forced" and "强制失败" in info["error"]
         assert "history" not in info and "private" not in str(info)
         with pytest.raises(ValueError):
             decision.retry_decision(run.task, run.node, dict(params, decision_version="v1"), run.runtime)
@@ -99,9 +102,12 @@ def test_forced_retry(running, mocker, status):
     assert infer.call_count == int(status == "running")
     old = DecisionAttempt.objects.get(pk=run.pk)
     assert old.status == "failed" and not old.result
-    if status != "failed":
-        assert not old.payload and old.finished_at
-    assert [item["status"] for item in project(run)["history"]] == ["failed", "pending"]
+    assert not old.payload and old.finished_at == run.state.archived_time
+    history = project(run)["history"]
+    assert [item["status"] for item in history] == ["failed", "pending"]
+    assert history[0]["failure_type"] == "forced"
+    assert history[0]["elapsed"] == (old.finished_at - old.created_at).total_seconds()
+    assert history[1]["elapsed"] >= 0 and "failure_type" not in history[1]
 
 
 @pytest.mark.parametrize("case", ["no_flag", "wrong_id", "newer", "finished", "stale_output", "old_version"])
@@ -126,7 +132,8 @@ def test_reject_unrelated_failure(running, mocker, case):
         if case == "old_version":
             run.state.version = params["decision_version"] = "v1"
             run.state.save()
-    assert "action" not in project(run)
+    info = project(run)
+    assert "action" not in info and info.get("failure_type") != "forced"
     with pytest.raises(ValueError):
         decision.retry_target(run.task, run.node, params)
 
@@ -134,6 +141,7 @@ def test_reject_unrelated_failure(running, mocker, case):
 def test_history_and_explanation(running, django_assert_num_queries):
     """历史按轮次升序且仅返回展示字段，路由输出无需包含解释。"""
     run = running
+    first = DecisionAttempt.objects.get(pk=run.pk)
     DecisionAttempt.objects.filter(pk=run.pk).update(status="failed", error="timeout")
     run.state.name, run.state.version = "FINISHED", "v2"
     run.state.save()
@@ -142,7 +150,7 @@ def test_history_and_explanation(running, django_assert_num_queries):
         "facts": [{"source": "alarm", "summary": "发布告警"}],
         "branches": [{"key": "deploy", "matched": True, "reason": "需要部署"}],
     }
-    DecisionAttempt.objects.create(
+    second = DecisionAttempt.objects.create(
         task=run.task,
         node_id=run.node,
         version="v2",
@@ -150,6 +158,7 @@ def test_history_and_explanation(running, django_assert_num_queries):
         deadline=timezone.now(),
         result=dict(values, explanation=explanation, context="private"),
     )
+    DecisionAttempt.objects.filter(pk=second.pk).update(finished_at=second.created_at + timedelta(seconds=1.25))
     run.runtime.set_execution_data_outputs(run.node, values)
     key = run.gate["decision_var"]
     run.runtime.upsert_plain_context_values(
@@ -161,8 +170,20 @@ def test_history_and_explanation(running, django_assert_num_queries):
     assert info["analysis"] == "FINISHED" and info["phase"] == "routing"
     assert info["explanation"] == explanation
     assert info["history"] == [
-        dict(status="failed", error="timeout", selected_branch=None, reason="", evidence=[], explanation=None),
         dict(
+            started_at=first.created_at.isoformat(),
+            elapsed=None,
+            failure_type="timeout",
+            status="failed",
+            error="timeout",
+            selected_branch=None,
+            reason="",
+            evidence=[],
+            explanation=None,
+        ),
+        dict(
+            started_at=second.created_at.isoformat(),
+            elapsed=1.25,
             status="finished",
             error="",
             selected_branch="deploy",
@@ -196,7 +217,14 @@ def test_late_result_before_retry(running, mocker):
     decision.execute_attempt(run.pk)
     attempt = DecisionAttempt.objects.get(pk=run.pk)
     assert attempt.status == "failed" and not attempt.result and not attempt.payload
-    assert project(run)["action"] == "redecide"
+    info = project(run)
+    assert info["action"] == "redecide" and info["failure_type"] == "forced"
+    mocker.patch("bamboo_engine.api.retry_node", return_value=SimpleNamespace(result=True))
+    decision.retry_decision(
+        run.task, run.node, {"decision_action": "redecide", "decision_version": run.state.version}, run.runtime
+    )
+    attempt.refresh_from_db()
+    assert attempt.error == decision.FORCED and attempt.finished_at == run.state.archived_time
 
 
 @pytest.mark.parametrize("forced", [True, False])
@@ -216,3 +244,35 @@ def test_success_before_dispatch(running, mocker, forced):
     with pytest.raises(ValueError):
         decision._dispatch_retry(run.task, run.node, target, params["decision_version"], run.runtime)
     dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error, expected", [(ReadTimeout(), "timeout"), (ValueError("private"), "model"), (None, "invalid_response")]
+)
+def test_failure_type(running, mocker, error, expected):
+    """模型调用和响应校验失败在当前轮和重试历史中保持一致。"""
+    run = running
+    mocker.patch("bkflow.ai_decision.inference.available", return_value=True)
+    mocker.patch(
+        "bkflow.ai_decision.inference.AiLlmClient.chat_llm", side_effect=error, return_value={"text": "private"}
+    )
+    decision.execute_attempt(run.pk)
+    run.state.name = "FAILED"
+    run.state.save()
+    info = project(run)
+    assert info["failure_type"] == expected and info["action"] == "redecide"
+    assert "private" not in str(info)
+    run.state.name, run.state.version = "RUNNING", "v2"
+    run.state.save()
+    decision.enqueue(run.task.id, run.node, {"alarm": "new"})
+    assert project(run)["history"][0]["failure_type"] == expected
+
+
+def test_interrupted_history(running):
+    """版本切换导致的普通失效不能推断为强制失败。"""
+    run = running
+    run.state.version = "v2"
+    run.state.save()
+    decision.execute_attempt(run.pk)
+    decision.enqueue(run.task.id, run.node, {"alarm": "new"})
+    assert project(run)["history"][0]["failure_type"] == "interrupted"

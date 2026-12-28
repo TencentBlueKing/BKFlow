@@ -295,22 +295,14 @@ function renderProcess(value) {
   };
 }
 const once = renderProcess({ ...decision, history: [decision] });
-assert.strictEqual(once.count, 1);
+assert.strictEqual(once.count, 0);
 assert(!once.text.includes('决策历史'));
-for (const label of ['判断', '告警名称', '(alarm)', '仅触发一次', 'legacy', '发布', '未命中', '未发生发布', '兜底分支', '继续观察']) {
+for (const label of ['判断', '告警名称', '(alarm)', '仅触发一次', 'legacy', '发布', '未命中', '未发生发布', '兜底', '继续观察']) {
   assert(once.text.includes(label), label);
 }
 assert(!once.text.includes('原始输入'));
-const history = [
-  { status: 'failed', error: '超时' },
-  { status: 'finished', ...decision },
-  { status: 'pending' },
-  { status: 'running' },
-];
-const many = renderProcess({ history });
-assert.strictEqual(many.count, history.length);
-assert.match(many.text, /第 1 次.*超时.*第 2 次.*分析成功.*证据不足.*等待分析.*本次.*分析中/s);
-assert.strictEqual(renderProcess({ history, is_mock: true }).count, 0);
+assert.match(renderProcess({ selected_branch: 'deploy' }).text, /发布.*命中.*继续观察.*未使用/s);
+assert.strictEqual(renderProcess({ ...decision, is_mock: true }).text, '');
 assert.match(renderProcess({ evidence: ['alarm'] }).text, /告警名称/);
 assert.strictEqual(renderProcess({ reason: '旧数据' }).count, 0);
 
@@ -331,6 +323,19 @@ function processProps(view) {
 assert.strictEqual(processProps(recordView).decision.analysis, 'FINISHED');
 assert.strictEqual(recordView.selectedBranch, '继续观察 → 审批');
 assert(collectNodes(recordView.$options.render.call(recordView)).some(node => node.text === '分析建议'));
+const history = [
+  { status: 'failed', error: '人工终止', failure_type: 'forced', started_at: '2026-12-28T11:07:30Z', elapsed: 0 },
+  { status: 'finished', ...decision, elapsed: 2 },
+];
+recordView.step.ai_decision = { ...decision, history, phase: 'routed', proposed_branch: 'review' };
+const historyText = collectNodes(recordView.$options.render.call(recordView)).map(node => node.text)
+  .join('');
+assert.match(historyText, /决策历史.*第 2 次.*本次.*2 秒.*分析成功.*继续观察.*第 1 次.*0 秒.*强制失败.*人工终止/s);
+assert.strictEqual(history[0].status, 'failed');
+assert.strictEqual(historyText.split('证据不足').length, 2);
+assert.strictEqual(recordView.startTime(null), '—');
+assert.strictEqual(recordView.attemptLabel({ status: 'failed', failure_type: 'timeout' }), '分析超时');
+assert.strictEqual(recordView.attemptLabel({ status: 'failed', failure_type: 'invalid_response' }), '响应解析失败');
 recordView.step.ai_decision = { ...decision, is_mock: true, phase: 'routed' };
 assert.strictEqual(processProps(recordView), undefined);
 assert.strictEqual(recordView.outputValue('reason'), '—');

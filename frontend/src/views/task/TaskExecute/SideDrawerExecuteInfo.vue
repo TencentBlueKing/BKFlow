@@ -13,6 +13,7 @@
   <div class="parameter-details">
     <div class="details-wrapper">
       <NodeTree
+        v-show="!hideNodeTree"
         class="nodeTree"
         :data="curNodeData"
         :node-nav="nodeNav"
@@ -282,6 +283,7 @@
       SubStageCanvas,
     },
     props: {
+      hideNodeTree: Boolean,
       adminView: {
         type: Boolean,
         default: false,

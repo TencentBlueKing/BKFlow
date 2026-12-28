@@ -5,7 +5,7 @@
     @bkflow-decision-inspect="inspectDecision">
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
-      :width="960"
+      width="min(720px, 100vw)"
       :title="$t('节点详情')"
       :quick-close="true">
       <DecisionRecord

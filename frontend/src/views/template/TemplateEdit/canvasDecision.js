@@ -144,6 +144,30 @@ export function edit(root, editor, node, editable, serialize, generate) {
   });
 }
 
+export function executionPlugin(plugin, states, pipeline, decorateTarget, computed) {
+  const gates = computed(() => pipeline.value?.gateways || {});
+  const hasDecision = computed(() => Object.values(gates.value).some(gate => gate.ai_decision));
+  return {
+    ...plugin,
+    decorateEdge(edge, context) {
+      const target = states.value[edge.target.nodeId];
+      const id = edge.source.nodeId;
+      if (!(gates.value[id] || {}).ai_decision) {
+        if (hasDecision.value && target?.status === 'CREATED') return;
+        return plugin.decorateEdge(edge, context);
+      }
+      const source = states.value[id];
+      const info = (source || {}).ai_decision;
+      if (source?.status !== 'FINISHED' || info?.phase !== 'routed'
+        || !Array.isArray(info.selected_flow_ids) || !info.selected_flow_ids.includes(edge.id)) return;
+      return {
+        ...decorateTarget(target),
+        className: 'bkflow-decision-hit',
+      };
+    },
+  };
+}
+
 export function inspect(root, id, pipeline, refresh) {
   emit(root, 'bkflow-decision-inspect', { id, pipeline: JSON.parse(JSON.stringify(pipeline)), refresh });
 }
