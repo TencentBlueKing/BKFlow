@@ -6,13 +6,22 @@
       <li
         v-for="node in NODES"
         :key="node.id"
+        :title="node.name"
         :class="[
           'node-item',
           node.id === 'group' ? 'group-node' : (node.icon === 'subcanvas' ? 'subcanvas-node' : `common-icon-node-${node.icon}`),
           { disabled: isShowStartOrEndPoint(node) },
         ]"
         :data-type="node.id"
-        :style="node.icon === 'subcanvas' ? { backgroundImage: `url(${subcanvasIcon})` } : {}" />
+        :style="node.icon === 'subcanvas' ? { backgroundImage: `url(${subcanvasIcon})` } : {}">
+        <DecisionIcon
+          v-if="node.id === 'ai-decision'"
+          framed
+          role="img"
+          :aria-label="node.name"
+          width="28"
+          height="28" />
+      </li>
     </ul>
   </div>
 </template>
@@ -31,21 +40,24 @@
   import i18n from '@/config/i18n/index.js';
   import subcanvasIcon from '@/assets/images/subcanvas-node-icon.svg';
 
+  import DecisionIcon from '../DecisionIcon.vue';
+
   const NODES = [
     { id: 'start', icon: 'startpoint-zh', name: i18n.t('开始节点') },
     { id: 'end', icon: 'endpoint-zh', name: i18n.t('结束节点') },
     { id: 'task', icon: 'tasknode', name: i18n.t('任务节点') },
     { id: 'subflow', icon: 'subflow', name: i18n.t('子流程') },
     { id: 'SubCanvas', icon: 'subcanvas', name: i18n.t('循环节点') },
+    { id: 'ai-decision', icon: 'decision', name: i18n.t('AI 决策') },
     { id: 'branch-gateway', icon: 'branchgateway', name: i18n.t('分支网关') },
     { id: 'parallel-gateway', icon: 'parallelgateway', name: i18n.t('并行网关') },
     { id: 'conditional-parallel-gateway', icon: 'conditionalparallelgateway', name: i18n.t('条件并行网关') },
     { id: 'converge-gateway', icon: 'convergegateway', name: i18n.t('汇聚节点') },
     // { id: 'group', icon: 'group', name: '分组节点' },
   ];
-
   export default {
     name: 'ProcessDnd',
+    components: { DecisionIcon },
     props: {
       instance: Graph,
       canvasData: {
@@ -231,7 +243,10 @@
       },
       startDrag(e) {
         const data = this.getNodeCustomAttribute(e.target);
-        const isRectShape = ['task', 'subflow'].includes(data.type);
+        if (data.type === 'ai-decision') {
+          Object.assign(data, { type: 'branch-gateway', isDecision: true, name: this.$t('AI 决策') });
+        }
+        const isRectShape = data.isDecision || ['task', 'subflow'].includes(data.type);
         const isLoopShape = data.type === 'SubCanvas';
         // 该 node 为拖拽的节点，默认也是放置到画布上的节点，可以自定义任何属性
         let node;
@@ -474,5 +489,8 @@
         transform: scale(0.4);
       }
     }
+  }
+  .node-item[data-type=ai-decision] .decision-icon {
+    margin: auto;
   }
 </style>

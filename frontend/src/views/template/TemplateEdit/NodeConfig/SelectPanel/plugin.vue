@@ -348,7 +348,7 @@
             }
             return plugin;
           });
-          if (this.searchStr) {
+          if (this.searchStr && this.thirdPluginGroup.length) {
             // 当第三方插件搜索时，反向映射插件分类
             this.thirdPluginGroup.forEach((group) => {
               if (pluginTagIds.includes(group.id)) {
@@ -425,8 +425,7 @@
           this.thirdPluginGroup.forEach((item) => {
             item.isShow = !val;
           });
-          const { id = '' } = this.thirdPluginGroup[0];
-          this.thirdActiveGroup = val ? '' : id;
+          this.thirdActiveGroup = val ? '' : (this.thirdPluginGroup[0]?.id ?? '');
           this.thirdPartyPlugin = [];
           this.pagination.current = 1;
           this.setThirdParScrollLoading();
@@ -497,13 +496,15 @@
           // 插件重选时，选择对应的分类id
           if (this.isThirdParty && this.crtPlugin) {
             const pluginInfo = await this.$store.dispatch('atomForm/loadPluginServiceAppDetail', { plugin_code: this.crtPlugin });
-            const tagInfo = pluginInfo.data.tag_info;
+            const { tag_info: tagInfo } = pluginInfo.data ?? {};
             tagId = tagInfo ? tagInfo.id : -1;
           }
           const resp = await this.$store.dispatch('atomForm/getThirdPluginTags');
           if (resp.result) {
-            this.thirdActiveGroup = tagId || (this.searchStr ? '' : resp.data[0].id);
-            this.thirdPluginGroup = resp.data.map(item => ({ ...item, isShow: true }));
+            const groups = resp.data ?? [];
+            this.thirdPluginGroup = groups.map(item => ({ ...item, isShow: true }));
+            const defaultGroup = this.searchStr ? '' : groups[0]?.id;
+            this.thirdActiveGroup = groups.length ? (tagId || defaultGroup) : '';
           }
         } catch (error) {
           console.warn(error);

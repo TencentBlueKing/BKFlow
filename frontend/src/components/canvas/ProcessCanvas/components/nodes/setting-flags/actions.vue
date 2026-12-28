@@ -100,6 +100,7 @@
     },
     computed: {
       isOpenTooltip() {
+        if (this.node.isDecision) return false;
         const { mode, status, code, type, task_state: taskState } = this.node;
         if (mode === 'execute') {
           if (['branch-gateway', 'parallel-gateway'].includes(type)) {
