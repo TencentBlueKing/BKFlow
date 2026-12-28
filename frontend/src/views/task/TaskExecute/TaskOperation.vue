@@ -93,13 +93,19 @@
     </div>
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
-      :width="decisionGate.ai_decision && nodeInfoType === 'executeInfo' ? 1225 : 960"
+      :width="drawerWidth"
       :quick-close="true"
       :before-close="onBeforeClose"
       @hidden="onHiddenSideslider">
       <div slot="header">
         <div class="header">
           <span>{{ sideSliderTitle }}</span>
+          <bk-button
+            v-if="decisionDrawer"
+            text
+            @click="showDecisionTree = !showDecisionTree">
+            {{ showDecisionTree ? $t('收起节点导航') : $t('节点导航') }}
+          </bk-button>
         </div>
       </div>
       <div
@@ -122,6 +128,7 @@
         <ExecuteInfo
           v-if="nodeInfoType === 'executeInfo' || nodeInfoType === 'viewNodeDetails'"
           ref="executeInfo"
+          :hide-node-tree="decisionDrawer && !showDecisionTree"
           :state="state"
           :node-data="nodeData"
           :node-nav="nodeNav"
@@ -425,6 +432,7 @@
         taskId: this.instanceId,
         isNodeInfoPanelShow: false,
         nodeInfoType: '',
+        showDecisionTree: false,
         state: '', // 当前流程状态，画布切换时会更新
         rootState: '', // 根流程状态
         selectedNodeId: '',
@@ -510,6 +518,13 @@
       };
     },
     computed: {
+      decisionDrawer() {
+        return !!this.decisionGate.ai_decision && this.nodeInfoType === 'executeInfo';
+      },
+      drawerWidth() {
+        if (!this.decisionDrawer) return 960;
+        return this.showDecisionTree ? 'min(960px, 100vw)' : 'min(720px, 100vw)';
+      },
       decisionNode() {
         return this.nodeDetailConfig.node_id;
       },
@@ -1318,6 +1333,8 @@
       updateNodeInfo() {
         if (this.useCanvasEditor) return;
         const nodes = this.instanceStatus.children;
+        const gateways = this.pipelineData.gateways || {};
+        const hasDecision = Object.values(gateways).some(gate => gate.ai_decision);
         const allActivities = Object.assign({}, this.pipelineData.activities);
         Object.keys(this.pipelineData.activities || {}).forEach((key) => {
           const activity = this.pipelineData.activities[key];
@@ -1349,17 +1366,17 @@
             error_ignored: currentNode.error_ignored,
             error_ignorable: errorIgnorable,
             auto_retry: autoRetry,
-            ready: false,
+            ready: hasDecision && ['CREATED', 'READY'].includes(currentNode.state),
             task_state: this.state, // 任务状态
           };
 
           if (currentNode.ai_decision) {
             data.isDecision = true;
-            data.selectedFlows = currentNode.ai_decision.selected_flow_ids;
             data.decisionPhase = this.decisionPhaseText(currentNode.ai_decision.phase);
           }
           this.setTaskNodeStatus(id, data);
         });
+        if (hasDecision && nodes) this.$refs.processCanvas?.updateDecisionPath?.(nodes, gateways);
       },
       setTaskNodeStatus(id, data) {
         this.$refs.processCanvas && this.$refs.processCanvas.onUpdateNodeInfo(id, data);
@@ -2467,6 +2484,7 @@
         }
       },
       onHiddenSideslider() {
+        this.showDecisionTree = false;
         this.nodeInfoType = '';
         const { node_id: nodeId } = this.nodeDetailConfig;
         if (!nodeId) return;

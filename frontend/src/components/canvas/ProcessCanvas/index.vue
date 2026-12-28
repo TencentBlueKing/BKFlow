@@ -77,6 +77,7 @@
   import { Selection } from '@antv/x6-plugin-selection';
   import { Clipboard } from '@antv/x6-plugin-clipboard';
 
+  import { updateDecisionPath } from './decisionPath';
   import dom from '@/utils/dom.js';
   import { mapState, mapMutations } from 'vuex';
   import Vue from 'vue';
@@ -2622,13 +2623,9 @@
       onUpdateNodeInfo(id, data) {
         const nodeInstance = this.getNodeInstance(id);
         nodeInstance && nodeInstance.setData(data);
-        if (nodeInstance && data.selectedFlows) {
-          (this.graph.getOutgoingEdges(nodeInstance) || []).forEach((edge) => {
-            const selected = data.selectedFlows.includes(edge.id);
-            edge.attr('line/stroke', selected ? '#2dcb56' : '#a9adb6');
-            edge.attr('line/strokeWidth', selected ? 3 : 2);
-          });
-        }
+      },
+      updateDecisionPath(nodes, gateways) {
+        updateDecisionPath(this.graph, nodes, gateways);
       },
       setCanvasPosition(id, pos = 'center') {
         const nodeInstance = this.getNodeInstance(id);
@@ -2766,6 +2763,11 @@
         background: #f0f1f5;
         border: 1px solid #c4c6cc;
       }
+    }
+    ::v-deep [data-decision-hit="true"] .branch-condition {
+      background: #dcf7ed;
+      border-color: #72cbb0;
+      color: #00876a;
     }
     ::v-deep .custom-snap-line {
       .x6-widget-snapline-vertical,
