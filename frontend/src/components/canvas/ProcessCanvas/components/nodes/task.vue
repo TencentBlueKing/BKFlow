@@ -9,9 +9,7 @@
       { 'active': node.isActived },
       { 'unchecked ': node.mode === 'select' && node.optional && !node.checked }
     ]">
-    <div
-      class="node-status-block"
-      :title="decisionTitle">
+    <div class="node-status-block">
       <DecisionIcon
         v-if="node.isDecision"
         class="ai-symbol"
@@ -61,13 +59,11 @@
       };
     },
     computed: {
-      decisionTitle() {
-        return this.node.isDecision ? i18n.t('AI 决策') : undefined;
-      },
       header() {
         if (!this.node.isDecision) return this.node.stage_name;
         if (this.node.decisionPhase && this.node.status !== 'CREATED') return this.node.decisionPhase;
-        return '';
+        const label = i18n.t('AI 决策');
+        return this.node.name === label ? '' : label;
       },
       isOpenTooltip() {
         if (this.node.mode === 'execute') {

@@ -76,12 +76,10 @@ assert.deepStrictEqual(cells[1].size, { width: 34, height: 34 });
 assert.strictEqual(cells[1].data.isDecision, undefined);
 
 const task = createLoader({ '@/constants/index.js': {} })('components/canvas/ProcessCanvas/components/nodes/task.vue').default;
-assert.strictEqual(task.computed.decisionTitle.call({ node: { isDecision: true } }), 'AI 决策');
-assert.strictEqual(task.computed.decisionTitle.call({ node: {} }), undefined);
 const header = node => task.computed.header.call({ node });
 assert.strictEqual(header({ stage_name: '检查' }), '检查');
 assert.strictEqual(header({ isDecision: true, name: 'AI 决策' }), '');
-assert.strictEqual(header({ isDecision: true, name: '故障分析' }), '');
+assert.strictEqual(header({ isDecision: true, name: '故障分析' }), 'AI 决策');
 assert.strictEqual(header({ isDecision: true, status: 'FAILED', decisionPhase: '选路失败' }), '选路失败');
 
 const ui = createLoader({ './ExecuteInfo/NodeLog.vue': {} });
