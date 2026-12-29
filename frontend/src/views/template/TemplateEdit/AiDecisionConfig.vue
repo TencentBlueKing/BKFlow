@@ -2,41 +2,61 @@
   <div>
     <bk-sideslider
       :is-show="!debugging"
-      :width="800"
+      :width="864"
+      :title="$t('配置节点')"
       :before-close="close">
-      <div
-        slot="header"
-        class="decision-heading">
-        {{ $t('节点配置') }}
-        <bk-button
-          text
-          @click="toggleHelp">
-          {{ $t('查看使用说明') }}
-        </bk-button>
-      </div>
       <div
         slot="content"
         class="decision-form">
-        <div
-          ref="formScroll"
-          class="form-scroll">
+        <div class="form-scroll">
+          <header>
+            <img
+              src="@/assets/images/ai-decision.svg"
+              width="32"
+              height="32"
+              alt="">
+            <strong>{{ $t('AI 决策') }}</strong>
+            <bk-button
+              text
+              class="right"
+              @click="help = !help">
+              {{ $t('查看使用说明') }}
+            </bk-button>
+          </header>
           <bk-alert
             v-if="help"
             type="info"
             :title="$t('确定后可在画布上快捷追加节点，或从连接点拖线。新连线按顺序填入未连接的分支。')" />
-          <h4>{{ $t('基础信息') }}</h4>
-          <div class="decision-fields">
-            <label>{{ $t('节点名称') }}<em>*</em></label>
-            <bk-input
-              v-model.trim="draft.name"
-              :disabled="readonly"
-              :maxlength="50" />
-            <label>{{ $t('决策智能体') }}<em>*</em></label>
-            <div class="agent">
-              {{ $t('BKFlow 内置智能体') }}
-              <span
-                v-if="savedGateway && !available"
-                class="unavailable">{{ $t('未配置') }}</span>
+          <nav>
+            <button
+              :class="{ active: !outputs }"
+              @click="outputs = false">
+              {{ $t('节点配置') }}
+            </button>
+            <button
+              :class="{ active: outputs }"
+              @click="outputs = true">
+              {{ $t('输出参数') }}
+            </button>
+          </nav>
+          <template v-if="!outputs">
+            <div class="two-fields">
+              <div>
+                <label>{{ $t('节点名称') }}<em>*</em></label>
+                <bk-input
+                  v-model.trim="draft.name"
+                  :disabled="readonly"
+                  :maxlength="50" />
+              </div>
+              <div>
+                <label>{{ $t('决策智能体') }}<em>*</em></label>
+                <div class="agent">
+                  {{ $t('BKFlow 内置智能体') }}
+                  <span
+                    v-if="savedGateway && !available"
+                    class="unavailable">{{ $t('未配置') }}</span>
+                </div>
+              </div>
             </div>
             <label>{{ $t('决策目标') }}<em>*</em></label>
             <bk-input
@@ -46,146 +66,145 @@
               :maxlength="2000"
               :disabled="readonly"
               :placeholder="$t('描述需要判断的问题，以及作出决定时应考虑的信息')" />
-            <label>{{ $t('决策依据') }}<em>*</em></label>
-            <div class="context">
-              <div class="chips">
-                <button
-                  v-if="!spec.context.length"
-                  :disabled="readonly"
-                  @click="selectInputs">
-                  {{ $t('选择流程全局变量或上游节点输出') }}
-                </button>
-                <span
-                  v-for="key in spec.context"
-                  :key="key"
-                  :title="key">
-                  {{ displayName(key) }}
-                  <button
-                    v-if="!readonly"
-                    :aria-label="$t('删除')"
-                    @click="spec.context.splice(spec.context.indexOf(key), 1)">×</button>
-                </span>
-              </div>
+            <label>{{ $t('决策依据') }}<em>*</em>
               <bk-button
                 v-if="!readonly"
-                class="choose"
+                class="right"
                 text
+                @click="selectInputs">{{ $t('选择变量') }}</bk-button>
+            </label>
+            <div class="chips">
+              <button
+                v-if="!spec.context.length"
+                :disabled="readonly"
                 @click="selectInputs">
-                {{ $t('选择变量') }}
-              </bk-button>
-              <p class="tip">
-                {{ $t('仅发送所选变量、目标和分支条件。敏感变量不可选。') }}
-              </p>
+                {{ $t('选择流程全局变量或上游节点输出') }}
+              </button>
+              <span
+                v-for="key in spec.context"
+                :key="key"
+                :title="key">
+                {{ displayName(key) }}
+                <button
+                  v-if="!readonly"
+                  :aria-label="$t('删除')"
+                  @click="spec.context.splice(spec.context.indexOf(key), 1)">×</button>
+              </span>
             </div>
-          </div>
-          <h4>
-            {{ $t('分支设置') }} <small>{{ $t('单选') }}</small>
-            <bk-button
-              v-if="!readonly"
-              class="right"
-              text
-              :disabled="spec.branches.length >= 20"
-              @click="add">
-              ＋ {{ $t('添加分支') }}
-            </bk-button>
-          </h4>
-          <table class="branches">
-            <thead>
-              <tr>
-                <th>{{ $t('分支名称') }}</th><th>{{ $t('判断条件') }}</th>
-                <th>{{ $t('下一节点') }}</th><th />
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(branch, index) in spec.branches"
-                :key="branch.key">
-                <td>
-                  <bk-input
-                    v-model.trim="branch.name"
-                    :disabled="readonly"
-                    :maxlength="50"
-                    :placeholder="$t('填写分支名称')" />
-                </td>
-                <td>
-                  <bk-input
-                    v-if="branch.key !== 'review'"
-                    v-model.trim="branch.when"
-                    type="textarea"
-                    :rows="2"
-                    :disabled="readonly"
-                    :placeholder="$t('描述进入该分支的条件')"
-                    :maxlength="1000" />
-                  <span
-                    v-else
-                    class="tip">{{ $t('兜底分支，可改名。无匹配或证据不足时进入。') }}</span>
-                </td>
-                <td :class="{ linked: flow(branch.key) }">
-                  {{ target(branch.key) }}
-                </td>
-                <td>
-                  <span
-                    v-if="branch.key === 'review'"
-                    class="required">{{ $t('必选') }}</span>
-                  <button
-                    v-else-if="!readonly"
-                    :aria-label="$t('删除')"
-                    class="remove"
-                    :title="removeTitle(branch.key)"
-                    :disabled="!!flow(branch.key) || spec.branches.length <= 2"
-                    @click="spec.branches.splice(index, 1)">
-                    <i class="bk-icon icon-delete" />
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <bk-alert
-            type="info"
-            :title="allLinked
-              ? $t('无匹配或证据不足时进入兜底分支。智能体超时或返回无效结果时，节点暂停，等待重新决策。')
-              : $t('确定后可在画布上快捷追加节点，或从连接点拖线。新连线按顺序填入未连接的分支。')" />
-          <h4>{{ $t('输出参数') }}</h4>
-          <bk-alert
-            type="info"
-            :title="$t('下游节点可引用决策结果。修改输出变量名不会改变画布上的分支。')" />
-          <table>
-            <thead><tr><th>{{ $t('输出项') }}</th><th>{{ $t('变量名') }}</th><th>{{ $t('示例值') }}</th></tr></thead>
-            <tbody>
-              <tr
-                v-for="item in outputRows"
-                :key="item.field">
-                <td>{{ item.title }}</td>
-                <td>
-                  <bk-input
-                    v-model.trim="aliases[item.field]"
-                    :placeholder="item.field"
-                    :disabled="readonly" />
-                </td>
-                <td>{{ item.example }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <h4>{{ $t('分支与输出值') }}</h4>
-          <table>
-            <thead>
-              <tr>
-                <th>{{ $t('分支名称') }}</th><th>{{ $t('选中分支') }}</th>
-                <th>{{ $t('决策状态') }}</th><th>{{ $t('下一节点') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="b in spec.branches"
-                :key="b.key">
-                <td>{{ b.name }}</td><td>{{ b.key }}</td><td>{{ b.key === 'review' ? 'abstained' : 'selected' }}</td>
-                <td>{{ target(b.key) }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="tip">
-            {{ $t('无匹配或证据不足时进入兜底分支。请求失败时，流程在当前节点暂停。') }}
-          </p>
+            <p class="tip">
+              {{ $t('仅发送所选变量、目标和分支条件。敏感变量不可选。') }}
+            </p>
+            <h4>
+              {{ $t('分支设置') }} <small>{{ $t('单选') }}</small>
+              <bk-button
+                v-if="!readonly"
+                class="right"
+                text
+                :disabled="spec.branches.length >= 20"
+                @click="add">
+                ＋ {{ $t('添加分支') }}
+              </bk-button>
+            </h4>
+            <table class="branches">
+              <thead>
+                <tr>
+                  <th>{{ $t('分支名称') }}</th><th>{{ $t('判断条件') }}</th>
+                  <th>{{ $t('下一节点') }}</th><th />
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(branch, index) in spec.branches"
+                  :key="branch.key">
+                  <td>
+                    <bk-input
+                      v-model.trim="branch.name"
+                      :disabled="readonly"
+                      :maxlength="50"
+                      :placeholder="$t('填写分支名称')" />
+                  </td>
+                  <td>
+                    <bk-input
+                      v-if="branch.key !== 'review'"
+                      v-model.trim="branch.when"
+                      type="textarea"
+                      :rows="2"
+                      :disabled="readonly"
+                      :placeholder="$t('描述进入该分支的条件')"
+                      :maxlength="1000" />
+                    <span
+                      v-else
+                      class="tip">{{ $t('兜底分支，可改名。无匹配或证据不足时进入。') }}</span>
+                  </td>
+                  <td :class="{ linked: flow(branch.key) }">
+                    {{ target(branch.key) }}
+                  </td>
+                  <td>
+                    <span
+                      v-if="branch.key === 'review'"
+                      class="required">{{ $t('必选') }}</span>
+                    <button
+                      v-else-if="!readonly"
+                      :aria-label="$t('删除')"
+                      class="remove"
+                      :title="removeTitle(branch.key)"
+                      :disabled="!!flow(branch.key) || spec.branches.length <= 2"
+                      @click="spec.branches.splice(index, 1)">
+                      <i class="bk-icon icon-delete" />
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <bk-alert
+              type="info"
+              :title="allLinked
+                ? $t('无匹配或证据不足时进入兜底分支。智能体超时或返回无效结果时，节点暂停，等待重新决策。')
+                : $t('确定后可在画布上快捷追加节点，或从连接点拖线。新连线按顺序填入未连接的分支。')" />
+          </template>
+          <template v-else>
+            <bk-alert
+              type="info"
+              :title="$t('下游节点可引用决策结果。修改输出变量名不会改变画布上的分支。')" />
+            <h4>{{ $t('输出变量') }}</h4>
+            <table>
+              <thead><tr><th>{{ $t('输出项') }}</th><th>{{ $t('变量名') }}</th><th>{{ $t('示例值') }}</th></tr></thead>
+              <tbody>
+                <tr
+                  v-for="item in outputRows"
+                  :key="item.field">
+                  <td>{{ item.title }}</td>
+                  <td>
+                    <bk-input
+                      v-model.trim="aliases[item.field]"
+                      :placeholder="item.field"
+                      :disabled="readonly" />
+                  </td>
+                  <td>{{ item.example }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <h4>{{ $t('分支与输出值') }}</h4>
+            <table>
+              <thead>
+                <tr>
+                  <th>{{ $t('分支名称') }}</th><th>{{ $t('选中分支') }}</th>
+                  <th>{{ $t('决策状态') }}</th><th>{{ $t('下一节点') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="b in spec.branches"
+                  :key="b.key">
+                  <td>{{ b.name }}</td><td>{{ b.key }}</td><td>{{ b.key === 'review' ? 'abstained' : 'selected' }}</td>
+                  <td>{{ target(b.key) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="tip">
+              {{ $t('无匹配或证据不足时进入兜底分支。请求失败时，流程在当前节点暂停。') }}
+            </p>
+          </template>
         </div>
         <footer>
           <bk-button
@@ -282,7 +301,7 @@
         const field = variable.source_info?.[draft.id]?.[0];
         if (fields.includes(field)) aliases[field] = key.slice(2, -1);
       });
-      return { draft, spec: draft.ai_decision, aliases, debugging: false, picking: false, picked: [], keyword: '', help: false };
+      return { draft, spec: draft.ai_decision, aliases, outputs: false, debugging: false, picking: false, picked: [], keyword: '', help: false };
     },
     computed: {
       targets() {
@@ -333,10 +352,6 @@
         const ids = Object.keys(variable.source_info || {});
         return this.locations.filter(n => ids.includes(n.id)).map(n => n.name)
           .join('、');
-      },
-      toggleHelp() {
-        this.help = !this.help;
-        if (this.help) this.$refs.formScroll.scrollTop = 0;
       },
       selectInputs() {
         this.picked = this.spec.context.filter(key => this.inputs.includes(key));
@@ -412,21 +427,17 @@
   };
 </script>
 <style scoped lang="scss">
-.decision-heading {
-  display: flex; align-items: center; justify-content: space-between; padding-right: 30px;
-  .bk-button-text { line-height: 22px; }
-}
 .decision-form, .input-picker {
   color: #63656e;
-  font-size: 12px;
-  button:not(.bk-button):not(.bk-button-text) { padding: 0; border: 0; background: none; cursor: pointer; color: inherit; }
+  font-size: 14px;
+  button:not(.bk-button) { padding: 0; border: 0; background: none; cursor: pointer; color: inherit; }
   button:disabled { cursor: not-allowed; }
   table { border-collapse: collapse; width: 100%; margin-bottom: 20px; table-layout: fixed; text-align: left; }
   th { color: #63656e; font-weight: 400; background: #f0f1f5; }
   th, td { padding: 10px 14px; overflow-wrap: anywhere; }
   td { padding-top: 12px; padding-bottom: 12px; border-bottom: 1px solid #eaebf0; }
   .linked { color: #3a84ff; }
-  .tip { color: #979ba5; font-size: 12px; line-height: 20px; }
+  .tip { color: #979ba5; font-size: 13px; line-height: 20px; }
 }
 .input-picker {
   .choices { max-height: 45vh; overflow: auto; margin: 16px 0; }
@@ -437,43 +448,33 @@
   display: flex;
   flex-direction: column;
   height: calc(100vh - 60px);
-  .form-scroll { padding: 20px 30px; overflow-y: auto; flex: 1; }
-  label, footer, h4 { display: flex; align-items: center; gap: 10px; color: #313238; }
-  .bk-button { font-size: 12px; }
+  .form-scroll { padding: 20px 34px; overflow-y: auto; flex: 1; }
+  header, label, footer, h4 { display: flex; align-items: center; gap: 10px; color: #313238; }
+  header { font-size: 16px; margin-bottom: 10px; }
   .right { margin-left: auto; }
-  .bk-button-text { color: #3a84ff; font-size: 12px; }
+  .right.bk-button-text { color: #3a84ff; }
   ::v-deep .bk-limit-box { display: none; }
   ::v-deep .bk-form-textarea.textarea-maxlength { padding: 6px 10px; }
-  .decision-fields {
-    display: grid;
-    grid-template-columns: 115px minmax(0, 1fr);
-    gap: 20px 15px;
-    margin-right: 30px;
-    label { align-self: start; justify-content: flex-end; min-height: 32px; gap: 3px; }
-    em { color: #ea3636; }
+  nav {
+    display: flex; gap: 12px; border-bottom: 1px solid #dcdee5; margin-bottom: 20px;
+    button:not(.bk-button) { height: 42px; padding: 0 14px; border-bottom: 2px solid transparent; }
+    button.active:not(.bk-button) { border-bottom-color: #3a84ff; color: #3a84ff; }
   }
-  .context {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
-    .chips { flex: 1; min-width: 0; }
-    .choose { flex-shrink: 0; }
-    .tip { width: 100%; margin: 0; }
-  }
+  label { margin: 18px 0 8px; gap: 4px; }
+  em { color: #ea3636; }
+  .two-fields { display: grid; grid-template-columns: 39% 1fr; gap: 20px; label { margin-top: 0; } }
   .agent, .chips { display: flex; gap: 8px; align-items: center; padding: 5px 10px; min-height: 32px; border: 1px solid #c4c6cc; border-radius: 2px; }
   .agent { background: #fafbfd; color: #313238; }
   .unavailable { color: #b34700; margin-left: auto; font-size: 12px; }
   .chips {
-    flex-wrap: wrap; min-height: 32px; color: #979ba5;
-    span { padding: 1px 6px; color: #313238; background: #f0f1f5; border-radius: 2px; overflow-wrap: anywhere; }
+    flex-wrap: wrap; min-height: 40px; color: #979ba5;
+    span { padding: 3px 9px; color: #313238; background: #f0f1f5; border-radius: 2px; overflow-wrap: anywhere; }
   }
   .tip { margin-top: 8px; }
-  h4 {
-    margin: 32px 0 20px; padding-bottom: 14px; border-bottom: 1px solid #cacecb;
-    font-size: 14px; font-weight: bold; line-height: 1;
-    &:first-child { margin-top: 0; }
-  }
-  .bk-alert + table { margin-top: 12px; }
+  h4 { margin: 24px 0 12px; font-size: 15px; font-weight: 500; }
+  h4::before { content: ''; height: 16px; width: 3px; background: #3a84ff; }
   small, .required { font-size: 12px; border-radius: 2px; padding: 3px 10px; }
-  small { color: #979ba5; font-weight: normal; padding: 0; }
+  small { color: #3a84ff; background: #e1ecff; }
   .required { background: #f5f7fa; white-space: nowrap; }
   .branches {
     ::v-deep .bk-form-textarea { min-height: 54px; height: 54px; }
@@ -484,6 +485,6 @@
     td:last-child { text-align: center; }
     .remove { font-size: 16px; color: #63656e; &:disabled { color: #c4c6cc; } }
   }
-  footer { border-top: 1px solid #cacedb; padding: 8px 30px; .bk-button { padding: 0 25px; } }
+  footer { border-top: 1px solid #dcdee5; padding: 14px 34px; .bk-button { min-width: 90px; } }
 }
 </style>

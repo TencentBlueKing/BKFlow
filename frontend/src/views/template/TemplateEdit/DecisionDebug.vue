@@ -1,9 +1,11 @@
 <template>
   <section class="decision-debug">
     <header>
-      <DecisionIcon
-        class="decision-symbol"
-        aria-hidden="true" />
+      <img
+        src="@/assets/images/ai-decision.svg"
+        width="26"
+        height="26"
+        alt="">
       <strong>{{ gateway.name }}</strong>
       <span>{{ $t('BKFlow 内置智能体') }}</span>
       <bk-button
@@ -171,9 +173,11 @@
         <div
           v-if="matched"
           class="path-preview">
-          <DecisionIcon
-            class="decision-symbol"
-            aria-hidden="true" />
+          <img
+            src="@/assets/images/ai-decision.svg"
+            width="30"
+            height="30"
+            alt="">
           {{ gateway.name }}<span>{{ matched.name }}</span> → {{ targets[matched.key] }}
           <small class="right">{{ $t('预计进入') }}</small>
         </div>
@@ -221,14 +225,13 @@
   </section>
 </template>
 <script>
-  import DecisionIcon from '@/components/canvas/ProcessCanvas/components/DecisionIcon.vue';
   import DecisionProcess from '@/components/DecisionProcess.vue';
   import DecisionDebugCompare from './DecisionDebugCompare.vue';
   import axios from 'axios';
 
   export default {
     name: 'DecisionDebug',
-    components: { DecisionIcon, DecisionProcess, DecisionDebugCompare },
+    components: { DecisionProcess, DecisionDebugCompare },
     props: {
       gateway: { type: Object, required: true },
       constants: { type: Object, required: true },
@@ -368,7 +371,6 @@
   z-index: 1010;
   color: #63656e;
   font-size: 14px;
-  .decision-symbol { flex: none; width: 18px; height: 18px; color: #3a84ff; }
   header, h4, .path-preview { display: flex; gap: 12px; align-items: center; color: #313238; }
   header { height: 60px; padding: 0 24px; border-bottom: 1px solid #dcdee5; }
   header span, p { font-size: 13px; color: #979ba5; }
