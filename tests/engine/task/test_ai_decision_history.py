@@ -7,6 +7,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import json
 from datetime import timedelta
 from threading import Lock
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from bamboo_engine import api
 from bamboo_engine.eri import ContextValue, ContextValueType, NodeType
 from django.conf import settings
 from django.utils import timezone
-from pipeline.eri.models import State
+from pipeline.eri.models import Process, State
 from pipeline.eri.runtime import BambooDjangoRuntime
 from requests.exceptions import ReadTimeout
 from rest_framework.test import APIRequestFactory
@@ -57,9 +58,11 @@ def prepare_failure(run, mocker):
     """使用引擎原生强制失败逻辑刷新版本并保留执行输出。"""
     runtime = run.runtime
     mocker.patch.object(runtime, "get_node", return_value=SimpleNamespace(id=run.node, type=NodeType.ServiceActivity))
-    mocker.patch.object(runtime, "get_process_id_with_current_node_id", return_value=1)
-    mocker.patch.object(runtime, "get_process_info")
-    mocker.patch.object(runtime, "kill")
+    # 使用真实进程归属，覆盖引擎在强制失败前的二次校验。
+    root = run.task.instance_id
+    Process.objects.create(
+        current_node_id=run.node, root_pipeline_id=root, pipeline_stack=json.dumps([root]), priority=0
+    )
     mocker.patch("bamboo_engine.engine.Engine.hook_dispatch")
 
 
@@ -356,8 +359,6 @@ def test_force_analysis_guard(running, case):
 
 def test_decision_timing_and_sync(running):
     """模型返回后即停止等待模型，亚秒耗时与引擎等待分别展示。"""
-    from datetime import timedelta
-
     run = running
     attempt = DecisionAttempt.objects.get(pk=run.pk)
     start = attempt.created_at

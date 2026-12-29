@@ -9,6 +9,18 @@ module.exports = function extendCanvas(source) {
   const before = (anchor, code) => hook(anchor, code + anchor);
   const after = (anchor, code) => hook(anchor, anchor + code);
 
+  // SDK 撤销和重做保留非决策变量，决策输出随节点编辑一起回滚。
+  for (const stack of ['r', 'l']) {
+    const anchor = `${stack}.push({ snapshot: n.value, envelope: b.envelope });\n    const S = t?.preserveMetaOnUndoRedo ? { ...b.snapshot, meta: n.value.meta }`;
+    hook(anchor, anchor.replace('meta: n.value.meta', 'meta: decision.historyMeta(n.value, b)'));
+  }
+  // 复用 SDK 的单个轮询定时器、可见性和终态判断。
+  before('function D(P) {\n    w(P) && (A(), !(p?.hidden || e9(l.value))', 'let started = false; ');
+  hook('g = null, C(P, e.taskId.value);\n    }, d)));',
+    'g = null, C(P, e.taskId.value); }, decision.pollDelay(d, n.value, a.value, started)))); started = false;');
+  hook('async function _() {\n    A(), await C(f, e.taskId.value);',
+    'async function _(action) { started = action === "execute"; A(), await C(f, e.taskId.value);');
+  hook('await e.refreshStates();', 'await e.refreshStates(l);');
   after('gatewayType: t.type,', ' ...t.ai_decision ? { ai_decision: t.ai_decision } : {},');
   before('return n !== "ConvergeGateway" &&', 'if (a.ai_decision) i.ai_decision = a.ai_decision; ');
   before('type: "exclusive-gateway",\n      label: y("分支网关")',
@@ -29,6 +41,9 @@ module.exports = function extendCanvas(source) {
     '"exclusive-gateway": { component: A0, getSize: decision.size');
   hook('return (f, m) => (x(), T("div", {\n      class: oe(["bkflow-node bkflow-gateway-node"',
     'return (f, m) => decision.isDecision(n.value) ? Q(Rce) : (x(), T("div", { class: oe(["bkflow-node bkflow-gateway-node"');
+  // 快捷创建按源节点实际宽度定位，避免将决策卡片按普通网关计算。
+  hook('const Be = Le.size ?? be(Le.type);',
+    'const Be = Le.size ?? (decision.isDecision(Le) ? decision.size(Le) : be(Le.type));');
   // 仅借用 SDK 任务卡片的渲染，网关数据、连线和命令仍由网关组件处理。
   before('!!t.value.payload?.component?.code), l = L(() => String(t.value.id', 'decision.isDecision(t.value) || ');
   before('t.value.label || t.value.payload?.name || ""), i = L(() => t.value.payload?.stageName',

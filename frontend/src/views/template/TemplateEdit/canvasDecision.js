@@ -122,6 +122,53 @@ function emit(root, name, detail) {
   root.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
 }
 
+// 输出以来源字段标识，按原引用一次性替换，避免两个别名互换时互相覆盖。
+function outputChanges(id, previous, constants) {
+  const aliases = new Map();
+  for (const [key, variable] of Object.entries(constants)) {
+    const field = variable.source_info?.[id]?.[0];
+    if (field) aliases.set(field, key);
+  }
+  const changes = new Map();
+  for (const [key, variable] of Object.entries(previous)) {
+    const field = variable.source_info?.[id]?.[0];
+    if (field && aliases.get(field) !== key) changes.set(key, aliases.get(field));
+  }
+  return changes;
+}
+
+function updateReferences(model, changes) {
+  if (!changes.size) return [];
+  function replaceKey(key) {
+    return changes.has(key) ? changes.get(key) : key;
+  }
+  const commands = [];
+  for (const node of Object.values(model.nodes)) {
+    if (!isDecision(node)) continue;
+    const { context } = node.payload.ai_decision;
+    if (!context?.some(key => changes.has(key))) continue;
+    commands.push({
+      type: 'node.set-payload', nodeId: node.id, path: ['ai_decision', 'context'],
+      value: context.map(replaceKey).filter(Boolean),
+    });
+  }
+  return commands;
+}
+
+// SDK 默认保留当前全局变量。撤销/重做仅恢复本次编辑所属的决策输出。
+export function historyMeta(current, { snapshot, envelope }) {
+  const id = envelope.decisionOutputNode;
+  if (!id) return current.meta;
+  const variables = { ...current.meta?.variables };
+  for (const [key, variable] of Object.entries(variables)) {
+    if (variable.source_info?.[id]) delete variables[key];
+  }
+  for (const [key, variable] of Object.entries(snapshot.meta?.variables || {})) {
+    if (variable.source_info?.[id] && !variables[key]) variables[key] = variable;
+  }
+  return { ...current.meta, variables };
+}
+
 export function edit(root, editor, node, editable, serialize, generate) {
   const model = editor.flowModel.value;
   const tree = serialize(model);
@@ -131,11 +178,14 @@ export function edit(root, editor, node, editable, serialize, generate) {
     save(gate, constants) {
       if (!editable || editor.flowModel.value !== model || !root.isConnected) return false;
       const payload = { ...node.payload, name: gate.name, ai_decision: gate.ai_decision };
+      const changes = outputChanges(id, tree.constants || {}, constants);
       const result = editor.executeCommand({
+        decisionOutputNode: id,
         id: generate(), source: 'user:panel', label: gate.name, timestamp: Date.now(),
         commands: [
           { type: 'node.update', nodeId: id, patch: { label: gate.name } },
           { type: 'node.set-payload', nodeId: id, path: [], value: JSON.parse(JSON.stringify(payload)) },
+          ...updateReferences(model, changes),
           { type: 'model.set-meta', path: ['variables'], value: JSON.parse(JSON.stringify(constants)) },
         ],
       });
@@ -170,4 +220,9 @@ export function executionPlugin(plugin, states, pipeline, decorateTarget, comput
 
 export function inspect(root, id, pipeline, refresh) {
   emit(root, 'bkflow-decision-inspect', { id, pipeline: JSON.parse(JSON.stringify(pipeline)), refresh });
+}
+
+export function pollDelay(interval, states, pipeline, started) {
+  if (started && Object.values(pipeline?.gateways || {}).some(gate => gate.ai_decision)) return 250;
+  return Object.values(states).some(step => step.ai_decision?.phase === 'analyzing') ? 500 : interval;
 }

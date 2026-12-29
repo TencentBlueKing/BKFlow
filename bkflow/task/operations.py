@@ -801,13 +801,6 @@ class TaskNodeOperation:
                 return OperationResult(result=False, message=str(error))
         api_result = bamboo_engine_api.get_data(runtime=self.runtime, node_id=self.node_id)
         if not api_result.result:
-            # Exclusive gateways have no activity data. Preserve normal activity errors and input handling.
-            if isinstance(api_result.exc, bamboo_engine_exceptions.NotFoundError) and not (
-                kwargs.get("inputs") or kwargs.get("loop")
-            ):
-                gate = (self.task_instance.execution_data or {}).get("gateways", {}).get(self.node_id, {})
-                if gate.get("type") == "ExclusiveGateway":
-                    return bamboo_engine_api.retry_node(runtime=self.runtime, node_id=self.node_id)
             return api_result
         loop_retry = kwargs.get("loop", False)
         return bamboo_engine_api.retry_node(

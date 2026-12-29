@@ -213,6 +213,7 @@ class TestTaskNodeOperation:
         assert result.result is True
 
     def test_retry_ordinary_gateway_without_activity_data(self, mocker):
+        """普通网关仍返回原有引擎错误，不进入决策重试。"""
         from bamboo_engine.exceptions import NotFoundError
 
         from tests.decision_canvas import canvas
@@ -229,12 +230,11 @@ class TestTaskNodeOperation:
         )
         retry = mocker.patch("bamboo_engine.api.retry_node", return_value=EngineAPIResult(result=True, message="ok"))
         op = TaskNodeOperation(task, gate)
-        assert op.retry(operator="test_operator").result
-        retry.assert_called_once_with(runtime=op.runtime, node_id=gate)
+        assert not op.retry(operator="test_operator").result
         assert not op.retry(operator="test_operator", inputs={"x": 1}).result
         activity = next(iter(task.execution_data["activities"]))
         assert not TaskNodeOperation(task, activity).retry(operator="test_operator").result
-        retry.assert_called_once()
+        retry.assert_not_called()
 
     def test_skip_node(self, mocker):
         """测试跳过节点"""
