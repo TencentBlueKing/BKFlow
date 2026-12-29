@@ -2,11 +2,11 @@ const assert = require('assert');
 const load = require('./helpers/loadSourceModule')();
 const { updateDecisionPath } = load('components/canvas/ProcessCanvas/decisionPath.js');
 
-function edge(id, source, target) {
+function edge(id, source) {
   return {
     id,
     getSourceCellId: () => source,
-    getTargetCellId: () => target,
+    line: { stroke: id, strokeWidth: 2 },
     attr(value) {
       if (typeof value === 'string') return this.root?.['data-decision-hit'];
       Object.assign(this, value);
@@ -14,37 +14,37 @@ function edge(id, source, target) {
   };
 }
 
-const start = edge('in', 'start', 'ai');
-const selected = edge('memory', 'ai', 'task');
-const other = edge('disk', 'ai', 'unused');
-const exit = edge('out', 'task', 'end');
-const graph = { getEdges: () => [start, selected, other, exit] };
+const start = edge('in', 'start');
+const selected = edge('memory', 'ai');
+const other = edge('disk', 'ai');
+const exit = edge('out', 'task');
+const ordinary = edge('branch', 'gateway');
+const edges = [start, selected, other, exit, ordinary];
+const graph = { getEdges: () => edges };
 const info = { phase: 'routing', proposed_branch: 'memory', selected_flow_ids: ['memory'] };
 const nodes = {
   start: { state: 'FINISHED' },
   ai: { state: 'FINISHED', ai_decision: info },
-  task: { state: 'FAILED' },
-  unused: { state: 'CREATED' },
-  end: { state: 'CREATED' },
+  task: { state: 'FINISHED' },
+  gateway: { state: 'FINISHED' },
 };
-const refresh = () => updateDecisionPath(graph, nodes, { ai: { ai_decision: {} } });
+function refresh() {
+  updateDecisionPath(graph, nodes, { ai: { ai_decision: {} }, gateway: { type: 'ExclusiveGateway' } });
+  for (const item of edges) {
+    assert.deepStrictEqual(item.line, { stroke: item.id, strokeWidth: 2 });
+  }
+  for (const item of [start, exit, ordinary]) assert.strictEqual(item.root, undefined);
+}
 refresh();
-assert.strictEqual(start.line.stroke, '#13a67c');
-assert.strictEqual(selected.line.stroke, '#a9adb6');
+assert.strictEqual(selected.root['data-decision-hit'], 'false');
 info.phase = 'routed';
 refresh();
 assert.strictEqual(selected.root['data-decision-hit'], 'true');
-assert.strictEqual(nodes.task.state, 'FAILED');
-assert.strictEqual(exit.line.stroke, '#a9adb6');
-nodes.task.state = 'FINISHED';
-refresh();
-assert.strictEqual(exit.line.stroke, '#a9adb6');
-nodes.end.state = 'FINISHED';
+assert.strictEqual(other.root['data-decision-hit'], 'false');
 info.selected_flow_ids = ['disk'];
 refresh();
-assert.strictEqual(exit.line.stroke, '#13a67c');
 assert.strictEqual(selected.root['data-decision-hit'], 'false');
-assert.strictEqual(other.line.stroke, '#13a67c');
+assert.strictEqual(other.root['data-decision-hit'], 'true');
 nodes.ai.state = 'RUNNING';
 refresh();
-assert.strictEqual(other.line.stroke, '#a9adb6');
+assert.strictEqual(other.root['data-decision-hit'], 'false');

@@ -2765,9 +2765,12 @@
       }
     }
     ::v-deep [data-decision-hit="true"] .branch-condition {
-      background: #dcf7ed;
-      border-color: #72cbb0;
-      color: #00876a;
+      background: #effaf0;
+      border-color: #9adc9e;
+      color: #28753b;
+      &:hover {
+        border-color: #3a84ff;
+      }
     }
     ::v-deep .custom-snap-line {
       .x6-widget-snapline-vertical,
