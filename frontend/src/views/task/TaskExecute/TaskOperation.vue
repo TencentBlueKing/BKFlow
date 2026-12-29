@@ -1370,7 +1370,7 @@
             error_ignored: currentNode.error_ignored,
             error_ignorable: errorIgnorable,
             auto_retry: autoRetry,
-            ready: hasDecision && ['CREATED', 'READY'].includes(currentNode.state),
+            ready: !!(gateways[id] || {}).ai_decision && ['CREATED', 'READY'].includes(currentNode.state),
             task_state: this.state, // 任务状态
           };
 
