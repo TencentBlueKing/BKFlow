@@ -2,7 +2,7 @@
   <div class="my-plugin">
     <table-operate
       ref="tableOperate"
-      :placeholder="$t('搜索插件名称、code、授权状态、管理员、授权状态修改人')"
+      :placeholder="authorizationEnabled ? $t('搜索插件名称、code、授权状态、管理员、授权状态修改人') : $t('搜索插件名称、code、管理员')"
       :search-list="searchList"
       @updateSearchValue="searchValue = $event"
       @changeRequest="handleSearchSelectChange" />
@@ -52,6 +52,7 @@
         </template>
       </bk-table-column>
       <bk-table-column
+        v-if="authorizationEnabled"
         :label="$t('操作')"
         fixed="right"
         width="250">
@@ -78,6 +79,7 @@
       </div>
     </bk-table>
     <RangEditDialog
+      v-if="authorizationEnabled"
       :is-show="editDialogShow"
       :row="selectedRow"
       @close="handleDialogClose" />
@@ -175,11 +177,14 @@
     mixins: [tableCommon],
     props: {},
     data() {
+      const authorizationEnabled = window.ENABLE_BK_PLUGIN_AUTHORIZATION === true;
+      const visible = field => authorizationEnabled || ['name', 'code', 'managers'].includes(field.id);
       return {
-        tableFields: TABLE_FIELDS,
+        authorizationEnabled,
+        tableFields: TABLE_FIELDS.filter(visible),
         listLoading: false,
         pluginList: [],
-        searchList: SEARCH_LIST,
+        searchList: SEARCH_LIST.filter(visible),
         pageType: 'pluginList', // 页面类型，在mixins中分页表格头显示使用
         editDialogShow: false,
         selectedRow: {},

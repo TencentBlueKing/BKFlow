@@ -34,11 +34,15 @@ axios.interceptors.request.use(
 axios.interceptors.response.use(
   (response) => {
     if (Object.prototype.hasOwnProperty.call(response.data, 'result') && !response.data.result) {
+      // 空间管理员权限不足：权限引导弹窗
+      if (response.data.code === 'space_permission_denied') {
+        bus.$emit('showErrorModal', 407);
+      }
       const formatted = formatBusinessError(response);
       const info = formatted === null
         ? null
         : {
-          message: response.data,
+          message: response.data.message || response.data,
           traceId: response.headers['bkflow-engine-trace-id'],
           errorSource: 'result',
           ...(formatted || {}),
@@ -57,6 +61,13 @@ axios.interceptors.response.use(
     }
 
     const { response } = error;
+    // 代理失败 / 断网等无 HTTP response 时，避免后续读 response.data 抛错且无提示
+    if (!response) {
+      bus.$emit('showErrMessage', {
+        message: error.message || i18n.t('接口请求失败'),
+      });
+      return Promise.reject(error);
+    }
     const formatted = formatBusinessError(response);
     if (formatted !== undefined) {
       response.businessErrorHandled = true;
@@ -68,10 +79,10 @@ axios.interceptors.response.use(
       }
       return Promise.reject(response);
     }
-    if (response.data.message) {
+    if (response.data && response.data.message) {
       response.data.msg = response.data.message;
     }
-    if (response.data.responseText) {
+    if (response.data && response.data.responseText) {
       response.data.msg = response.data.responseText;
     }
 

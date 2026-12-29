@@ -29,6 +29,7 @@
           alt="error-pic">
       </div>
       <ErrorCode403 v-if="code === 403" />
+      <ErrorCode407 v-if="code === 407" />
       <ErrorCode500
         v-if="code === 500"
         :response-text="responseText" />
@@ -42,11 +43,13 @@
 <script>
   import expre500Url from '@/assets/images/expre_500.png';
   import ErrorCode403 from './ErrorCode403.vue';
+  import ErrorCode407 from './ErrorCode407.vue';
   import ErrorCode500 from './ErrorCode500.vue';
   export default {
     name: 'ErrorCodeModal',
     components: {
       ErrorCode403,
+      ErrorCode407,
       ErrorCode500,
     },
     data() {

@@ -19,10 +19,16 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 import os
-from base64 import urlsafe_b64encode
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from hashlib import sha256
 
 from bkflow.contrib.diagnostics.config import resolve_switches
+
+# KMS 由启动入口加载，旧版平台的敏感变量也要在读取配置前还原。
+if os.getenv("BKPAAS_ENCRYPTED_ENV_KEYS") and os.getenv("BKPAAS_KMS_ENABLED", "").lower() != "true":
+    from blueapps.contrib.encrypt import decrypt_encrypted_environment
+
+    decrypt_encrypted_environment()
 
 _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -35,7 +41,6 @@ def _env_bool(name, default=False):
 
 ENGINE_ADMIN_CROSS_SPACE_COMPAT = _env_bool("ENGINE_ADMIN_CROSS_SPACE_COMPAT", True)
 BKFLOW_NO_LIMIT_MAX = int(os.getenv("BKFLOW_NO_LIMIT_MAX", 10000))
-ALLOW_LEGACY_DEPLOY_SECRETS = _env_bool("BKFLOW_ALLOW_LEGACY_DEPLOY_SECRETS", False)
 
 
 def _is_prod_or_stag():
@@ -103,14 +108,6 @@ APP_INTERNAL_VALIDATION_SKIP = _env_bool("APP_INTERNAL_VALIDATION_SKIP", False)
 APP_INTERNAL_TOKEN = os.getenv("APP_INTERNAL_TOKEN", "")
 # 任务模块调用 Interface 模块的 token
 INTERFACE_APP_INTERNAL_TOKEN = os.getenv("INTERFACE_APP_INTERNAL_TOKEN", "")
-if ALLOW_LEGACY_DEPLOY_SECRETS:
-    # 一次性升级过渡：沿用历史默认 token，避免存量 PaaS 未显式声明时模块调用中断。
-    if not APP_INTERNAL_TOKEN:
-        APP_INTERNAL_TOKEN = (
-            "a35230d7a282485dba66a867e07d8125" if BKFLOW_MODULE_TYPE == "engine" else "df1da1fc5b134858b0743838d7db256b"
-        )
-    if not INTERFACE_APP_INTERNAL_TOKEN:
-        INTERFACE_APP_INTERNAL_TOKEN = "df1da1fc5b134858b0743838d7db256b"
 # 任务模块调用 Interface 模块的 url
 INTERFACE_APP_URL = os.getenv("INTERFACE_APP_URL", "")
 # TOKEN保留时间，默认半天
@@ -155,21 +152,20 @@ _OPEN_PLUGIN_CALLBACK_TOKEN_TTL = os.getenv("BKAPP_OPEN_PLUGIN_CALLBACK_TOKEN_TT
 OPEN_PLUGIN_CALLBACK_TOKEN_TTL = int(_OPEN_PLUGIN_CALLBACK_TOKEN_TTL) if _OPEN_PLUGIN_CALLBACK_TOKEN_TTL else None
 OPEN_PLUGIN_CALLBACK_REF_CLEAN_CRONTAB = os.getenv("BKAPP_OPEN_PLUGIN_CALLBACK_REF_CLEAN_CRONTAB", "0 * * * *")
 
-_KNOWN_CALLBACK_KEYS = {
-    "jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY=",
-}
-
 
 def _resolve_callback_key():
-    """生产/预发布必须显式配置并轮换回调密钥；开发和测试从应用密钥派生。"""
+    """生产/预发布必须显式配置回调密钥；开发和测试从应用密钥派生。"""
     key = os.getenv("BKFLOW_DEFAULT_CALLBACK_KEY", "").strip()
     if key:
-        if _is_prod_or_stag() and key in _KNOWN_CALLBACK_KEYS and not ALLOW_LEGACY_DEPLOY_SECRETS:
-            raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must be rotated outside local development")
+        if _is_prod_or_stag():
+            try:
+                raw_key = urlsafe_b64decode(key)
+            except ValueError:
+                raw_key = b""
+            if len(raw_key) != 32:
+                raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY must decode to 32 bytes")
         return key.encode("utf-8")
     if _is_prod_or_stag():
-        if ALLOW_LEGACY_DEPLOY_SECRETS:
-            return b"jbSH1_3PFsM8WRZZpUXJPhlJuvuA44A7Ov0nPhFk5ZY="
         raise RuntimeError("BKFLOW_DEFAULT_CALLBACK_KEY is required in production/staging")
     seed = os.getenv("BKPAAS_APP_SECRET") or "bkflow-dev-callback-key"
     return urlsafe_b64encode(sha256(seed.encode("utf-8")).digest())
@@ -178,45 +174,8 @@ def _resolve_callback_key():
 CALLBACK_KEY = _resolve_callback_key()
 
 
-# 启动时校验关键敏感变量
-def _validate_critical_env_vars():
-    """校验关键环境变量是否已配置，防止运行时错误"""
-    known_internal_token_defaults = {
-        "df1da1fc5b134858b0743838d7db256b",
-        "a35230d7a282485dba66a867e07d8125",
-    }
-    critical_vars = {
-        "APP_INTERNAL_TOKEN": APP_INTERNAL_TOKEN,
-        "BKFLOW_DEFAULT_CALLBACK_KEY": CALLBACK_KEY,
-    }
-
-    missing_vars = [name for name, value in critical_vars.items() if not value]
-    default_vars = [
-        name
-        for name, value in critical_vars.items()
-        if name == "APP_INTERNAL_TOKEN" and value in known_internal_token_defaults
-    ]
-
-    environment = os.getenv("BKPAAS_ENVIRONMENT") or os.getenv("BK_ENV", "development")
-    is_prod_or_stag = environment.lower() in ("prod", "stag", "production", "testing")
-
-    if (missing_vars or (is_prod_or_stag and default_vars)) and not ALLOW_LEGACY_DEPLOY_SECRETS:
-        import sys
-
-        error_msg = (
-            f"Critical environment variables are missing or empty: {', '.join(missing_vars)}\n"
-            f"Critical environment variables still use repository defaults: {', '.join(default_vars)}\n"
-            f"These variables are required for internal service communication and callbacks.\n"
-            f"If KMS is enabled, ensure these variables are marked as 'sensitive' in the platform.\n"
-            f"If KMS is not enabled, set them in app_desc.yaml or environment configuration."
-        )
-        print(f"ERROR: {error_msg}", file=sys.stderr)
-        if is_prod_or_stag:
-            raise RuntimeError(error_msg)
-
-
-# 执行校验
-_validate_critical_env_vars()
+if _is_prod_or_stag() and not APP_INTERNAL_TOKEN.strip():
+    raise RuntimeError("APP_INTERNAL_TOKEN is required in production/staging")
 
 
 BK_PAAS_ESB_HOST = os.getenv("BK_COMPONENT_API_URL", "")

@@ -1,4 +1,7 @@
 import i18n from '@/config/i18n/index.js';
+// 待插件目录后端合入并完成初始化后再开放空间插件管理。
+export const PLUGIN_CATALOG_ENABLED = false;
+
 // 运营统计菜单项
 const STATISTICS_MENU = {
   name: i18n.t('运营统计'),
@@ -49,6 +52,12 @@ export const SPACE_LIST = [
     disabled: false,
   },
   {
+    name: i18n.t('插件管理'),
+    icon: 'common-icon-module',
+    id: 'pluginManage',
+    disabled: false,
+  },
+  {
     name: i18n.t('凭证管理'),
     icon: 'common-icon-credential',
     id: 'credential',
@@ -61,7 +70,7 @@ export const SPACE_LIST = [
     id: 'labelManage',
     disabled: false,
   },
-];
+].filter(item => PLUGIN_CATALOG_ENABLED || item.id !== 'pluginManage');
 
 export const MODULES_LIST = [
   {

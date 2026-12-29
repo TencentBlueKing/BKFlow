@@ -3,9 +3,9 @@
     :is-show="isShow"
     :width="960"
     :title="detail.id ? $t('编辑凭证') : $t('新建凭证')"
-    :quick-close="true"
-    ext-cls="credential-slider"
-    @update:isShow="handleCancel">
+    :quick-close="!confirmLoading"
+    :before-close="handleBeforeClose"
+    ext-cls="credential-slider">
     <div
       slot="content"
       class="credential-slider-content">
@@ -242,6 +242,8 @@ export default {
       CREDENTIAL_OPEN_SCOPE_LIST,
       confirmLoading: false,
       showViewer: false,
+      // 打开侧滑初始化后的基线，用于判断是否有未保存修改
+      baseline: null,
       formData: {
         name: '',
         desc: '',
@@ -411,8 +413,26 @@ export default {
 
       return '';
     },
+    isDirty() {
+      if (!this.baseline) return false;
+      return JSON.stringify(this.toComparable())
+        !== JSON.stringify(this.baseline);
+    },
   },
   watch: {
+    isShow(val) {
+      if (!val) {
+        this.baseline = null;
+        return;
+      }
+      // 新建：打开时重置并记录基线；编辑：等详情拉取后记录
+      if (!this.detail || !this.detail.id) {
+        this.resetFormData();
+        this.$nextTick(() => {
+          this.baseline = this.toComparable();
+        });
+      }
+    },
     detail: {
       handler(rowData) {
         if (Object.keys(rowData).length) {
@@ -426,6 +446,7 @@ export default {
     ...mapActions('credentialConfig', ['getCredential', 'createCredential', 'updateCredential']),
     // 获取凭证详情
     async getCredentialDetail(id) {
+      this.baseline = null;
       const res = await this.getCredential({
         id,
         space_id: this.spaceId,
@@ -449,6 +470,78 @@ export default {
           }
         });
       }
+      this.$nextTick(() => {
+        this.baseline = this.toComparable();
+      });
+    },
+    // 表单可比快照
+    toComparable() {
+      const contentRef = this.$refs.credentialContentTableRef;
+      const scopeRef = this.$refs.credentialScopeTableRef;
+      return {
+        formData: cloneDeepWith(this.formData),
+        customContentList: cloneDeepWith(
+          (contentRef && contentRef.credentialList) || this.customContentList || [],
+        ),
+        scopes: cloneDeepWith(
+          (scopeRef && scopeRef.credentialList) || this.formData.scopes || [],
+        ),
+      };
+    },
+    resetFormData() {
+      this.formData = {
+        name: '',
+        type: 'BK_APP',
+        desc: '',
+        scope_level: 'part',
+        scopes: [],
+        content: {
+          bk_app_code: '',
+          bk_app_secret: '',
+          access_token: '',
+          username: '',
+          password: '',
+        },
+      };
+      this.customContentList = [];
+    },
+    handleBeforeClose() {
+      if (this.confirmLoading) return false;
+      if (!this.isDirty) {
+        this.closeSlider();
+        return true;
+      }
+      this.confirmLeave(() => this.closeSlider());
+      return false;
+    },
+    confirmLeave(onConfirm) {
+      let resolved = false;
+      const resolve = (leave) => {
+        if (resolved) return;
+        resolved = true;
+        if (leave && typeof onConfirm === 'function') onConfirm();
+      };
+      this.$bkInfo({
+        title: this.$t('确定离开当前页面？'),
+        subTitle: this.$t('离开后未保存的修改将丢失'),
+        maskClose: false,
+        width: 450,
+        confirmFn: () => resolve(true),
+        cancelFn: () => resolve(false),
+        closeFn: () => resolve(false),
+      });
+    },
+    closeSlider() {
+      this.resetFormData();
+      // 关闭时清空凭证内容表格、作用域表格内参数校验
+      const customRef = this.$refs.credentialContentTableRef;
+      const scopeRef = this.$refs.credentialScopeTableRef;
+      customRef?.clearValidate();
+      customRef?.setCredentialField(this.contentTableFields);
+      scopeRef?.clearValidate();
+      scopeRef?.setCredentialField(this.scopeTableFields);
+      this.baseline = null;
+      this.$emit('cancel');
     },
     // 校验是否存在重复凭证内容key
     getCredentialContent(list) {
@@ -482,29 +575,7 @@ export default {
       this.showViewer = true;
     },
     handleCancel() {
-      this.formData = Object.assign({}, {
-        name: '',
-        type: 'BK_APP',
-        desc: '',
-        scope_level: 'part',
-        scopes: [],
-        content: {
-          bk_app_code: '',
-          bk_app_secret: '',
-          access_token: '',
-          username: '',
-          password: '',
-        },
-      });
-      this.customContentList = [];
-      // 关闭时清空凭证内容表格、作用域表格内参数校验
-      const customRef = this.$refs.credentialContentTableRef;
-      const scopeRef = this.$refs.credentialScopeTableRef;
-      customRef?.clearValidate();
-      customRef?.setCredentialField(this.contentTableFields);
-      scopeRef?.clearValidate();
-      scopeRef?.setCredentialField(this.scopeTableFields);
-      this.$emit('cancel');
+      this.handleBeforeClose();
     },
     async handleConfirm() {
       try {
@@ -549,7 +620,7 @@ export default {
               message: this.$t(params.id ? '修改成功！' : '新增成功！'),
               theme: 'success',
             });
-            this.handleCancel();
+            this.closeSlider();
             this.$emit('confirm', !params.id);
           }
         }

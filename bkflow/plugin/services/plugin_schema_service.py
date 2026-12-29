@@ -26,9 +26,8 @@ from django.core.cache import cache
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.component_framework.models import ComponentModel
 
-from bkflow.bk_plugin.models import AuthStatus, BKPlugin, BKPluginAuthorization
+from bkflow.bk_plugin.models import BKPlugin, BKPluginAuthorization
 from bkflow.bk_plugin.tenant import get_plugin_tenant_id
-from bkflow.constants import ALL_SPACE
 from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
 from bkflow.plugin.models import (
     OPEN_PLUGIN_WRAPPER_VERSION,
@@ -43,7 +42,11 @@ from bkflow.plugin.services.uniform_api_meta import (
 )
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
 from bkflow.plugin_catalog.constants import WRAPPER_CODES
-from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType, SpacePluginCatalogEntry
+from bkflow.plugin_catalog.models import (
+    PluginCatalogStatus,
+    PluginType,
+    SpacePluginCatalogEntry,
+)
 from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.space.configs import (
@@ -106,9 +109,7 @@ class PluginSchemaService:
         for plugin_type, source_key, plugin_code in entries:
             if plugin_type == PluginType.API and source_key:
                 if source_key not in legacy_key_map:
-                    legacy_key_map[source_key] = SourceGroupService.to_legacy_source_key(
-                        self.space_id, source_key
-                    )
+                    legacy_key_map[source_key] = SourceGroupService.to_legacy_source_key(self.space_id, source_key)
                 source_key = legacy_key_map[source_key]
             identities.add((plugin_type, source_key, plugin_code))
         return identities
@@ -182,11 +183,7 @@ class PluginSchemaService:
                 logger.exception("查询 %s 类型插件列表失败", ptype)
 
         if visible_identities is not None:
-            all_plugins = [
-                plugin
-                for plugin in all_plugins
-                if self._plugin_identity(plugin) in visible_identities
-            ]
+            all_plugins = [plugin for plugin in all_plugins if self._plugin_identity(plugin) in visible_identities]
 
         if with_detail:
             self._fill_schema_batch(all_plugins)
@@ -320,17 +317,12 @@ class PluginSchemaService:
 
     def _list_remote_plugins(self, keyword=None):
         plugins = BKPlugin.objects.for_space(self.space_id)
-        authorized = BKPluginAuthorization.objects.filter(status=AuthStatus.authorized.value)
-        auth_map = {a.code: a.white_list for a in authorized}
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+            codes = BKPluginAuthorization.objects.get_codes_by_space_id(str(self.space_id))
+            plugins = plugins.filter(code__in=codes)
 
         results = []
         for plugin in plugins:
-            white_list = auth_map.get(plugin.code)
-            if white_list is None:
-                continue
-            if ALL_SPACE not in white_list and str(self.space_id) not in white_list:
-                continue
-
             info = {
                 "code": plugin.code,
                 "name": plugin.name,

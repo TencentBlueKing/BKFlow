@@ -4,6 +4,7 @@
 
 import Vue from 'vue';
 import VueRouter from 'vue-router';
+import { PLUGIN_CATALOG_ENABLED } from '@/constants/route.js';
 
 const NotFound = () => import('@/components/common/modal/ErrorCode404.vue');
 const Home = () => import('@/components/common/modal/home.vue');
@@ -19,6 +20,7 @@ const EngineAdmin = () => import('@/views/admin/index.vue');
 const SpaceAdmin = () => import('@/views/admin/Space/index.vue');
 const SyStemAdmin = () => import('@/views/admin/System/index.vue');
 const PluginAdmin = () => import('@/views/admin/Plugin/index.vue');
+const CategoryManage = () => import('@/views/admin/Space/PluginManage/CategoryManage/index.vue');
 const DecisionEdit = () => import('@/views/admin/Space/DecisionTable/components/DecisionEdit.vue');
 
 Vue.use(VueRouter);
@@ -121,6 +123,14 @@ const routes = [
         pathToRegexpOptions: { strict: true },
         meta: { admin: true },
       },
+      {
+        // 目录批量管理独立页（插件管理侧栏「目录批量管理」入口）
+        path: 'categoryManage/',
+        name: 'categoryManage',
+        component: CategoryManage,
+        pathToRegexpOptions: { strict: true },
+        meta: { admin: true },
+      },
     ],
   },
   {
@@ -147,6 +157,16 @@ const router = new VueRouter({
   base: window.SITE_URL,
   mode: 'history',
   routes,
+});
+
+// 兼容旧收藏链接和同一空间内仅切换 activeTab 的导航。
+router.beforeEach((to, from, next) => {
+  const isPluginTab = to.name === 'spaceAdmin' && to.query.activeTab === 'pluginManage';
+  if (!PLUGIN_CATALOG_ENABLED && (isPluginTab || to.name === 'categoryManage')) {
+    next({ name: 'spaceAdmin', query: { ...to.query, activeTab: 'config' }, replace: true });
+    return;
+  }
+  next();
 });
 
 export default router;

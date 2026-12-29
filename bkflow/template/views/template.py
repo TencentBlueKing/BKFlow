@@ -98,6 +98,7 @@ from bkflow.template.serializers.template import (
     PreviewTaskTreeSerializer,
     TemplateBatchDeleteSerializer,
     TemplateCopySerializer,
+    TemplateDetailSerializer,
     TemplateMockDataBatchCreateSerializer,
     TemplateMockDataListSerializer,
     TemplateMockDataQuerySerializer,
@@ -112,6 +113,7 @@ from bkflow.template.serializers.template import (
     TemplateUpdateLabelSerializer,
     WebhookConfigQuerySerializer,
 )
+from bkflow.template.tenant import get_deleted_subprocess_ids
 from bkflow.template.utils import analysis_pipeline_constants_ref
 from bkflow.utils.mixins import BKFLOWCommonMixin, BKFLOWNoMaxLimitPagination
 from bkflow.utils.permissions import AdminPermission, AppInternalPermission
@@ -224,6 +226,35 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
             TemplateLabelRelation.objects.set_labels(template.id, label_ids)
 
         return Response({"result": True, "data": template.to_json()})
+
+    @action(methods=["POST"], detail=True)
+    def clone(self, request, pk=None):
+        """在源流程所属范围内创建副本，保存编辑后的画布，不复制触发器和回调。"""
+        source = self.get_object()
+        if str(request.data.get("space_id")) != str(source.space_id):
+            raise drf_serializers.ValidationError(_("克隆流程的空间与源流程不一致"))
+
+        data = {
+            "name": request.data.get("name"),
+            "desc": request.data.get("desc", source.desc),
+            "pipeline_tree": request.data.get("pipeline_tree"),
+            "labels": request.data.get("labels", []),
+            "space_id": source.space_id,
+            "scope_type": source.scope_type,
+            "scope_value": source.scope_value,
+            "triggers": [],
+        }
+        serializer = TemplateDetailSerializer(data=data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        serializer.check_plugin_authorization(serializer.validated_data["pipeline_tree"], source.space_id)
+        label_ids = set(serializer.validated_data["labels"])
+        if Label.objects.filter(id__in=label_ids, space_id__in=[-1, source.space_id]).count() != len(label_ids):
+            raise drf_serializers.ValidationError(_("标签不存在或不属于当前空间"))
+
+        with transaction.atomic():
+            self.perform_create(serializer)
+            TemplateLabelRelation.objects.set_labels(serializer.instance.id, label_ids)
+            return Response(serializer.data)
 
     def update(self, request, *args, **kwargs):
         return super().update(request, *args, **kwargs)
@@ -536,7 +567,7 @@ class TemplateVersionViewSet(
 
 class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     queryset = Template.objects.filter(is_deleted=False)
-    serializer_class = TemplateSerializer
+    serializer_class = TemplateDetailSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_class = TemplateFilterSet
     EDIT_ABOVE_ACTIONS = [
@@ -851,6 +882,7 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         pipeline_tree = replace_subprocess_version(draft_snapshot.data, flow_version_config)
 
         data["pipeline_tree"] = pipeline_tree
+        data["deleted_subprocess_ids"] = get_deleted_subprocess_ids(template_obj.space_id, pipeline_tree)
         return Response(data=data)
 
     @action(methods=["GET"], detail=True, url_path="calculate_version")

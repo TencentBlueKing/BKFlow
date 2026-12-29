@@ -188,6 +188,7 @@ const template = {
     description: '',
     executor_proxy: '',
     template_labels: [],
+    deletedSubprocessIds: [],
     subprocess_info: {
       details: [],
       subproc_has_update: false,
@@ -369,6 +370,7 @@ const template = {
       state.time_out = timeOut;
       state.category = category;
       state.subprocess_info = subprocessInfo;
+      state.deletedSubprocessIds = data.deleted_subprocess_ids || [];
       state.default_flow_type = defaultFlowType;
       state.template_labels = labels;
       state.spaceId = spaceId;
@@ -381,6 +383,9 @@ const template = {
       state.enable_webhook = enableWebhook;
       state.canvas_mode = pipelineData.canvas_mode;
       this.commit('template/setPipelineTree', pipelineData);
+    },
+    addDeletedSubprocessIds(state, ids = []) {
+      state.deletedSubprocessIds = [...new Set([...state.deletedSubprocessIds, ...ids])];
     },
     setProjectBaseInfo(state, data) {
       state.projectBaseInfo = data;
@@ -403,6 +408,7 @@ const template = {
       state.outputs = [];
       state.start_event = startEvent;
       state.template_id = '';
+      state.deletedSubprocessIds = [];
       state.constants = {};
       state.category = 'Default';
       state.notify_type = { success: [], fail: [] };
@@ -426,6 +432,7 @@ const template = {
       state.outputs = [];
       state.start_event = {};
       state.template_id = '';
+      state.deletedSubprocessIds = [];
       state.constants = {};
       state.category = 'Default';
       state.notify_type = { success: [], fail: [] };
@@ -1218,13 +1225,14 @@ const template = {
      * @param {Object} data 模板完整数据
      */
     saveTemplateData({ state }, data) {
-      const { templateId, common, spaceId, version } = data;
+      const { templateId, cloneSourceId, common, spaceId, version } = data;
       const { activities, constants, end_event, flows, gateways, line,
         location, outputs, start_event, notify_receivers, notify_type,
         time_out: timeout, category, description, executor_proxy, template_labels, default_flow_type,
         canvas_mode,
         stage_canvas_data, triggers, webhook_configs, enable_webhook,
       } = state;
+      const labels = Array.isArray(template_labels) ? template_labels.map(label => label.id) : [];
       triggers.forEach((trigger) => {
         if (trigger) {
           if (Object.hasOwn(trigger, 'isNewTrigger')) {
@@ -1282,6 +1290,15 @@ const template = {
         });
       }
       const { name } = state;
+      if (cloneSourceId) {
+        return axios.post(`api/template/admin/${cloneSourceId}/clone/`, {
+          space_id: spaceId,
+          name,
+          desc: description,
+          labels,
+          pipeline_tree: pipelineTree,
+        }).then(response => response.data);
+      }
       const headers = {};
       let url = '';
       if (common) {
@@ -1302,7 +1319,7 @@ const template = {
         timeout,
         description,
         executor_proxy,
-        labels: Array.isArray(template_labels) && template_labels.length > 0 ? template_labels.map(label => label.id) : [],
+        labels,
         default_flow_type,
         pipeline_tree: pipelineTree,
         space_id: spaceId,
@@ -1509,6 +1526,7 @@ const template = {
     },
   },
   getters: {
+    isDeletedSubprocess: state => templateId => state.deletedSubprocessIds.includes(Number(templateId)),
     // 获取所有模板数据
     getLocalTemplateData(state) {
       return tools.deepClone(state);

@@ -20,6 +20,7 @@ to the current version of the project delivered to anyone in the future.
 import logging
 
 import django_filters
+from django.conf import settings
 from django.db.models import Q
 from django.utils.timezone import localtime
 from django_filters.filterset import FilterSet
@@ -29,7 +30,6 @@ from rest_framework import mixins
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-import env
 from bkflow.bk_plugin.models import (
     BKPlugin,
     BKPluginAuthorization,
@@ -75,7 +75,7 @@ class BKPluginFilterSet(FilterSet):
 
     @staticmethod
     def filter_by_space_id(queryset, name, value):
-        if env.ENABLE_BK_PLUGIN_AUTHORIZATION:
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
             authorized_codes = BKPluginAuthorization.objects.get_codes_by_space_id(value)
             queryset = queryset.filter(code__in=authorized_codes)
         return queryset
@@ -184,6 +184,7 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
         （非 ready 空间没有目录条目，不做插件管理相关同步）。
         投递失败只记日志，授权保存本身不受影响，等周期同步兜底。
         """
+
         def _space_ids(white_list):
             return {sid for sid in (white_list or []) if sid and sid != ALL_SPACE}
 
@@ -197,9 +198,7 @@ class BKPluginManagerViewSet(BKPluginTenantMixin, BKFLOWCommonMixin, mixins.List
                 try:
                     sync_bk_plugin_catalog_task.delay(space_id=int(sid), trigger="auth_change")
                 except Exception:
-                    logger.exception(
-                        "[插件目录同步] 蓝鲸授权变更后触发同步失败: code=%s, space_id=%s", code, sid
-                    )
+                    logger.exception("[插件目录同步] 蓝鲸授权变更后触发同步失败: code=%s, space_id=%s", code, sid)
         except Exception:
             logger.exception("[插件目录同步] 蓝鲸授权变更后触发同步异常: code=%s", code)
 

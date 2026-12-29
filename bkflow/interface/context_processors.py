@@ -74,6 +74,7 @@ def bkflow_settings(request):
         f"{settings.BK_APIGW_STAGE_NAME}",
         "BKPAAS_USER_URL": settings.BKPAAS_USER_URL,
         "BK_IAM_SAAS_HOST": settings.BKPAAS_IAM_URL,
+        "ENABLE_BK_PLUGIN_AUTHORIZATION": settings.ENABLE_BK_PLUGIN_AUTHORIZATION,
         "ENABLE_MULTI_TENANT_MODE": settings.ENABLE_MULTI_TENANT_MODE,
         "TIMEZONE": time_zone,
         "DEPLOYMENT_TIMEZONE": settings.TIME_ZONE,
