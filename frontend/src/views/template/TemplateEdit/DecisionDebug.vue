@@ -207,7 +207,9 @@
               :key="b.key">
               <td>{{ b.name }}</td><td>{{ targets[b.key] }}</td>
               <td :class="{ success: matched === b }">
-                {{ matched ? (matched === b ? $t('命中') : $t('未命中')) : '—' }}
+                <span v-if="!matched">—</span>
+                <span v-else-if="matched === b">{{ $t('命中') }}</span>
+                <span v-else>{{ b.key === 'review' ? $t('未使用') : $t('未命中') }}</span>
               </td>
               <td>
                 {{ $t('模拟') }}

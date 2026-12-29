@@ -240,6 +240,11 @@
           <table>
             <thead><tr><th>{{ $t('变量') }}</th><th>{{ $t('来源') }}</th><th>{{ $t('类型') }}</th></tr></thead>
             <tbody>
+              <tr v-if="!choices.length">
+                <td colspan="3">
+                  {{ $t('暂无数据') }}
+                </td>
+              </tr>
               <tr
                 v-for="key in choices"
                 :key="key">
@@ -247,7 +252,7 @@
                   <label><input
                            v-model="picked"
                            type="checkbox"
-                           :disabled="!inputs.includes(key)"
+                           :disabled="!inputs.includes(key) || (picked.length >= 32 && !picked.includes(key))"
                            :value="key">
                     {{ displayName(key) }} <code>{{ key }}</code></label>
                 </td>
@@ -257,7 +262,7 @@
             </tbody>
           </table>
         </div>
-        {{ $t('已选') }} {{ picked.length }}
+        {{ $t('已选') }} {{ picked.length }} / 32
       </div>
     </bk-dialog>
     <decision-debug
