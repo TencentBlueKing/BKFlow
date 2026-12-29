@@ -77,6 +77,7 @@
   import { Selection } from '@antv/x6-plugin-selection';
   import { Clipboard } from '@antv/x6-plugin-clipboard';
 
+  import { updateDecisionPath } from './decisionPath';
   import dom from '@/utils/dom.js';
   import { mapState, mapMutations } from 'vuex';
   import Vue from 'vue';
@@ -1709,6 +1710,12 @@
       },
       // 停止拖动边时校验连线是否生效
       handleValidateEdge({ edge }) {
+        const gate = this.gateways[edge.getSourceCellId()];
+        if ((gate || {}).ai_decision && !gate.outgoing.includes(edge.id)
+          && gate.outgoing.length >= gate.ai_decision.branches.length) {
+          this.$bkMessage({ theme: 'warning', message: this.$t('请先添加决策分支') });
+          return false;
+        }
         // 判断当前连线的id已存在
         let existLineInfo = null;
         const lines = this.lines.filter((item) => {
@@ -1902,6 +1909,11 @@
         const $branchEl = e.target;
         const lineId = $branchEl.dataset.lineid;
         const nodeId = $branchEl.dataset.nodeid;
+        if (this.editable && (this.gateways[nodeId] || {}).ai_decision) {
+          e.stopPropagation();
+          this.onShowNodeConfig(nodeId);
+          return;
+        }
         const branchInfo = this.getBranchConditions(nodeId);
         const { name, evaluate: value, tag, loc } = branchInfo && branchInfo[lineId];
         if ($branchEl.classList.contains('branch-condition')) {
@@ -1981,6 +1993,7 @@
             textDom.style.padding = '0 6px';
             document.body.appendChild(textDom);
             let { width = 0 } = textDom.getBoundingClientRect();
+            if (conditionInfo.decision_key) width = Math.ceil(width) + 2;
             width = width > 60 ? width : 60;
             width = width > 112 ? 112 : width;
             document.body.removeChild(textDom);
@@ -2611,6 +2624,9 @@
         const nodeInstance = this.getNodeInstance(id);
         nodeInstance && nodeInstance.setData(data);
       },
+      updateDecisionPath(nodes, gateways) {
+        updateDecisionPath(this.graph, nodes, gateways);
+      },
       setCanvasPosition(id, pos = 'center') {
         const nodeInstance = this.getNodeInstance(id);
         this.graph.positionCell(nodeInstance, pos);
@@ -2747,6 +2763,11 @@
         background: #f0f1f5;
         border: 1px solid #c4c6cc;
       }
+    }
+    ::v-deep [data-decision-hit="true"] .branch-condition {
+      background: #dcf7ed;
+      border-color: #72cbb0;
+      color: #00876a;
     }
     ::v-deep .custom-snap-line {
       .x6-widget-snapline-vertical,

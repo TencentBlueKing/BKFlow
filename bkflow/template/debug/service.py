@@ -26,6 +26,8 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from bkflow.ai_decision.graph import decisions
+from bkflow.ai_decision.inference import available
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.pipeline_web.parser.format import classify_constants
 from bkflow.space.tenant import ensure_space_tenant
@@ -214,6 +216,9 @@ class DebugService:
         gateway = self.pipeline_tree.get("gateways", {}).get(node_id) or {}
         return gateway.get("type") in DEBUGGABLE_GATEWAY_TYPES
 
+    def _decision(self, node_id):
+        return self.pipeline_tree.get("gateways", {}).get(node_id, {}).get("ai_decision")
+
     def _is_gateway(self, node_id):
         return node_id in self.pipeline_tree.get("gateways", {})
 
@@ -227,6 +232,7 @@ class DebugService:
         for ns in DebugNodeState.objects.filter(debug_context=ctx, node_id__in=current_nodes).order_by("node_id"):
             can_step, missing = self.compute_can_step(ctx, ns.node_id)
             is_gateway = self._is_gateway(ns.node_id)
+            supports_mock = not is_gateway or bool(self._decision(ns.node_id))
             supports_step = not is_gateway or self._is_debuggable_gateway(ns.node_id)
             gateway_result = (ns.outputs or {}) if is_gateway else {}
             node_views.append(
@@ -234,18 +240,18 @@ class DebugService:
                     "node_id": ns.node_id,
                     "node_name": current_nodes[ns.node_id].get("name", ""),
                     "node_type": ns.node_type,
-                    "execution_mode": "real" if is_gateway else ns.execution_mode,
+                    "execution_mode": ns.execution_mode if supports_mock else "real",
                     "supports_step": supports_step,
-                    "supports_mock": not is_gateway,
-                    "mock_result": ns.mock_result if not is_gateway and ns.execution_mode == "mock" else None,
+                    "supports_mock": supports_mock,
+                    "mock_result": ns.mock_result if supports_mock and ns.execution_mode == "mock" else None,
                     "mock_outputs": (
                         ns.mock_outputs
-                        if not is_gateway and ns.execution_mode == "mock" and ns.mock_result == "success"
+                        if supports_mock and ns.execution_mode == "mock" and ns.mock_result == "success"
                         else None
                     ),
                     "mock_error": (
                         ns.mock_error
-                        if not is_gateway and ns.execution_mode == "mock" and ns.mock_result == "fail"
+                        if supports_mock and ns.execution_mode == "mock" and ns.mock_result == "fail"
                         else None
                     ),
                     "status": ns.status,
@@ -266,6 +272,14 @@ class DebugService:
                     "log_ref": ns.log_ref or None,
                     "selected_flow_ids": gateway_result.get("selected_flow_ids", []),
                     "condition_results": gateway_result.get("condition_results", []),
+                    **(
+                        {
+                            "decision": gateway_result["decision"],
+                            "preview_flow_ids": gateway_result.get("preview_flow_ids", []),
+                        }
+                        if "decision" in gateway_result
+                        else {}
+                    ),
                 }
             )
         return {
@@ -357,10 +371,16 @@ class DebugService:
         # 整份 JSON 每轮只写一次，避免随节点数增长产生平方级序列化和数据库写入。
         ctx.save(update_fields=["debug_snapshot"])
 
+    def _gateway_missing(self, node_id, values):
+        spec = self._decision(node_id)
+        if spec:
+            return [{"key": k} for k in spec["context"] if k not in values and k[2:-1] not in values]
+        return gateway_missing_vars(self.pipeline_tree, node_id, values)
+
     def compute_can_step(self, ctx, node_id):
         """判定节点是否可单步：引用的产出型变量须已在 global_vars 有值，否则返回缺失项。"""
         if self._is_debuggable_gateway(node_id):
-            missing = gateway_missing_vars(self.pipeline_tree, node_id, ctx.global_vars or {})
+            missing = self._gateway_missing(node_id, ctx.global_vars or {})
             return (len(missing) == 0), missing
         act = self.pipeline_tree.get("activities", {}).get(node_id)
         if not act:
@@ -564,6 +584,10 @@ class DebugService:
                 outputs[ns.node_id] = ns.mock_outputs or {}
         return {"nodes": nodes, "outputs": outputs, "fail_nodes": fail_nodes, "errors": errors}
 
+    def _require_agent(self):
+        if not available():
+            raise DebugStateError("平台尚未配置 AI 决策，请联系管理员。")
+
     def global_run(self, inputs: dict, operator: str) -> dict:
         """全局调试：抢锁 -> 重置 -> 物化 -> 创建并启动 DEBUG 任务。"""
         # M-3：抢锁前先做幂等的并发预检，避免被拒绝（冲突）的调用提前 sync 改动节点态
@@ -571,6 +595,9 @@ class DebugService:
         if ctx.status != "idle" and not self._reclaim_stale_lock(ctx):
             raise DebugConflictError("模板正在被 {} 调试".format(ctx.locked_by or "其他用户"))
         self.sync_node_states()
+        decision_nodes = decisions(self.pipeline_tree)
+        if decision_nodes and set(decision_nodes) - set(self.materialize_mock_data(ctx)["nodes"]):
+            self._require_agent()
         self._acquire_lock(ctx, operator)
 
         # task_id 在 create 成功后才赋值；失败兜底据此判断是否需要清理孤儿任务
@@ -806,7 +833,40 @@ class DebugService:
                     # 旧实例启动的任务没有名称快照，不能拿当前草稿补造历史。
                     if active:
                         ns.debug_node_name = run_nodes[tpl_node_id].get("name", "")
-            if ns.status in ("finished", "failed"):
+            if run_svc._decision(tpl_node_id):
+                # Project the frozen logical node only. The physical plugin detail can contain raw inputs.
+                info = dict(child.get("ai_decision") or {})
+                info.pop("selected_flow_ids", None)
+                ns.inputs = {}
+                ns.log_ref = {
+                    "instance_id": task_id,
+                    "node_id": runtime_id,
+                    "version": info.get("version") or child.get("version"),
+                }
+                ns.error_detail = {}
+                ns.outputs = {"decision": info, "selected_flow_ids": []}
+                aliases = acts_outputs.get(tpl_node_id, {})
+                for alias in aliases.values():
+                    ctx.global_vars.pop(alias, None)
+                if ns.status == "finished":
+                    gate = run_svc.pipeline_tree["gateways"][tpl_node_id]
+                    hits = [
+                        fid for fid, c in gate["conditions"].items() if c["decision_key"] == info.get("selected_branch")
+                    ]
+                    if info.get("phase") == "routed" and len(hits) == 1:
+                        ns.outputs["selected_flow_ids"] = hits
+                        for key, alias in aliases.items():
+                            if key in info:
+                                ctx.global_vars[alias] = info[key]
+                    else:
+                        ns.status = observed_statuses[-1] = "failed"
+                        info["phase"] = "inconsistent"
+                        info.pop("selected_branch", None)
+                if ns.status == "failed":
+                    message = info.get("error") or "AI 决策失败，请检查分析和选路状态"
+                    ns.error_detail = {"type": "decision", "message": message}
+                    runtime_errors[runtime_id] = message
+            elif ns.status in ("finished", "failed"):
                 detail = client.get_task_node_detail(
                     task_id,
                     runtime_id,
@@ -1110,13 +1170,23 @@ class DebugService:
                 ns = DebugNodeState.objects.get(debug_context=ctx, node_id=node_id)
             except DebugNodeState.DoesNotExist:
                 raise DebugStateError({"detail": "节点不存在", "node_id": node_id})
-            if self._is_gateway(node_id):
+            if self._is_gateway(node_id) and not self._decision(node_id):
                 message = "条件网关不支持 Mock" if self._is_debuggable_gateway(node_id) else "网关节点不支持 Mock"
                 raise DebugStateError(message)
             if enable:
                 ns.execution_mode = "mock"
                 ns.mock_result = mock_result
                 if mock_result == "success":
+                    if self._decision(node_id):
+                        from bkflow.ai_decision.inference import result_for
+
+                        try:
+                            mock_outputs = result_for(
+                                self._decision(node_id), (mock_outputs or {}).get("selected_branch")
+                            )
+                        except ValueError as error:
+                            raise DebugStateError("请选择模拟分支") from error
+                        mock_outputs.pop("route_key")
                     ns.mock_outputs = mock_outputs or {}
                     ns.mock_error = ""
                     ns.save()
@@ -1162,17 +1232,19 @@ class DebugService:
                 )
             raise DebugStateError({"detail": "节点不存在", "node_id": node_id})
         effective_mode = mode or ns.execution_mode
+        if effective_mode == "real" and self._decision(node_id):
+            self._require_agent()
 
         if self._is_gateway(node_id) and not self._is_debuggable_gateway(node_id):
             raise DebugStateError("网关节点不支持单步调试")
         if self._is_debuggable_gateway(node_id):
-            if effective_mode == "mock":
+            if effective_mode == "mock" and not self._decision(node_id):
                 raise DebugStateError("条件网关不支持 Mock")
 
         values = dict(ctx.global_vars or {}) if input_overrides is None else dict(input_overrides)
         can_step, missing = True, []
         if self._is_debuggable_gateway(node_id):
-            missing = gateway_missing_vars(self.pipeline_tree, node_id, values)
+            missing = [] if effective_mode == "mock" else self._gateway_missing(node_id, values)
             can_step = not missing
         elif effective_mode != "mock" and input_overrides is None:
             can_step, missing = self.compute_can_step(ctx, node_id)
@@ -1198,7 +1270,14 @@ class DebugService:
             raise DebugConflictError("模板正在被 {} 调试".format(ctx.locked_by or "其他用户"))
         ctx, ns, effective_mode, values = self._prepare_step_run(ctx, node_id, operator, mode, input_overrides)
         if self._is_debuggable_gateway(node_id):
-            return self._step_run_gateway(ctx, ns, operator, values)
+            return self._step_run_gateway(
+                ctx,
+                ns,
+                operator,
+                values,
+                effective_mode,
+                (mock_outputs or ns.mock_outputs) if mock_result == "success" else {},
+            )
         if effective_mode == "mock":
             try:
                 self._freeze_debug_tree(ctx, operator, node_id, execution_mode="mock")
@@ -1209,11 +1288,52 @@ class DebugService:
                 self._release_lock(ctx, status="idle")
         return self._step_run_real(ctx, ns, operator, values)
 
-    def _step_run_gateway(self, ctx, ns, operator, values):
+    def _evaluate_decision(self, node_id, values, mode, mock, operator):
+        from requests.exceptions import RequestException, Timeout
+
+        from bkflow.ai_decision.graph import bindings, compile_tree
+        from bkflow.ai_decision.inference import (
+            InvalidDecisionResponse,
+            infer,
+            result_for,
+        )
+        from bkflow.utils.ai_client import AiNotConfigured, AiResponseError
+
+        try:
+            tree = compile_tree(self.pipeline_tree)
+            route, gate = next((r, g) for n, r, g in bindings(tree) if n == node_id)
+            spec = gate["ai_decision"]
+            if mode == "mock":
+                output = result_for(spec, mock.get("selected_branch"))
+                output["is_mock"] = True
+            else:
+                context = {k[2:-1]: values[k] if k in values else values[k[2:-1]] for k in spec["context"]}
+                try:
+                    output = infer(spec, context, username=operator)
+                except InvalidDecisionResponse as error:
+                    raise GatewayEvaluationError(str(error)) from error
+                except (Timeout, TimeoutError) as error:
+                    raise GatewayEvaluationError("AI 分析超时，请重新决策") from error
+                except (AiNotConfigured, AiResponseError, RequestException) as error:
+                    raise GatewayEvaluationError("模型调用失败，请检查模型网关和应用配置") from error
+            result = evaluate_gateway(tree, route, {gate["decision_var"]: output.pop("route_key")})
+        except GatewayEvaluationError:
+            raise
+        except Exception as error:
+            raise GatewayEvaluationError("AI 决策失败，请检查分支连线、调试变量和模型配置") from error
+        result["decision"] = output
+        result["preview_flow_ids"] = result["selected_flow_ids"]
+        result["selected_flow_ids"] = []
+        for condition in result["condition_results"]:
+            condition.pop("expression", None)
+            condition.pop("resolved_expression", None)
+        return result
+
+    def _step_run_gateway(self, ctx, ns, operator, values, mode="real", mock=None):
         started_at = time.monotonic()
         try:
-            self._freeze_debug_tree(ctx, operator, ns.node_id, execution_mode="real")
-            ns.execution_mode = "real"
+            self._freeze_debug_tree(ctx, operator, ns.node_id, execution_mode=mode)
+            ns.execution_mode = mode
             ns.status = "running"
             ns.waiting_reason = ""
             ns.inputs = {}
@@ -1223,7 +1343,18 @@ class DebugService:
             ns.last_run_at = timezone.now()
             ns.save()
             try:
-                result = evaluate_gateway(self.pipeline_tree, ns.node_id, values)
+                if self._decision(ns.node_id):
+                    for alias in self._acts_outputs().get(ns.node_id, {}).values():
+                        ctx.global_vars.pop(alias, None)
+                    ctx.save(update_fields=["global_vars"])
+                    result = self._evaluate_decision(ns.node_id, values, mode, mock, operator)
+                    if mode == "mock":
+                        ns.mock_result = "success"
+                        ns.mock_outputs = result["decision"]
+                        ns.mock_error = ""
+                    self._apply_outputs_to_global_vars(ctx, ns.node_id, result["decision"])
+                else:
+                    result = evaluate_gateway(self.pipeline_tree, ns.node_id, values)
                 ns.status = "finished"
                 ns.outputs = result
                 ns.error_detail = {}
@@ -1234,6 +1365,11 @@ class DebugService:
                     "status": "finished",
                     "selected_flow_ids": result["selected_flow_ids"],
                     "condition_results": result["condition_results"],
+                    **(
+                        {"decision": result["decision"], "preview_flow_ids": result["preview_flow_ids"]}
+                        if "decision" in result
+                        else {}
+                    ),
                     "error_detail": None,
                 }
             except GatewayEvaluationError as error:
@@ -1258,7 +1394,7 @@ class DebugService:
             ns.debug_config_hash = executed_config_hash(compute_debug_config_hashes(self.pipeline_tree)[ns.node_id])
             ns.debug_node_name = debug_nodes(self.pipeline_tree)[ns.node_id].get("name", "")
             ns.save()
-            self._capture_debug_snapshot(ctx, operator, ns.node_id, execution_mode="real")
+            self._capture_debug_snapshot(ctx, operator, ns.node_id, execution_mode=mode)
             ctx.last_run_type = "step"
             ctx.save(update_fields=["last_run_type", "last_run_status", "last_error_detail"])
             return response

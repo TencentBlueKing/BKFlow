@@ -13,6 +13,7 @@
   <div class="parameter-details">
     <div class="details-wrapper">
       <NodeTree
+        v-show="!hideNodeTree"
         class="nodeTree"
         :data="curNodeData"
         :node-nav="nodeNav"
@@ -25,7 +26,11 @@
         @onOpenGatewayInfo="onNodeTreeConditionClick"
         @dynamicLoad="handleDynamicLoad"
         @onSelectNode="onSelectNode" />
+      <slot
+        v-if="decisionSelected"
+        name="decision" />
       <div
+        v-else
         v-bkloading="{ isLoading: loading || !location, opacity: 1, zIndex: 100 }"
         :class="['execute-info', { 'loading': loading || !location }]">
         <div class="execute-head">
@@ -278,6 +283,7 @@
       SubStageCanvas,
     },
     props: {
+      hideNodeTree: Boolean,
       adminView: {
         type: Boolean,
         default: false,
@@ -572,7 +578,11 @@
       isShowUnexecutedSubflow() {
         return this.historyInfo.length < 1 && this.isExistInSubCanvas(this.nodeDetailConfig.node_id);
       },
+      decisionSelected() {
+        return !!(this.gateways[this.nodeDetailConfig.node_id] || {}).ai_decision;
+      },
       isActionWrapperVisible() {
+        if (this.decisionSelected) return false;
         const isLatest = this.isInLatestExecuteNum;
         return this.isShowActionWrap && isLatest;
       },
@@ -668,6 +678,10 @@
           if (val.node_id !== undefined && !tools.isDataEqual(val, oldVal)) {
             if (oldVal !== undefined && val.node_id !== oldVal.node_id) {
               this.setNodeDetailActivityPanel('record');
+            }
+            if (this.decisionSelected) {
+              this.cancelTaskStatusTimer();
+              return;
             }
             this.loadNodeInfo();
           }

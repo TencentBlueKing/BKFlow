@@ -33,6 +33,10 @@ module.exports = {
   module: {
     rules: [
       {
+        test: /bkflow-canvas-editor-vue2[\\/]dist[\\/]create-vue3-island-.*\.js$/,
+        loader: path.resolve(__dirname, 'canvas-decision-loader.js'),
+      },
+      {
         test: require.resolve('jquery'),
         loader: 'expose-loader',
         options: {

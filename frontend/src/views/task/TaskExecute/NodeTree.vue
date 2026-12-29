@@ -348,6 +348,14 @@
             </span>
           );
         }
+        if (node.ai_decision) {
+          return (
+            <span>
+              <i class="bkflow-decision-icon" aria-hidden="true" style="display:inline-block;vertical-align:middle;width:16px;height:16px;margin-right:6px;color:#3a84ff" />
+              <span class={isActive} data-node-id={node.id} onClick={e => this.onSelectNode(e, node, 'gateway')}>{node.name || this.$t('AI 决策')}</span>
+            </span>
+          );
+        }
         // 处理特定网关类型的节点渲染
         if (this.gatewayType[node.type] && node.type !== 'SubProcess') {
           return (

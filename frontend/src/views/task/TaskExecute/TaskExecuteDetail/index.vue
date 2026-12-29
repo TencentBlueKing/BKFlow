@@ -1,7 +1,27 @@
 <template>
   <div
     v-bkloading="{ isLoading: pageLoading, zIndex: 100 }"
-    class="task-execute-detail-page">
+    class="task-execute-detail-page"
+    @bkflow-decision-inspect="inspectDecision">
+    <bk-sideslider
+      :is-show.sync="isNodeInfoPanelShow"
+      width="min(720px, 100vw)"
+      :title="$t('节点详情')"
+      :quick-close="true">
+      <DecisionRecord
+        v-if="isNodeInfoPanelShow"
+        slot="content"
+        :key="decisionNode"
+        :gate="decision.pipeline.gateways[decisionNode]"
+        :pipeline="decision.pipeline"
+        :step="decisionStep"
+        :node-config="{ node_id: decisionNode, instance_id: instanceId, root_node: true, subprocess_stack: [] }"
+        :phase="decisionPhaseText(decisionInfo.phase)"
+        :busy="decisionBusy"
+        :can-retry="canOperate && taskState.state !== 'REVOKED'"
+        @force="operateDecision(true)"
+        @retry="operateDecision(false)" />
+    </bk-sideslider>
     <FlowExecuteBridge
       v-if="!pageLoading"
       :task-id="String(instanceId)"
@@ -16,14 +36,19 @@
   import { mapActions, mapMutations } from 'vuex';
   import { FlowExecuteBridge } from '@blueking/bkflow-canvas-editor-vue2/flow-execute';
   import '@blueking/bkflow-canvas-editor-vue2/style';
+  import '../../../template/TemplateEdit/canvasDecision.scss';
+  import DecisionRecord from '../DecisionRecord.vue';
+  import decisionActions from '../decisionActions';
   import * as canvasEditorApi from '../../../template/TemplateEdit/flowEditApi';
   import { getCanvasRoute } from '@/utils/canvasRoute.js';
 
   export default {
     name: 'TaskExecuteDetail',
     components: {
+      DecisionRecord,
       FlowExecuteBridge,
     },
+    mixins: [decisionActions],
     props: {
       showHeader: {
         type: Boolean,
@@ -41,9 +66,23 @@
     data() {
       return {
         pageLoading: false,
+        isNodeInfoPanelShow: false,
+        decision: null,
+        decisionBusy: false,
+        taskState: {},
+        canOperate: false,
       };
     },
     computed: {
+      decisionNode() {
+        return this.decision?.id;
+      },
+      decisionStep() {
+        return this.taskState.children?.[this.decisionNode] || {};
+      },
+      decisionInfo() {
+        return this.decisionStep.ai_decision || {};
+      },
       canvasEditorApiConfig() {
         return {
           scopeData: {
@@ -52,6 +91,16 @@
             space_id: this.spaceId,
           },
           ...canvasEditorApi,
+          getFlowTaskDetail: async (params) => {
+            const detail = await canvasEditorApi.getFlowTaskDetail(params);
+            this.canOperate = !!detail.auth?.includes('OPERATE');
+            return detail;
+          },
+          fetchTaskState: async (params) => {
+            const state = await canvasEditorApi.fetchTaskState(params);
+            this.taskState = state;
+            return state;
+          },
           executeFlowTask: params => canvasEditorApi.executeFlowTask({ task_id: params.task_id, action: 'start' }),
           pauseFlowTask: params => canvasEditorApi.executeFlowTask({ task_id: params.task_id, action: 'pause' }),
           resumeFlowTask: params => canvasEditorApi.executeFlowTask({ task_id: params.task_id, action: 'resume' }),
@@ -75,10 +124,18 @@
     methods: {
       ...mapActions('task/', [
         'getTaskInstanceData',
+        'instanceNodeOperate',
       ]),
       ...mapMutations([
         'setSpaceId',
       ]),
+      inspectDecision({ detail }) {
+        this.decision = detail;
+        this.isNodeInfoPanelShow = true;
+      },
+      refreshDecision() {
+        this.decision.refresh();
+      },
       async setPageTitle() {
         try {
           const data = await this.getTaskInstanceData(this.instanceId);

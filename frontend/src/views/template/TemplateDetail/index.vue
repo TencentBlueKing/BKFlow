@@ -1,7 +1,22 @@
 <template>
   <div
     v-bkloading="{ isLoading: templateDataLoading, zIndex: 100 }"
-    class="template-detail-page">
+    class="template-detail-page"
+    @bkflow-decision-edit="openDecision">
+    <ai-decision-config
+      v-if="decision"
+      :key="decision.id"
+      :gateway="decision.tree.gateways[decision.id]"
+      :available="decisionAvailable"
+      :saved-gateway="savedGateway"
+      :readonly="decision.readonly"
+      :constants="decision.tree.constants"
+      :locations="decision.tree.location"
+      :lines="decision.tree.line"
+      :template-id="templateId"
+      :space-id="spaceId"
+      @close="decision = null"
+      @save="saveDecision" />
     <FlowDetailBridge
       v-if="!templateDataLoading && permissions"
       ref="flowDetailRef"
@@ -23,12 +38,15 @@
   import { FlowDetailBridge } from '@blueking/bkflow-canvas-editor-vue2/flow-detail';
   import '@blueking/bkflow-canvas-editor-vue2/style';
   import { getTaskExecuteRoute } from '@/utils/canvasRoute.js';
+  import '../TemplateEdit/canvasDecision.scss';
+  import AiDecisionConfig from '../TemplateEdit/AiDecisionConfig.vue';
   import * as canvasEditorApi from '../TemplateEdit/flowEditApi';
 
   export default {
     name: 'TemplateDetail',
     components: {
       FlowDetailBridge,
+      AiDecisionConfig,
     },
     props: {
       templateId: {
@@ -38,6 +56,9 @@
     },
     data() {
       return {
+        decision: null,
+        decisionAvailable: false,
+        savedGateway: undefined,
         templateDataLoading: false,
         isEnableVersionManage: false,
         compVersion: '', // 空串表示草稿态（可编辑）
@@ -84,6 +105,18 @@
       ...mapMutations([
         'setSpaceId',
       ]),
+      async openDecision({ detail }) {
+        this.savedGateway = undefined;
+        this.decision = detail;
+        if (detail.readonly) return;
+        const fetch = this.isEnableVersionManage ? canvasEditorApi.fetchFlowDraftDetail : canvasEditorApi.fetchFlowDetail;
+        const saved = await fetch(this.templateId);
+        if (this.decision === detail) this.savedGateway = (saved || {}).pipeline_tree?.gateways?.[detail.id];
+      },
+      saveDecision(gateway, constants) {
+        if (this.decision.save(gateway, constants)) this.decision = null;
+        else this.$bkMessage({ theme: 'warning', message: this.$t('画布已变化，请重新打开节点') });
+      },
       async initData() {
         this.templateDataLoading = true;
         try {
@@ -91,6 +124,7 @@
             templateId: this.templateId,
             common: this.$route.query.common,
           });
+          this.decisionAvailable = !!templateData.ai_decision_available;
           this.spaceId = templateData.space_id;
           this.setSpaceId(templateData.space_id);
           await this.checkoutSpace(templateData.space_id);

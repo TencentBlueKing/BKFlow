@@ -97,7 +97,7 @@
             const id = item;
             let name = '';
             if (key === 'activities') {
-              const act = this.activities[item];
+              const act = this.activities[item] || this.gateways[item];
               name = act ? act.name : item;
             } else if (key === 'conditions') {
               const line = this.lines.find(l => l.id === item);

@@ -87,13 +87,19 @@
     </div>
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
-      :width="960"
+      :width="drawerWidth"
       :quick-close="true"
       :before-close="onBeforeClose"
       @hidden="onHiddenSideslider">
       <div slot="header">
         <div class="header">
           <span>{{ sideSliderTitle }}</span>
+          <bk-button
+            v-if="decisionDrawer"
+            text
+            @click="showDecisionTree = !showDecisionTree">
+            {{ showDecisionTree ? $t('收起节点导航') : $t('节点导航') }}
+          </bk-button>
         </div>
       </div>
       <div
@@ -116,6 +122,7 @@
         <ExecuteInfo
           v-if="nodeInfoType === 'executeInfo' || nodeInfoType === 'viewNodeDetails'"
           ref="executeInfo"
+          :hide-node-tree="decisionDrawer && !showDecisionTree"
           :state="state"
           :node-data="nodeData"
           :node-nav="nodeNav"
@@ -144,7 +151,21 @@
           @onModifyTimeClick="onModifyTimeClick"
           @onTaskNodeResumeClick="onTaskNodeResumeClick"
           @onApprovalClick="onApprovalClick"
-          @onClickTreeNode="onClickTreeNode" />
+          @onClickTreeNode="onClickTreeNode">
+          <DecisionRecord
+            v-if="decisionGate.ai_decision"
+            slot="decision"
+            :key="decisionNode"
+            :gate="decisionGate"
+            :pipeline="pipelineData"
+            :step="(instanceStatus.children || {})[decisionNode] || {}"
+            :node-config="nodeDetailConfig"
+            :phase="decisionPhase"
+            :busy="decisionBusy"
+            :can-retry="hasOperatePerm && state !== 'REVOKED'"
+            @force="operateDecision(true)"
+            @retry="operateDecision(false)" />
+        </ExecuteInfo>
         <RetryNode
           v-if="nodeInfoType === 'retryNode'"
           ref="retryNode"
@@ -244,6 +265,8 @@
   import tools from '@/utils/tools.js';
   import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js';
   import ModifyParams from './ModifyParams.vue';
+  import decisionActions from './decisionActions';
+  import DecisionRecord from './DecisionRecord.vue';
   import ExecuteInfo from './SideDrawerExecuteInfo.vue';
   import RetryNode from './RetryNode.vue';
   import ModifyTime from './ModifyTime.vue';
@@ -300,6 +323,7 @@
   export default {
     name: 'TaskOperation',
     components: {
+      DecisionRecord,
       ModifyParams,
       ExecuteInfo,
       RetryNode,
@@ -317,7 +341,7 @@
       TaskExecuteDetail: () => import('./TaskExecuteDetail/index.vue'),
       WebhookCallback,
     },
-    mixins: [permission, tplPerspective],
+    mixins: [permission, tplPerspective, decisionActions],
     props: {
       spaceId: {
         type: [Number, String],
@@ -404,11 +428,13 @@
         taskId: this.instanceId,
         isNodeInfoPanelShow: false,
         nodeInfoType: '',
+        showDecisionTree: false,
         state: '', // 当前流程状态，画布切换时会更新
         rootState: '', // 根流程状态
         selectedNodeId: '',
         selectedFlowPath: path, // 选择面包屑路径
         cacheStatus: undefined, // 总任务缓存状态信息；只有总任务完成、终止时才存在
+        decisionBusy: false,
         instanceStatus: {},
         subCanvasChildrenStatus: {}, // 已收集的子画布子节点执行状态缓存
         taskParamsType: '',
@@ -490,6 +516,25 @@
       };
     },
     computed: {
+      decisionDrawer() {
+        return !!this.decisionGate.ai_decision && this.nodeInfoType === 'executeInfo';
+      },
+      drawerWidth() {
+        if (!this.decisionDrawer) return 960;
+        return this.showDecisionTree ? 'min(960px, 100vw)' : 'min(720px, 100vw)';
+      },
+      decisionNode() {
+        return this.nodeDetailConfig.node_id;
+      },
+      decisionGate() {
+        return this.pipelineData?.gateways?.[this.decisionNode] || {};
+      },
+      decisionInfo() {
+        return (this.instanceStatus.children?.[this.decisionNode] || {}).ai_decision || {};
+      },
+      decisionPhase() {
+        return this.decisionPhaseText(this.decisionInfo.phase);
+      },
       ...mapState({
         view_mode: state => state.view_mode,
         isIframe: state => state.isIframe,
@@ -520,6 +565,7 @@
           return { ...item, mode, checked: true, code, ready: true };
         });
         return graphToJson({
+          gateways: this.pipelineData.gateways,
           locations,
           lines: line,
           activities,
@@ -779,7 +825,9 @@
               }
             }
             if (this.state === 'RUNNING' || (!this.isTopTask && this.state === 'FINISHED' && !['FINISHED', 'REVOKED', 'FAILED'].includes(this.rootState)) || suspendedRunning) {
-              if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
+              if (this.isNodeInfoPanelShow && this.decisionInfo.phase === 'analyzing') {
+                this.setTaskStatusTimer(500);
+              } else if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
                 this.setTaskStatusTimer(1000);
               } else {
                 this.setTaskStatusTimer();
@@ -992,7 +1040,8 @@
           if (res.result) {
             this.state = 'RUNNING';
             if (this.useCanvasEditor) this.iframeCanvasKey += 1;
-            this.setTaskStatusTimer();
+            const hasDecision = Object.values(this.pipelineData?.gateways || {}).some(gate => gate.ai_decision);
+            this.setTaskStatusTimer(hasDecision ? 250 : undefined);
             this.$bkMessage({
               message: i18n.t('任务开始执行'),
               theme: 'success',
@@ -1269,6 +1318,8 @@
       updateNodeInfo() {
         if (this.useCanvasEditor) return;
         const nodes = this.instanceStatus.children;
+        const gateways = this.pipelineData.gateways || {};
+        const hasDecision = Object.values(gateways).some(gate => gate.ai_decision);
         const allActivities = Object.assign({}, this.pipelineData.activities);
         Object.keys(this.pipelineData.activities || {}).forEach((key) => {
           const activity = this.pipelineData.activities[key];
@@ -1300,12 +1351,17 @@
             error_ignored: currentNode.error_ignored,
             error_ignorable: errorIgnorable,
             auto_retry: autoRetry,
-            ready: false,
+            ready: hasDecision && ['CREATED', 'READY'].includes(currentNode.state),
             task_state: this.state, // 任务状态
           };
 
+          if (currentNode.ai_decision) {
+            data.isDecision = true;
+            data.decisionPhase = this.decisionPhaseText(currentNode.ai_decision.phase);
+          }
           this.setTaskNodeStatus(id, data);
         });
+        if (hasDecision && nodes) this.$refs.processCanvas?.updateDecisionPath?.(nodes, gateways);
       },
       setTaskNodeStatus(id, data) {
         this.$refs.processCanvas && this.$refs.processCanvas.onUpdateNodeInfo(id, data);
@@ -1429,6 +1485,7 @@
       },
       // eslint-disable-next-line no-unused-vars
       async onRetryClick(id, subflowInfo, isTopSubflow = false, isLoopOperate) {
+        if ((this.pipelineData?.gateways?.[id] || {}).ai_decision) return this.onNodeClick(id);
         try {
           const h = this.$createElement;
           this.$bkInfo({
@@ -1817,10 +1874,10 @@
           if (gateway) {
             const gatewayClone = tools.deepClone(gateway);
             copyOrdered.push(gatewayClone);
-            const name = NODE_DICT[gateway.type.toLowerCase()];
+            const name = gateway.ai_decision ? gateway.name : NODE_DICT[gateway.type.toLowerCase()];
             gateway.title = name;
             gateway.name = name;
-            gateway.expanded = false;
+            gateway.expanded = !!gateway.ai_decision;
             gateway.children = [];
             // 条件网关处理（包含条件分支和默认分支）
             if (isAt && (gateway.conditions || gateway.default_condition)) {
@@ -2129,6 +2186,9 @@
         }
         this[actionType]();
       },
+      refreshDecision() {
+        this.setTaskStatusTimer(0);
+      },
       // type表示第一个节点的类型
       async onNodeClick(id, type, conditionData) {
         this.defaultActiveId = id;
@@ -2379,6 +2439,7 @@
         }
       },
       onHiddenSideslider() {
+        this.showDecisionTree = false;
         this.nodeInfoType = '';
         const { node_id: nodeId } = this.nodeDetailConfig;
         if (!nodeId) return;

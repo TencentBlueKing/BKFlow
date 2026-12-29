@@ -43,7 +43,7 @@ export const fetchBkFlowThirdPartyPluginList = tag => axios.get('api/bk_plugin/'
 /**
  * 获取bkflow第三方插件tags(获取第三方插件分类)
  */
-export const fetchBkFlowThirdPartyPluginTags = () => axios.get('/api/plugin_service/tags/').then(response => response.data.data);
+export const fetchBkFlowThirdPartyPluginTags = () => axios.get('/api/plugin_service/tags/').then(response => response.data.data ?? []);
 
 /**
  * 获取所有插件分组列表以及分组下的列表详情
@@ -410,26 +410,29 @@ export const rollbackFlowVersion = (templateId, params) => axios.post(`/api/temp
   space_id: store.state.spaceId,
 }).then(response => response.data.data);
 
+function debugParams(templateId) {
+  return { template_id: Number(templateId), space_id: store.state.spaceId };
+}
 
 /**
  * 获取调试上下文（调试唯一事实源，页面加载与轮询均调用）
  */
 export const fetchDebugContext = templateId => axios.get('/api/template/debug/context/', {
-  params: { template_id: Number(templateId) },
+  params: debugParams(templateId),
 }).then(response => response.data.data);
 
 /**
  * 获取调试输入参数 schema（全局调试输入侧滑表单）
  */
 export const fetchDebugInputSchema = templateId => axios.get('/api/template/debug/input_schema/', {
-  params: { template_id: Number(templateId) },
+  params: debugParams(templateId),
 }).then(response => response.data.data);
 
 /**
  * 获取调试重置影响面
  */
 export const fetchDebugResetImpact = templateId => axios.post('/api/template/debug/reset_impact/', {
-  template_id: Number(templateId),
+  ...debugParams(templateId),
 }).then(response => response.data.data);
 
 /**
@@ -437,7 +440,7 @@ export const fetchDebugResetImpact = templateId => axios.post('/api/template/deb
  */
 export const updateNodeDebugMock = (params) => {
   const body = {
-    template_id: Number(params.templateId),
+    ...debugParams(params.templateId),
     node_id: params.nodeId,
     enable: params.enable,
   };
@@ -452,7 +455,7 @@ export const updateNodeDebugMock = (params) => {
  */
 export const runNodeDebugStep = (params) => {
   const body = {
-    template_id: Number(params.templateId),
+    ...debugParams(params.templateId),
     node_id: params.nodeId,
     mode: params.mode,
   };
@@ -467,7 +470,7 @@ export const runNodeDebugStep = (params) => {
  * 全局调试运行（整条流程）
  */
 export const runGlobalDebug = params => axios.post('/api/template/debug/global_run/', {
-  template_id: Number(params.templateId),
+  ...debugParams(params.templateId),
   inputs: params.inputs,
 }).then(response => response.data.data);
 
@@ -475,7 +478,7 @@ export const runGlobalDebug = params => axios.post('/api/template/debug/global_r
  * 终止调试（nodeId 传值时为单节点维度终止）
  */
 export const terminateDebug = (params) => {
-  const body = { template_id: Number(params.templateId) };
+  const body = debugParams(params.templateId);
   if (params.nodeId !== undefined) body.node_id = params.nodeId;
   return axios.post('/api/template/debug/terminate/', body).then(response => response.data.data);
 };
@@ -484,7 +487,7 @@ export const terminateDebug = (params) => {
  * 重置调试结果（nodeIds 传值时重置指定节点）
  */
 export const resetDebugResult = (params) => {
-  const body = { template_id: Number(params.templateId) };
+  const body = debugParams(params.templateId);
   if (params.nodeIds !== undefined) body.node_ids = params.nodeIds;
   return axios.post('/api/template/debug/reset/', body).then(response => response.data.data);
 };
