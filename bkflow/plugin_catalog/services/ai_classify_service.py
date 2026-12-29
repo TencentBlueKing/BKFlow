@@ -24,7 +24,8 @@ import re
 from django.db.models import Q
 
 from bkflow.plugin_catalog.models import PluginDirectory, SpacePluginCatalogEntry
-from bkflow.plugin_catalog.services.ai_agent_client import AiAgentClient, AiLlmClient
+from bkflow.utils.admin import get_admin_username
+from bkflow.utils.ai_client import AiAgentClient, AiLlmClient
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ class AiClassifyService:
     RESULT_ERROR = "error"
 
     @classmethod
-    def classify(cls, space_id, plugin_keys, ai_scope, request_id=None):
+    def classify(cls, space_id, plugin_keys, ai_scope, request_id=None, username=None):
         """
         对给定插件身份列表请求 AI 分类建议。
 
@@ -62,20 +63,25 @@ class AiClassifyService:
         :param plugin_keys: list[str]，格式 "{plugin_type}:{source_key}:{plugin_code}"
         :param ai_scope: "increment" | "free"
         :param request_id: 幂等标识，供调用方去重
+        :param username: 调用身份；前端触发传当前用户，后台任务不传则用默认管理员
         :return: {"result": "patch"|"empty"|"error", "patch": {plugin_key: directory_id}, "message": str}
         """
         if not plugin_keys:
             return {"result": cls.RESULT_EMPTY, "patch": {}, "message": ""}
         try:
             return cls._request_classification(
-                space_id=space_id, plugin_keys=plugin_keys, ai_scope=ai_scope, request_id=request_id
+                space_id=space_id,
+                plugin_keys=plugin_keys,
+                ai_scope=ai_scope,
+                request_id=request_id,
+                username=username or get_admin_username(),
             )
         except Exception as exc:  # noqa: BLE001 统一兜底，不让未知异常中断调用方流程
             logger.exception("AI 智能分类请求失败: space_id=%s, request_id=%s", space_id, request_id)
             return {"result": cls.RESULT_ERROR, "patch": {}, "message": str(exc)}
 
     @classmethod
-    def _request_classification(cls, space_id, plugin_keys, ai_scope, request_id):
+    def _request_classification(cls, space_id, plugin_keys, ai_scope, request_id, username=None):
         """向模型（LLM 网关）请求分类建议，并解析、校验成 `{plugin_key: directory_id}`。
 
         返回值三态：
@@ -85,7 +91,7 @@ class AiClassifyService:
         """
         prompt = cls._build_prompt(space_id=space_id, plugin_keys=plugin_keys, ai_scope=ai_scope)
         # 单插件分类 / 新插件策略的 AI 分类走 LLM 网关（单轮、无会话历史，prompt 自包含）
-        text = AiLlmClient.chat_llm(prompt)["text"]
+        text = AiLlmClient.chat_llm(prompt, username=username or get_admin_username())["text"]
         data = cls._parse_json(text)
         raw_items = data.get("classifications")
         if not isinstance(raw_items, list) or not raw_items:
@@ -451,7 +457,7 @@ class AiClassifyService:
         }
 
     @classmethod
-    def classify_by_entry_ids(cls, space_id, entry_ids):
+    def classify_by_entry_ids(cls, space_id, entry_ids, username=None):
         """
         按**目录条目 id** 请求 AI 分类建议（**不写库**）。
 
@@ -486,6 +492,7 @@ class AiClassifyService:
             space_id=space_id,
             plugin_keys=list(key_by_entry_id.values()),
             ai_scope="increment",
+            username=username or get_admin_username(),
         )
         if result["result"] != cls.RESULT_PATCH:
             return result
@@ -499,7 +506,8 @@ class AiClassifyService:
 
     @classmethod
     def classify_for_directory_manage(
-        cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None
+        cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None,
+        username=None,
     ):
         """
         让 AI 决定**目录结构 + 插件归属**。
@@ -541,6 +549,7 @@ class AiClassifyService:
                 thread_id=thread_id,
                 directories=directories,
                 current_assignments=current_assignments,
+                username=username or get_admin_username(),
             )
         except Exception as exc:  # noqa: BLE001 统一兜底，不让未知异常中断调用方流程
             logger.exception("AI 目录整理请求失败: space_id=%s", space_id)
@@ -548,7 +557,8 @@ class AiClassifyService:
 
     @classmethod
     def _request_manage_plan(
-        cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None
+        cls, space_id, plugin_keys, content=None, thread_id=None, directories=None, current_assignments=None,
+        username=None,
     ):
         """向智能体请求"目录结构 + 插件归属"的整理方案，并解析、校验。
 
@@ -562,7 +572,13 @@ class AiClassifyService:
             directories=directories,
             current_assignments=current_assignments,
         )
-        resp = AiAgentClient.chat(prompt, thread_id=thread_id)
+        resp = AiAgentClient.chat(
+            prompt,
+            username=username or get_admin_username(),
+            # 略小于网关 300s，避免客户端先于网关触发超时
+            timeout=290,
+            thread_id=thread_id,
+        )
         data = cls._parse_json(resp["text"])
         plan = cls._validate_manage_plan(
             space_id=space_id, plugin_keys=plugin_keys, data=data, directories=directories

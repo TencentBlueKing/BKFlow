@@ -21,7 +21,6 @@ import logging
 
 from django.db import transaction
 from django.utils import timezone
-from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.plugin.models import OpenPluginCatalogIndex, SpaceOpenPluginAvailability
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
 from bkflow.plugin_catalog.cache import (
@@ -314,9 +313,13 @@ class PluginMigrationService:
     @classmethod
     def _seed_bk_plugin(cls, space_id):
         """
-        只把**已授权**的蓝鲸插件写入目录，且一律为启用态。
+        把空间可见的蓝鲸插件写入目录，且一律为启用态。
+
+        可见口径与二次授权开关一致：关闭时 `for_space` 内插件全部可用，
+        仅开启 `ENABLE_BK_PLUGIN_AUTHORIZATION` 时才按授权表收窄（见
+        `SourceGroupService.get_space_visible_bk_plugin_codes`）。
         """
-        authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id)))
+        visible_codes = SourceGroupService.get_space_visible_bk_plugin_codes(space_id)
         # 元信息与插件清单一次取回（code / name / introduction 同一次查询）
         metadata = SourceGroupService.collect_bk_plugin_metadata(space_id)
         return [
@@ -328,7 +331,7 @@ class PluginMigrationService:
                 "plugin_desc": metadata.get(code, (code, ""))[1],
                 "status": PluginCatalogStatus.ENABLE,
             }
-            for code in authorized_codes
+            for code in visible_codes
         ]
 
     @classmethod

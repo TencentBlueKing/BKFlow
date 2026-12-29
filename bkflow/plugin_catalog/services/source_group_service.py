@@ -23,7 +23,7 @@ from django.conf import settings
 from pipeline.component_framework.library import ComponentLibrary
 from pipeline.component_framework.models import ComponentModel
 
-from bkflow.bk_plugin.models import BKPlugin
+from bkflow.bk_plugin.models import BKPlugin, BKPluginAuthorization
 from bkflow.plugin.models import SpacePluginConfig as SpacePluginConfigModel
 from bkflow.plugin_catalog.cache import SOURCE_DISPLAY_NAMES_CACHE, catalog_cached
 from bkflow.plugin_catalog.constants import (
@@ -227,6 +227,21 @@ class SourceGroupService:
                 "code", "name", "introduction"
             )
         }
+
+    @classmethod
+    def get_space_visible_bk_plugin_codes(cls, space_id):
+        """空间可用的蓝鲸插件 code 集合，与二次授权开关口径一致。
+
+        二次授权关闭时（默认），`for_space` 内的蓝鲸插件全部可用；
+        仅当 `ENABLE_BK_PLUGIN_AUTHORIZATION` 开启时，才按授权表收窄。
+        """
+        visible_codes = set(
+            BKPlugin.objects.for_space(space_id).values_list("code", flat=True)
+        )
+        if settings.ENABLE_BK_PLUGIN_AUTHORIZATION:
+            authorized_codes = set(BKPluginAuthorization.objects.get_codes_by_space_id(str(space_id)))
+            return visible_codes & authorized_codes
+        return visible_codes
 
     @staticmethod
     def _builtin_component_desc(code, version):

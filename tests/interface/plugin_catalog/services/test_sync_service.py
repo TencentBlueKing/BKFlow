@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from django.utils import timezone
 
+from bkflow.plugin.models import SpaceOpenPluginAvailability
 from bkflow.plugin_catalog.models import (
     PluginCatalogStatus,
     PluginDirectory,
@@ -377,3 +378,92 @@ class TestMergeUnclassifiedKeys:
         keys = PluginSyncService._merge_unclassified_keys(1, ["builtin::shared", "api:s:pending"])
 
         assert keys == ["builtin::shared", "api:s:pending"]
+
+
+@pytest.mark.django_db
+class TestSyncApiLegacyEnabledInheritance:
+    """首次按 api_key 同步时，存量已启用/停用插件应继承旧开关状态而非走待审核。"""
+
+    @staticmethod
+    def _collect_side_effect(sources):
+        """模拟真实采集：为每个来源登记采集代次（建立 SourceSyncState 行）。"""
+        def _fake(space_id, source_key=None, username=None):
+            generations = {
+                src: PluginSyncService.begin_collect(space_id, src) for src in sources
+            }
+            return {"sources": sources, "failures": {}, "generations": generations}
+        return _fake
+
+    @patch.object(PluginSyncService, "_collect_api_sources")
+    def test_inherits_legacy_enabled_state_by_plugin_id(self, mock_service):
+        """空间 115 场景：sops_builtin / sops_third_party 共用老 source_key=sops。"""
+        SpaceOpenPluginAvailability.objects.create(
+            space_id=115, source_key="sops", plugin_id="plugin_a", enabled=True
+        )
+        SpaceOpenPluginAvailability.objects.create(
+            space_id=115, source_key="sops", plugin_id="plugin_b", enabled=False
+        )
+        # 老开关表里没有的插件走准入策略（默认待审核）
+        mock_service.side_effect = self._collect_side_effect(
+            {
+                "sops_builtin": {"plugin_a": ("A", ""), "brand_new": ("NEW", "")},
+                "sops_third_party": {"plugin_b": ("B", "")},
+            }
+        )
+
+        PluginSyncService.sync_api(space_id=115)
+
+        entries = {
+            (e.source_key, e.plugin_code): e
+            for e in SpacePluginCatalogEntry.objects.filter(space_id=115, plugin_type=PluginType.API)
+        }
+        # 按 plugin_id 继承老开关状态，哪怕归属到不同的 api_key
+        assert entries[("sops_builtin", "plugin_a")].status == PluginCatalogStatus.ENABLE
+        assert entries[("sops_builtin", "plugin_a")].ever_enabled is True
+        assert entries[("sops_third_party", "plugin_b")].status == PluginCatalogStatus.DISABLED
+        assert entries[("sops_third_party", "plugin_b")].ever_enabled is False
+        assert entries[("sops_builtin", "brand_new")].status == PluginCatalogStatus.PENDING_REVIEW
+
+    @patch.object(PluginSyncService, "_collect_api_sources")
+    def test_legacy_state_only_used_for_new_entries(self, mock_service):
+        """已有目录条目不因存量开关快照被覆盖，保持原有状态。"""
+        SpaceOpenPluginAvailability.objects.create(
+            space_id=1, source_key="sops", plugin_id="v4_plugin", enabled=False
+        )
+        existing = SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=PluginType.API,
+            source_key="sops_builtin",
+            plugin_code="v4_plugin",
+            status=PluginCatalogStatus.ENABLE,
+        )
+        mock_service.side_effect = self._collect_side_effect(
+            {"sops_builtin": {"v4_plugin": ("V4 插件", "")}}
+        )
+
+        PluginSyncService.sync_api(space_id=1)
+
+        existing.refresh_from_db()
+        assert existing.status == PluginCatalogStatus.ENABLE
+
+    @patch.object(PluginSyncService, "_collect_api_sources")
+    def test_legacy_inheritance_only_applies_on_first_sync(self, mock_service):
+        """首轮之后新增的插件即便撞上老开关表的 plugin_id，也按准入策略处理，不再继承。"""
+        SpaceOpenPluginAvailability.objects.create(
+            space_id=1, source_key="sops", plugin_id="late_plugin", enabled=True
+        )
+        mock_service.side_effect = self._collect_side_effect(
+            {"sops_builtin": {"v4_plugin": ("V4 插件", "")}}
+        )
+        PluginSyncService.sync_api(space_id=1)
+
+        # 第二轮才出现的新插件，plugin_id 与老开关表相同
+        mock_service.side_effect = self._collect_side_effect(
+            {"sops_builtin": {"v4_plugin": ("V4 插件", ""), "late_plugin": ("晚到插件", "")}}
+        )
+        PluginSyncService.sync_api(space_id=1)
+
+        late = SpacePluginCatalogEntry.objects.get(
+            space_id=1, plugin_type=PluginType.API, plugin_code="late_plugin"
+        )
+        assert late.status == PluginCatalogStatus.PENDING_REVIEW

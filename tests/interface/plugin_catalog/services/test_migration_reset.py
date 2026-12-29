@@ -10,7 +10,10 @@ to the current version of the project delivered to anyone in the future.
 from unittest.mock import patch
 
 import pytest
+from django.test import override_settings
 
+from bkflow.bk_plugin.models import BKPlugin, BKPluginAuthorization
+from bkflow.plugin.services.plugin_schema_service import PluginSchemaService
 from bkflow.plugin_catalog.models import (
     CatalogChangeSource,
     CatalogChangeType,
@@ -324,3 +327,91 @@ class TestInitializeScopeOverridesDiff:
 
         assert result["preview"]["scope_overrides"] == []
         assert result["preview"]["warnings"] == []
+
+
+@pytest.mark.django_db
+class TestBkPluginAuthorizationSwitch:
+    """二次授权开关关闭时，空间可见蓝鲸插件不应因空授权表而缺失。"""
+
+    @staticmethod
+    def _create_plugins():
+        for code in ("plugin_a", "plugin_b"):
+            BKPlugin.objects.create(code=code, name=code, tag=1, managers=["admin"])
+        # 只授权 plugin_a，plugin_b 未授权
+        BKPluginAuthorization.objects.create(code="plugin_a", status=1)
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_seed_bk_plugin_uses_for_space_when_auth_disabled(self):
+        """开关关闭：即使授权表只有一条，两个空间可见插件都进目录。"""
+        self._create_plugins()
+
+        seeds = PluginMigrationService._seed_bk_plugin(SPACE_ID)
+
+        assert {item["plugin_code"] for item in seeds} == {"plugin_a", "plugin_b"}
+        assert all(item["status"] == PluginCatalogStatus.ENABLE for item in seeds)
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=True)
+    def test_seed_bk_plugin_respects_authorization_when_enabled(self):
+        """开关开启：仅授权表里的插件进目录。"""
+        self._create_plugins()
+
+        seeds = PluginMigrationService._seed_bk_plugin(SPACE_ID)
+
+        assert {item["plugin_code"] for item in seeds} == {"plugin_a"}
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_sync_bk_plugin_uses_for_space_when_auth_disabled(self):
+        """开关关闭：同步把空间可见插件全部写入目录，且不误标失效。"""
+        from bkflow.plugin_catalog.services.sync_service import PluginSyncService
+
+        self._create_plugins()
+
+        result = PluginSyncService.sync_bk_plugin(SPACE_ID)
+
+        assert result == {"created": 2, "invalidated": 0}
+        codes = set(
+            SpacePluginCatalogEntry.objects.filter(
+                space_id=SPACE_ID, plugin_type=PluginType.BK_PLUGIN
+            ).values_list("plugin_code", flat=True)
+        )
+        assert codes == {"plugin_a", "plugin_b"}
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=True)
+    def test_sync_bk_plugin_marks_unauthorized_as_expired_when_enabled(self):
+        """开关开启：未授权且已入目录的插件按来源失效处理。"""
+        from bkflow.plugin_catalog.services.sync_service import PluginSyncService
+
+        self._create_plugins()
+        SpacePluginCatalogEntry.objects.create(
+            space_id=SPACE_ID,
+            plugin_type=PluginType.BK_PLUGIN,
+            source_key="",
+            plugin_code="plugin_b",
+            status=PluginCatalogStatus.ENABLE,
+        )
+
+        result = PluginSyncService.sync_bk_plugin(SPACE_ID)
+
+        assert result == {"created": 1, "invalidated": 1}
+        expired = SpacePluginCatalogEntry.objects.get(
+            space_id=SPACE_ID, plugin_type=PluginType.BK_PLUGIN, plugin_code="plugin_b"
+        )
+        assert expired.status == PluginCatalogStatus.EXPIRED
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=False)
+    def test_list_remote_plugins_uses_for_space_when_auth_disabled(self):
+        """开关关闭：画布老接口也返回空间可见的全部蓝鲸插件。"""
+        self._create_plugins()
+
+        codes = {item["code"] for item in PluginSchemaService(SPACE_ID)._list_remote_plugins()}
+
+        assert codes == {"plugin_a", "plugin_b"}
+
+    @override_settings(ENABLE_BK_PLUGIN_AUTHORIZATION=True)
+    def test_list_remote_plugins_respects_authorization_when_enabled(self):
+        """开关开启：画布老接口仅返回已授权插件。"""
+        self._create_plugins()
+
+        codes = {item["code"] for item in PluginSchemaService(SPACE_ID)._list_remote_plugins()}
+
+        assert codes == {"plugin_a"}

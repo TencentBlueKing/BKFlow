@@ -291,6 +291,7 @@ class PluginAdminViewSet(PluginCatalogErrorMixin, TenantScopeMixin, SimpleGeneri
         result = AiClassifyService.classify_by_entry_ids(
             space_id=data["space_id"],
             entry_ids=data["ids"],
+            username=request.user.username,
         )
         return Response(result)
 

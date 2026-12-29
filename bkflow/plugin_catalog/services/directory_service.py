@@ -577,7 +577,7 @@ class DirectoryService:
         return directory
 
     @classmethod
-    def ai_classify(cls, space_id, content=None, thread_id=None, directories=None, assignments=None):
+    def ai_classify(cls, space_id, content=None, thread_id=None, directories=None, assignments=None, username=None):
         """
         AI 智能分类（批量整理目录和插件场景）
 
@@ -620,6 +620,7 @@ class DirectoryService:
             thread_id=thread_id,
             directories=current_directories,
             current_assignments=current_assignments,
+            username=username,
         )
         return cls._ai_manage_document(
             space_id, plan, directories=current_directories, current_assignments=current_assignments
