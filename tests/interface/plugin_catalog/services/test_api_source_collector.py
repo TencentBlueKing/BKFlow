@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from bkflow.exceptions import APIRequestError, ValidationError
+from bkflow.exceptions import APIRequestError, APIResponseError, ValidationError
 from bkflow.pipeline_plugins.query.uniform_api.utils import UniformAPIClient
 from bkflow.plugin_catalog.services.api_source_collector import ApiSourceCollector
 from bkflow.utils.api_client import HttpRequestResult
@@ -36,8 +36,12 @@ def make_credential():
 
 @pytest.fixture
 def collector():
-    with patch.object(ApiSourceCollector, "_get_credential", return_value=make_credential()):
-        yield ApiSourceCollector(space_id=1, username="admin")
+    with patch.object(ApiSourceCollector, "_get_credential", return_value=make_credential()), patch(
+        "bkflow.plugin_catalog.services.api_source_collector.time.sleep"
+    ) as mock_sleep:
+        instance = ApiSourceCollector(space_id=1, username="admin")
+        instance.sleep_mock = mock_sleep
+        yield instance
 
 
 class TestFetchApiList:
@@ -217,6 +221,99 @@ class TestFetchApiList:
 
         assert active["peak"] <= 2
         assert [item["id"] for item in api_list] == ["p-c0", "p-c1", "p-c2", "p-c3", "p-c4", "p-c5"]
+
+    def test_paginates_until_total_reached(self, collector, settings):
+        """单页 limit 截断时按 total 翻页取全，避免漏采导致下游按差集误判失效。"""
+        settings.PLUGIN_CATALOG_SYNC_CATEGORY_MAX_WORKERS = 1
+        limit = collector.API_SYNC_LIST_LIMIT
+        all_apis = [make_api("p-{}".format(i)) for i in range(limit + 5)]
+        offsets = []
+
+        def fake_request(self, url, method, data=None, **kwargs):
+            if url == CATEGORY_URL:
+                return make_result([{"id": "c1", "name": "分类1"}])
+            offset = data["offset"]
+            assert data["limit"] == limit
+            offsets.append(offset)
+            return make_result({"total": len(all_apis), "apis": all_apis[offset : offset + limit]})
+
+        with patch.object(UniformAPIClient, "request", new=fake_request):
+            api_list = collector.fetch_api_list({"meta_apis": META_URL, "api_categories": CATEGORY_URL})
+
+        assert {item["id"] for item in api_list} == {"p-{}".format(i) for i in range(limit + 5)}
+        assert len(offsets) == 2
+        assert offsets == [0, limit]
+
+    def test_retries_timeout_category_then_succeeds(self, collector):
+        """某个分类超时后按固定退避重试，重试成功则该分类插件完整保留。"""
+        attempts = {"c2": 0}
+
+        def fake_request(self, url, method, data=None, **kwargs):
+            if url == CATEGORY_URL:
+                return make_result(
+                    [{"id": "c1", "name": "分类1"}, {"id": "c2", "name": "分类2"}]
+                )
+            category = data["category"]
+            if category == "c2":
+                attempts["c2"] += 1
+                if attempts["c2"] <= 2:
+                    raise APIRequestError("Read timed out")
+            return make_result({"total": 1, "apis": [make_api("p-" + category)]})
+
+        with patch.object(UniformAPIClient, "request", new=fake_request):
+            api_list = collector.fetch_api_list({"meta_apis": META_URL, "api_categories": CATEGORY_URL})
+
+        assert {item["id"] for item in api_list} == {"p-c1", "p-c2"}
+        assert attempts["c2"] == 3
+        assert [call.args[0] for call in collector.sleep_mock.call_args_list] == list(
+            collector.API_SYNC_CATEGORY_RETRY_DELAYS[:2]
+        )
+
+    def test_retries_three_times_then_skips_category(self, collector):
+        """分类超时重试 3 次仍失败时，按原逻辑跳过该分类，其余分类结果保留。"""
+        attempts = {"c2": 0}
+
+        def fake_request(self, url, method, data=None, **kwargs):
+            if url == CATEGORY_URL:
+                return make_result(
+                    [{"id": "c1", "name": "分类1"}, {"id": "c2", "name": "分类2"}]
+                )
+            category = data["category"]
+            if category == "c2":
+                attempts["c2"] += 1
+                raise APIRequestError("Read timed out")
+            return make_result({"total": 1, "apis": [make_api("p-" + category)]})
+
+        with patch.object(UniformAPIClient, "request", new=fake_request):
+            api_list = collector.fetch_api_list({"meta_apis": META_URL, "api_categories": CATEGORY_URL})
+
+        assert {item["id"] for item in api_list} == {"p-c1"}
+        assert attempts["c2"] == 1 + len(collector.API_SYNC_CATEGORY_RETRY_DELAYS)
+        assert [call.args[0] for call in collector.sleep_mock.call_args_list] == list(
+            collector.API_SYNC_CATEGORY_RETRY_DELAYS
+        )
+
+    def test_auth_error_is_not_retried(self, collector):
+        """鉴权类错误重试不会成功，直接跳过该分类，不执行退避等待。"""
+        attempts = {"c2": 0}
+
+        def fake_request(self, url, method, data=None, **kwargs):
+            if url == CATEGORY_URL:
+                return make_result(
+                    [{"id": "c1", "name": "分类1"}, {"id": "c2", "name": "分类2"}]
+                )
+            category = data["category"]
+            if category == "c2":
+                attempts["c2"] += 1
+                raise APIResponseError("status_code: 403")
+            return make_result({"total": 1, "apis": [make_api("p-" + category)]})
+
+        with patch.object(UniformAPIClient, "request", new=fake_request):
+            api_list = collector.fetch_api_list({"meta_apis": META_URL, "api_categories": CATEGORY_URL})
+
+        assert {item["id"] for item in api_list} == {"p-c1"}
+        assert attempts["c2"] == 1
+        collector.sleep_mock.assert_not_called()
 
 
 class TestListSourcesUsesApiKey:

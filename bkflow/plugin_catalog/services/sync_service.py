@@ -591,11 +591,15 @@ class PluginSyncService:
 
     @classmethod
     def _merge_unclassified_keys(cls, space_id, plugin_keys):
-        """自由范围：把空间里**全部未分类**的存量插件与本次增量合并（增量一定保留）。"""
+        """自由范围：把空间里**已启用且未分类**的存量插件与本次增量合并（增量一定保留）。
+        """
         unclassified = [
             f"{entry.plugin_type}:{entry.source_key}:{entry.plugin_code}"
             for entry in SpacePluginCatalogEntry.objects.filter(
-                space_id=space_id, directory__isnull=True, is_deleted=False
+                space_id=space_id,
+                status=PluginCatalogStatus.ENABLE,
+                directory__isnull=True,
+                is_deleted=False,
             ).only("plugin_type", "source_key", "plugin_code")
         ]
         return list(dict.fromkeys(unclassified + list(plugin_keys)))

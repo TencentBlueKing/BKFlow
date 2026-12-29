@@ -43,8 +43,9 @@ from bkflow.plugin.services.uniform_api_meta import (
 )
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
 from bkflow.plugin_catalog.constants import WRAPPER_CODES
-from bkflow.plugin_catalog.models import PluginCatalogStatus, SpacePluginCatalogEntry
+from bkflow.plugin_catalog.models import PluginCatalogStatus, PluginType, SpacePluginCatalogEntry
 from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
+from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
     SpacePluginConfig,
@@ -77,6 +78,7 @@ class PluginSchemaService:
         self.scope_type = scope_type
         self.scope_id = scope_id
         self._catalog_managed = None
+        self._default_legacy_source_key = None
 
     @property
     def catalog_managed(self):
@@ -90,19 +92,40 @@ class PluginSchemaService:
         return self._catalog_managed
 
     def _get_catalog_visible_identities(self):
-        """已迁移空间里处于"可用"状态的插件身份集合。"""
-        return set(
-            SpacePluginCatalogEntry.objects.filter(
-                space_id=self.space_id, status=PluginCatalogStatus.ENABLE, is_deleted=False
-            ).values_list("plugin_type", "source_key", "plugin_code")
-        )
+        """已迁移空间里处于"可用"状态的插件身份集合（统一到老口径 source_key）。
 
-    @staticmethod
-    def _plugin_identity(plugin_info):
+        插件目录以 `api_key` 作为 API 来源标识，而本服务的插件列表仍使用老口径
+        `api_entry.source_key or api_key`，这里把目录侧翻译成老口径，才能与
+        `_plugin_identity` 正确匹配（见 `SourceGroupService.to_legacy_source_key`）。
+        """
+        legacy_key_map = {}
+        identities = set()
+        entries = SpacePluginCatalogEntry.objects.filter(
+            space_id=self.space_id, status=PluginCatalogStatus.ENABLE, is_deleted=False
+        ).values_list("plugin_type", "source_key", "plugin_code")
+        for plugin_type, source_key, plugin_code in entries:
+            if plugin_type == PluginType.API and source_key:
+                if source_key not in legacy_key_map:
+                    legacy_key_map[source_key] = SourceGroupService.to_legacy_source_key(
+                        self.space_id, source_key
+                    )
+                source_key = legacy_key_map[source_key]
+            identities.add((plugin_type, source_key, plugin_code))
+        return identities
+
+    def _get_default_legacy_source_key(self):
+        """V2/V3 远端列表只走 default 来源，返回其老口径 source_key。"""
+        if self._default_legacy_source_key is None:
+            self._default_legacy_source_key = SourceGroupService.to_legacy_source_key(
+                self.space_id, UniformApiConfig.Keys.DEFAULT_API_KEY.value
+            )
+        return self._default_legacy_source_key
+
+    def _plugin_identity(self, plugin_info):
         """把三种来源的插件信息统一映射到插件目录的身份三元组 (plugin_type, source_key, plugin_code)。
 
         PluginSchemaService 内部用 component/remote_plugin/uniform_api 三种命名，
-        插件目录用 builtin/bk_plugin/api。
+        插件目录用 builtin/bk_plugin/api；两侧 source_key 均使用老口径。
         """
         ptype = plugin_info.get("plugin_type")
         code = plugin_info.get("code") or plugin_info.get("plugin_id") or ""
@@ -110,7 +133,11 @@ class PluginSchemaService:
             return ("builtin", "", code)
         if ptype == "remote_plugin":
             return ("bk_plugin", "", code)
-        return ("api", plugin_info.get("source_key") or "", code)
+        source_key = plugin_info.get("source_key")
+        if not source_key and plugin_info.get("wrapper_version") != OPEN_PLUGIN_WRAPPER_VERSION:
+            # V2/V3 远端列表不带 source_key，且只来自 default 来源，补上其老口径来源
+            source_key = self._get_default_legacy_source_key()
+        return ("api", source_key or "", code)
 
     def list_plugins(self, keyword=None, plugin_type=None, with_detail=False, limit=100, offset=0, plugin_source=None):
         """

@@ -182,26 +182,27 @@ class PluginMigrationService:
                 }
             )
 
-        scope_overrides = []
-        for scope_key, scope_config in plugin_config.items():
-            if scope_key == "default" or not isinstance(scope_config, dict):
-                continue
-            scope_overrides.append(
-                {
-                    "scope": scope_key,
-                    "mode": scope_config.get("mode") or "",
-                    "plugin_codes": scope_config.get("plugin_codes") or [],
-                }
-            )
-
         return {
             "filter_mode": mode,
             "filter_mode_text": cls.FILTER_MODE_TEXTS.get(mode, ""),
             "plugins": plugins,
-            "scope_overrides": scope_overrides,
+            "scope_overrides": cls._extract_scope_overrides(plugin_config),
             "snapshot_note": f"{migrated_by} 于 {migrated_at} {SNAPSHOT_NOTE}",
             "open_plugin_enabled_count": legacy_snapshot.get("open_plugin_enabled_count", 0),
         }
+
+    @staticmethod
+    def _extract_scope_overrides(plugin_config):
+        """提取旧 `space_plugin_config` 中除 `default` 外的按 scope 覆盖项。"""
+        return [
+            {
+                "scope": scope_key,
+                "mode": scope_config.get("mode") or "",
+                "plugin_codes": scope_config.get("plugin_codes") or [],
+            }
+            for scope_key, scope_config in (plugin_config or {}).items()
+            if scope_key != "default" and isinstance(scope_config, dict)
+        ]
 
     @classmethod
     def initialize_space(
@@ -218,14 +219,23 @@ class PluginMigrationService:
 
         builtin_seed = cls._seed_builtin(space_id)
         bk_plugin_seed = cls._seed_bk_plugin(space_id)
-        # api_seed = cls._seed_api(space_id)
-
-        # api插件初始化暂时不处理，都等后面定时同步再初始化
-        api_seed = []
+        api_seed = cls._seed_api(space_id)
         seeds = builtin_seed + bk_plugin_seed + api_seed
 
         # 存量流程的插件引用同样属于初始化范围：目录条目 + 统一引用一起提交，
         reference_preview = cls._preview_template_references(space_id)
+
+        # 新目录条目为空间级单一状态、没有 scope 维度，旧配置里按 scope 覆盖的
+        # 内置插件规则无法等价迁移；dry-run 时把差异提示出来，由操作者决定是否切换 ready。
+        plugin_config = SpaceConfig.get_config(space_id=space_id, config_name=SpacePluginConfig.name) or {}
+        scope_overrides = cls._extract_scope_overrides(plugin_config)
+        warnings = []
+        if scope_overrides:
+            warnings.append(
+                "旧配置存在 {} 条按 scope 覆盖的内置插件规则，新插件目录为空间级状态、"
+                "无法等价迁移，迁移后仅按 default 规则生效；原始配置已保存在 legacy_snapshot，"
+                "如需按 scope 区分请迁移后重新配置。".format(len(scope_overrides))
+            )
 
         preview = {
             "total": len(seeds),
@@ -238,6 +248,8 @@ class PluginMigrationService:
                 PluginType.API: len(api_seed),
             },
             "references": reference_preview,
+            "scope_overrides": scope_overrides,
+            "warnings": warnings,
         }
         if dry_run:
             return {"ready": False, "dry_run": True, "preview": preview}
@@ -372,11 +384,11 @@ class PluginMigrationService:
 
     @classmethod
     def _bulk_create_entries(cls, space_id, seeds):
-        existing_keys = set(
-            SpacePluginCatalogEntry.objects.filter(space_id=space_id).values_list(
-                "plugin_type", "source_key", "plugin_code"
-            )
-        )
+        existing = {
+            (entry.plugin_type, entry.source_key, entry.plugin_code): entry
+            for entry in SpacePluginCatalogEntry.objects.filter(space_id=space_id)
+        }
+        now = timezone.now()
         to_create = [
             SpacePluginCatalogEntry(
                 space_id=space_id,
@@ -388,14 +400,37 @@ class PluginMigrationService:
                 status=item["status"],
                 directory=None,
                 ever_enabled=item["status"] == PluginCatalogStatus.ENABLE,
-                last_synced_at=timezone.now(),
+                last_synced_at=now,
                 updated_by=SYSTEM_OPERATOR,
             )
             for item in seeds
-            if (item["plugin_type"], item["source_key"], item["plugin_code"]) not in existing_keys
+            if (item["plugin_type"], item["source_key"], item["plugin_code"]) not in existing
         ]
         if to_create:
             SpacePluginCatalogEntry.objects.bulk_create(to_create)
+
+        # 未迁移空间可能被同步任务提前写入 pending_review 等残留条目，若初始化按
+        # existing_keys 直接跳过，原可用插件迁移后仍停在待审核。这里按迁移 seed 修正状态。
+        to_update = []
+        for item in seeds:
+            entry = existing.get((item["plugin_type"], item["source_key"], item["plugin_code"]))
+            if entry is None:
+                continue
+            target_status = item["status"]
+            target_ever_enabled = target_status == PluginCatalogStatus.ENABLE
+            if entry.status == target_status and entry.ever_enabled == target_ever_enabled:
+                continue
+            entry.status = target_status
+            entry.ever_enabled = target_ever_enabled
+            entry.last_synced_at = now
+            entry.updated_by = SYSTEM_OPERATOR
+            entry.update_at = now
+            to_update.append(entry)
+        if to_update:
+            SpacePluginCatalogEntry.objects.bulk_update(
+                to_update,
+                ["status", "ever_enabled", "last_synced_at", "updated_by", "update_at"],
+            )
 
     @classmethod
     def backfill_references(cls, space_id, operator="admin", dry_run=False):

@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 """
 import concurrent.futures
 import logging
+import time
 
 from django.conf import settings
 
@@ -43,6 +44,8 @@ class ApiSourceCollector:
     API_SYNC_MAX_CATEGORIES = 50
     # 来源列表接口单次请求的条数上限（与开放插件目录老链路保持一致）
     API_SYNC_LIST_LIMIT = 200
+    # 单个分类请求失败后的重试退避间隔（秒）：失败后依次等待 2/5/8s 再重试，共最多重试 3 次
+    API_SYNC_CATEGORY_RETRY_DELAYS = (2, 5, 8)
 
     def __init__(self, space_id, username):
         self.space_id = space_id
@@ -78,12 +81,12 @@ class ApiSourceCollector:
         3. 来源未配置分类接口或分类接口不可用时，降级为不带分类请求一次，
            行为与开放插件目录老链路一致。
 
-        单个分类请求失败时跳过该分类并告警；若所有分类请求都失败（没有任何插件结果），
-        抛出首个异常交由来源级重试处理，避免返回空清单导致目录被误判为插件全部失效。
+        单个分类请求失败时按固定退避重试 3 次（2/5/8s），仍失败才跳过该分类并告警；
+        若所有分类请求都失败（没有任何插件结果），抛出首个异常交由来源级重试处理，
         """
         category_ids = self._fetch_category_ids(api_entry)
         if not category_ids:
-            return self._request_api_list(api_entry)
+            return self._request_api_list_with_retry(api_entry)
 
         if len(category_ids) > self.API_SYNC_MAX_CATEGORIES:
             logger.warning(
@@ -109,7 +112,7 @@ class ApiSourceCollector:
         results = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_to_category = {
-                executor.submit(self._request_api_list, api_entry, category=category_id): category_id
+                executor.submit(self._request_api_list_with_retry, api_entry, category=category_id): category_id
                 for category_id in category_ids
             }
             for future in concurrent.futures.as_completed(future_to_category):
@@ -180,29 +183,63 @@ class ApiSourceCollector:
             plugin_id__in=current_ids
         ).update(status=OpenPluginCatalogIndex.Status.UNAVAILABLE)
 
+    def _request_api_list_with_retry(self, api_entry, category=None):
+        """网络/超时类失败时按固定退避重试 3 次，仍失败则抛出最后一次异常。
+        """
+        last_exc = None
+        for attempt in range(len(self.API_SYNC_CATEGORY_RETRY_DELAYS) + 1):
+            try:
+                return self._request_api_list(api_entry, category=category)
+            except APIRequestError as exc:
+                last_exc = exc
+                if attempt < len(self.API_SYNC_CATEGORY_RETRY_DELAYS):
+                    delay = self.API_SYNC_CATEGORY_RETRY_DELAYS[attempt]
+                    logger.warning(
+                        "[插件目录] 分类请求失败，%ss 后第 %s 次重试: space_id=%s, category=%s, error=%s",
+                        delay,
+                        attempt + 1,
+                        self.space_id,
+                        category,
+                        exc,
+                    )
+                    time.sleep(delay)
+        raise last_exc
+
     def _request_api_list(self, api_entry, category=None):
-        """请求一次来源列表接口，返回 `apis` 数组；`category` 非空时按分类请求。"""
+        """分页请求来源列表接口，返回该来源（或该分类）的完整 `apis` 数组。
+
+        按 `total` 翻页直到取全，避免单次 limit 截断导致后续按差集误判插件失效；
+        """
         client, headers = self._build_request_context(api_entry)
-        request_data = {"limit": self.API_SYNC_LIST_LIMIT, "offset": 0}
-        if category:
-            request_data["category"] = category
-        list_result = client.request(
-            url=api_entry.get("meta_apis"),
-            method="GET",
-            data=request_data,
-            headers=headers,
-            username=self.username,
-            timeout=settings.OPEN_PLUGIN_CATALOG_SYNC_REQUEST_TIMEOUT,
-        )
-        if not list_result.result:
-            raise APIResponseError("请求开放插件目录失败: {}".format(list_result.message))
-        if not isinstance(list_result.json_resp, dict):
-            raise APIResponseError("请求开放插件目录失败: 响应体不是 JSON 对象")
-        response_data = list_result.json_resp.get("data")
-        if not isinstance(response_data, dict):
-            raise APIResponseError("请求开放插件目录失败: 响应体缺少 data 对象")
-        client.validate_response_data(response_data, client.UNIFORM_API_LIST_RESPONSE_DATA_SCHEMA)
-        return response_data["apis"]
+        all_apis = []
+        offset = 0
+        while True:
+            request_data = {"limit": self.API_SYNC_LIST_LIMIT, "offset": offset}
+            if category:
+                request_data["category"] = category
+            list_result = client.request(
+                url=api_entry.get("meta_apis"),
+                method="GET",
+                data=request_data,
+                headers=headers,
+                username=self.username,
+                timeout=settings.OPEN_PLUGIN_CATALOG_SYNC_REQUEST_TIMEOUT,
+            )
+            if not list_result.result:
+                raise APIResponseError("请求开放插件目录失败: {}".format(list_result.message))
+            if not isinstance(list_result.json_resp, dict):
+                raise APIResponseError("请求开放插件目录失败: 响应体不是 JSON 对象")
+            response_data = list_result.json_resp.get("data")
+            if not isinstance(response_data, dict):
+                raise APIResponseError("请求开放插件目录失败: 响应体缺少 data 对象")
+            client.validate_response_data(response_data, client.UNIFORM_API_LIST_RESPONSE_DATA_SCHEMA)
+            apis = response_data["apis"]
+            total = response_data["total"]
+            all_apis.extend(apis)
+            offset += len(apis)
+            if not apis or offset >= total or len(apis) < self.API_SYNC_LIST_LIMIT:
+                break
+        return all_apis
 
     def _fetch_category_ids(self, api_entry):
         """请求来源分类接口，返回该来源的全部分类 id。

@@ -32,6 +32,7 @@ from bkflow.plugin_catalog.models import (
 )
 from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
 from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.plugin_catalog.services.sync_service import PluginSyncService
 
 logger = logging.getLogger("celery")
@@ -42,6 +43,9 @@ def sync_bk_plugin_catalog_task(space_id, trigger="auth_change"):
     """
     只用于同步蓝鲸插件的目录条目（蓝鲸插件授权变更时由插件负责人管理页触发）。
     """
+    if not PluginMigrationService.is_ready(space_id):
+        logger.info("空间尚未完成插件目录初始化，跳过蓝鲸插件同步: space_id=%s, trigger=%s", space_id, trigger)
+        return
     try:
         ai_scoped_keys = {}
         result = PluginSyncService.sync_bk_plugin(space_id, ai_collector=ai_scoped_keys)
@@ -66,6 +70,9 @@ def sync_space_plugin_catalog_task(space_id, trigger="schedule", source_keys=Non
 
     快速重试的判定状态**持久化在 `SourceSyncState` 表里**
     """
+    if not PluginMigrationService.is_ready(space_id):
+        logger.info("空间尚未完成插件目录初始化，跳过空间插件同步: space_id=%s, trigger=%s", space_id, trigger)
+        return
 
     # 非重试下重置状态同步表记录信息
     if trigger != "retry":

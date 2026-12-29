@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from bkflow.plugin_catalog.models import (
     PluginCatalogStatus,
+    PluginDirectory,
     PluginType,
     SourceSyncState,
     SpacePluginCatalogEntry,
@@ -300,3 +301,79 @@ class TestSyncApi:
         assert "bkfara" not in result["sources"]
         assert "sops_builtin" in result["generations"]
         assert "p1" in result["sources"]["sops_builtin"]
+
+
+@pytest.mark.django_db
+class TestMergeUnclassifiedKeys:
+    """free 范围只追加「已启用且未分类」存量，待审核插件仅保留本次命中策略的那批。"""
+
+    def test_only_appends_enabled_unclassified_entries(self):
+        """仅追加已启用未分类存量；待审核/停用/失效及已分类存量不追加，本次增量一定保留。"""
+        directory = PluginDirectory.objects.create(space_id=1, name="已分类目录")
+        # 已启用 + 未分类：应被追加
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=PluginType.BUILTIN,
+            source_key="",
+            plugin_code="enabled_unclassified",
+            status=PluginCatalogStatus.ENABLE,
+        )
+        # 其它来源待审核 + 未分类：不应被追加（避免绕过人工审核）
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=PluginType.API,
+            source_key="other_source",
+            plugin_code="pending_review",
+            status=PluginCatalogStatus.PENDING_REVIEW,
+        )
+        # 已停用 / 已失效 + 未分类：不应被追加
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=PluginType.BUILTIN,
+            source_key="",
+            plugin_code="disabled",
+            status=PluginCatalogStatus.DISABLED,
+        )
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=PluginType.BUILTIN,
+            source_key="",
+            plugin_code="expired",
+            status=PluginCatalogStatus.EXPIRED,
+        )
+        # 已启用但已分类：不应被追加
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=PluginType.BUILTIN,
+            source_key="",
+            plugin_code="enabled_classified",
+            status=PluginCatalogStatus.ENABLE,
+            directory=directory,
+        )
+        # 其它空间已启用未分类：不应被追加
+        SpacePluginCatalogEntry.objects.create(
+            space_id=2,
+            plugin_type=PluginType.BUILTIN,
+            source_key="",
+            plugin_code="other_space",
+            status=PluginCatalogStatus.ENABLE,
+        )
+
+        incremental_key = "api:strategy_source:pending_from_policy"
+        keys = PluginSyncService._merge_unclassified_keys(1, [incremental_key])
+
+        assert keys == ["builtin::enabled_unclassified", incremental_key]
+
+    def test_incremental_key_precedence_and_dedup(self):
+        """本次增量排在前面且与存量重复时去重。"""
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=PluginType.BUILTIN,
+            source_key="",
+            plugin_code="shared",
+            status=PluginCatalogStatus.ENABLE,
+        )
+
+        keys = PluginSyncService._merge_unclassified_keys(1, ["builtin::shared", "api:s:pending"])
+
+        assert keys == ["builtin::shared", "api:s:pending"]

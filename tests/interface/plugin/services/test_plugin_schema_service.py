@@ -958,3 +958,133 @@ def test_get_uniform_api_schema_does_not_cache_invalid_provider_meta(
         service.get_plugin_schema(code="open_plugin_001", version="1.2.0", plugin_type="uniform_api")
 
     mock_cache.set.assert_not_called()
+
+
+class TestCatalogVisibleIdentities:
+    """已迁移空间：目录白名单统一到老口径 source_key 后与老插件列表对齐"""
+
+    @staticmethod
+    def _mock_entries(entries):
+        mock_qs = MagicMock()
+        mock_qs.values_list.return_value = entries
+        return mock_qs
+
+    @staticmethod
+    def _legacy_key_map(space_id, api_key):
+        return {"default": "bk_sops_api"}.get(api_key, api_key)
+
+    def _run_list_plugins(self, entries, api_plugins, to_legacy=None):
+        with patch(
+            "bkflow.plugin.services.plugin_schema_service.PluginMigrationService.is_ready",
+            return_value=True,
+        ), patch("bkflow.plugin.services.plugin_schema_service.SpacePluginCatalogEntry") as mock_entry, patch(
+            "bkflow.plugin.services.plugin_schema_service.SourceGroupService.to_legacy_source_key",
+            side_effect=to_legacy or self._legacy_key_map,
+        ), patch(
+            "bkflow.plugin.services.plugin_schema_service.PluginSchemaService._list_component_plugins",
+            return_value=[],
+        ), patch(
+            "bkflow.plugin.services.plugin_schema_service.PluginSchemaService._list_remote_plugins",
+            return_value=[],
+        ), patch(
+            "bkflow.plugin.services.plugin_schema_service.PluginSchemaService._list_uniform_api_plugins",
+            return_value=api_plugins,
+        ):
+            mock_entry.objects.filter.return_value = self._mock_entries(entries)
+            return PluginSchemaService(space_id=1).list_plugins()
+
+    def test_custom_source_key_aligned(self):
+        """目录 api_key 与配置里的 source_key 不同时，翻译后仍能匹配老 V4 列表"""
+        plugins, count = self._run_list_plugins(
+            entries=[("api", "default", "open_plugin_001")],
+            api_plugins=[
+                {
+                    "code": "open_plugin_001",
+                    "plugin_type": "uniform_api",
+                    "source_key": "bk_sops_api",
+                    "wrapper_version": "v4.0.0",
+                }
+            ],
+        )
+
+        assert count == 1
+        assert plugins[0]["code"] == "open_plugin_001"
+
+    def test_multiple_api_keys_sharing_legacy_source_key(self):
+        """多个 api_key 共用一个老 source_key 时映射为同一身份，都能匹配"""
+        plugins, count = self._run_list_plugins(
+            entries=[("api", "default", "open_plugin_001"), ("api", "extra", "open_plugin_002")],
+            api_plugins=[
+                {
+                    "code": "open_plugin_001",
+                    "plugin_type": "uniform_api",
+                    "source_key": "bk_sops_api",
+                    "wrapper_version": "v4.0.0",
+                },
+                {
+                    "code": "open_plugin_002",
+                    "plugin_type": "uniform_api",
+                    "source_key": "bk_sops_api",
+                    "wrapper_version": "v4.0.0",
+                },
+            ],
+            to_legacy=lambda space_id, api_key: "bk_sops_api",
+        )
+
+        assert count == 2
+
+    def test_legacy_v2_v3_uses_default_legacy_source_key(self):
+        """V2/V3 远端列表无 source_key 时，用 default 来源的老口径兜底"""
+        plugins, count = self._run_list_plugins(
+            entries=[("api", "default", "open_plugin_v3")],
+            api_plugins=[
+                {
+                    "code": "open_plugin_v3",
+                    "plugin_type": "uniform_api",
+                    "wrapper_version": "v3.0.0",
+                }
+            ],
+        )
+
+        assert count == 1
+        assert plugins[0]["code"] == "open_plugin_v3"
+
+    def test_disabled_source_still_filtered_out(self):
+        """目录未启用的身份仍会被过滤，不会因口径转换放宽可见性"""
+        plugins, count = self._run_list_plugins(
+            entries=[("api", "default", "open_plugin_001")],
+            api_plugins=[
+                {
+                    "code": "open_plugin_001",
+                    "plugin_type": "uniform_api",
+                    "source_key": "bk_sops_api",
+                    "wrapper_version": "v4.0.0",
+                },
+                {
+                    "code": "open_plugin_other",
+                    "plugin_type": "uniform_api",
+                    "source_key": "bk_sops_api",
+                    "wrapper_version": "v4.0.0",
+                },
+            ],
+        )
+
+        assert count == 1
+        assert plugins[0]["code"] == "open_plugin_001"
+
+    @patch(
+        "bkflow.plugin.services.plugin_schema_service.PluginMigrationService.is_ready",
+        new=lambda *args, **kwargs: False,
+    )
+    @patch("bkflow.plugin.services.plugin_schema_service.SpacePluginCatalogEntry")
+    @patch("bkflow.plugin.services.plugin_schema_service.PluginSchemaService._list_component_plugins", return_value=[])
+    @patch("bkflow.plugin.services.plugin_schema_service.PluginSchemaService._list_remote_plugins", return_value=[])
+    @patch(
+        "bkflow.plugin.services.plugin_schema_service.PluginSchemaService._list_uniform_api_plugins",
+        return_value=[],
+    )
+    def test_unmigrated_space_skips_catalog_filter(self, mock_api, mock_remote, mock_comp, mock_entry):
+        """未迁移空间不查询目录白名单"""
+        PluginSchemaService(space_id=1).list_plugins()
+
+        mock_entry.objects.filter.assert_not_called()
