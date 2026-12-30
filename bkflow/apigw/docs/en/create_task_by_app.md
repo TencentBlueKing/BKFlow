@@ -6,6 +6,8 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 In global spaces, the verified user, global application, space binding and template binding must all match.
 
+Failed application, tenant or required user identity checks return HTTP 403. Failed requests do not emit a task creation event.
+
 ### Resource description
 
 Create a task with bk_app_code authorization
@@ -163,7 +165,7 @@ bk_app_code mismatch:
 | Field      | Type     | Description                    |
 |---------|--------|-----------------------|
 | result  | bool   | Operation result: true for success, false for failure |
-| code    | int    | Response code: 0 for success, any other value for failure     |
+| code    | int / string | Response code: 0 for success, any other value for failure     |
 | message | string | Error message                  |
 | data    | dict   | Response data                  |
 

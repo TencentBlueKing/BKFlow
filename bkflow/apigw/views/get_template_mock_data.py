@@ -34,8 +34,8 @@ from bkflow.utils import err_code
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_template_mock_data(request, space_id, template_id):
     template = Template.objects.filter(id=template_id, space_id=space_id, is_deleted=False).first()
     if template is not None:

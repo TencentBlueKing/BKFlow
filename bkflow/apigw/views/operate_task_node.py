@@ -29,6 +29,7 @@ from bkflow.apigw.serializers.task import (
     OpenPluginCallbackSerializer,
     OperateTaskNodeSerializer,
 )
+from bkflow.apigw.utils import global_task_result
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
@@ -53,8 +54,8 @@ def _is_open_plugin_callback_request(operation, request):
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def operate_task_node(request, space_id, task_id, node_id, operation):
     data = json.loads(request.body)
     is_open_plugin_callback = _is_open_plugin_callback_request(operation, request)
@@ -82,4 +83,6 @@ def operate_task_node(request, space_id, task_id, node_id, operation):
             data["_callback_token"] = request.META.get("HTTP_X_CALLBACK_TOKEN", "")
             data = {"operator": "system", "data": _build_open_plugin_callback_payload(data)}
         result = client.node_operate(forward_task_id, node_id, operation, data)
-        return result
+        if is_open_plugin_callback:
+            return result
+        return global_task_result(request, result)

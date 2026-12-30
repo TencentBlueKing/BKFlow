@@ -36,8 +36,8 @@ from bkflow.space.models import Credential, CredentialScope
 @csrf_exempt
 @require_http_methods(["PUT", "PATCH"])
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def update_credential(request, space_id, credential_id):
     """
     更新凭证

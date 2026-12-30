@@ -42,7 +42,13 @@ Supported operations:
 
 | Field      | Type     | Required | Description       |
 |---------|--------|----|----------|
-| operator | string | No  | Operator; defaults to the current user |
+| operator | string | No  | Operator; overridden by the server with the authenticated user, callers do not need to specify it |
+
+### Permission notes
+
+- Operating an ordinary task in a `global` space requires the task's `OPERATE` permission (a TASK OPERATE grant via `BKFLOW-TOKEN`); a VIEW-only grant cannot operate the task.
+- The `MOCK` permission can operate ordinary tasks only in `single` spaces; in a `global` space it is limited to MOCK tasks and does not automatically authorize ordinary task operations.
+- `single` spaces keep the legacy `MOCK` compatibility.
 
 ### Request example
 
@@ -50,8 +56,7 @@ Supported operations:
 {
     "bk_app_code": "xxxx",
     "bk_app_secret": "xxxx",
-    "bk_username or bk_token": "xxxx",
-    "operator": "admin"
+    "bk_username or bk_token": "xxxx"
 }
 ```
 

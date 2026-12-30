@@ -216,6 +216,8 @@ class Token(models.Model):
         target_resource_type=None,
         request=None,
         tenant_id=None,
+        *,
+        for_task_operation=False,
     ) -> bool:
         """校验主票据后，由一条完整授权独立满足资源类型、范围与操作。"""
         from bkflow.permission.resource_matching import matches_resource
@@ -235,6 +237,7 @@ class Token(models.Model):
                 target_resource_type,
                 db_token.is_composite,
                 tenant_id=effective_tenant,
+                for_task_operation=for_task_operation,
             )
             for grant in db_token.get_grants()
         )

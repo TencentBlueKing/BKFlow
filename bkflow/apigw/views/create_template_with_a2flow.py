@@ -54,8 +54,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 @record_operation(
     RecordType.template.name,
     TemplateOperationType.create.name,

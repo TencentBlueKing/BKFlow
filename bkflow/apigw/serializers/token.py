@@ -22,8 +22,9 @@ import logging
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
-from bkflow.apigw.exceptions import CreateTokenException
+from bkflow.apigw.exceptions import CreateTokenException, GatewayResourceNotFound
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.permission.grants import Grant, canonical_grants
 from bkflow.permission.models import Token
@@ -37,16 +38,32 @@ logger = logging.getLogger("root")
 
 
 class TokenResourceValidator:
-    def __init__(self, space_id, resource_type, resource_id, tenant_id=None):
+    def __init__(self, space_id, resource_type, resource_id, tenant_id=None, global_space=False):
         self.space_id = space_id
         self.resource_type = resource_type
         self.resource_id = resource_id
         self.tenant_id = tenant_id
+        self.global_space = global_space
 
     def task_exists(self, task_id):
         client = TaskComponentClient(space_id=self.space_id, tenant_id=self.tenant_id)
         query_data = {"id": task_id, "space_id": self.space_id, "limit": 1, "offset": 0}
         resp = client.task_list(data=query_data)
+        if self.global_space:
+            data = resp.get("data") if isinstance(resp, dict) and resp.get("result") is True else None
+            if not isinstance(data, dict) or type(data.get("count")) is not int:
+                raise CreateTokenException(_("无法核验任务资源"))
+            if data["count"] == 0:
+                return False
+            rows = data.get("results")
+            if data["count"] != 1 or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                raise CreateTokenException(_("无法核验任务资源"))
+            task = rows[0]
+            return (
+                str(task.get("id")) == str(task_id)
+                and str(task.get("space_id")) == str(self.space_id)
+                and task.get("tenant_id") == self.tenant_id
+            )
         if not resp.get("result"):
             logger.info(
                 "[TokenResourceValidator] query task list error, code=%s, message=%s",
@@ -115,6 +132,8 @@ class TokenResourceValidator:
                 space_id=self.space_id, scope_type=scope_type, scope_value=scope_value, is_deleted=False
             )
         if not any(is_template_writable(template, self.tenant_id) for template in templates):
+            if self.global_space:
+                raise PermissionDenied(_("共享模板不允许编辑或调试"))
             raise CreateTokenException(_("token申请失败，共享模板不允许编辑或调试"))
 
     def validate(self):
@@ -125,6 +144,8 @@ class TokenResourceValidator:
             raise CreateTokenException(_("token申请失败，不支持的资源类型"))
 
         if not is_exists_func(self.resource_id):
+            if self.global_space:
+                raise GatewayResourceNotFound()
             raise CreateTokenException(_("token申请失败，对应的资源不存在"))
 
 
@@ -167,11 +188,16 @@ class CompositeTokenSerializer(serializers.Serializer):
             try:
                 if validator is None:
                     validator = TokenResourceValidator(
-                        self.context["space_id"], *resource, tenant_id=self.context.get("tenant_id")
+                        self.context["space_id"],
+                        *resource,
+                        tenant_id=self.context.get("tenant_id"),
+                        global_space=self.context.get("global_space", False),
                     )
                     validator.validate()
                     validated_resources[resource] = validator
                 validator.validate_permission(grant.permission_type)
+            except (GatewayResourceNotFound, PermissionDenied):
+                raise
             except Exception as exc:
                 raise CreateTokenException(f"grants[{index}]: {exc}") from exc
         return canonical_grants(grants)

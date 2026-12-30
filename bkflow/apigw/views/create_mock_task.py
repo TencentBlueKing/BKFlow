@@ -43,8 +43,8 @@ from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenan
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def create_mock_task(request, space_id):
     data = json.loads(request.body)
     ser = CreateMockTaskWithTemplateIdSerializer(data=data)

@@ -6,6 +6,10 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 Issues a token only to the verified caller. In multi-tenant mode the gateway username, signed-in username and request tenant must match the caller.
 
+In global spaces, missing or inaccessible resources return not_found. Requesting EDIT or MOCK on a shared template returns HTTP 403. Rejected requests cannot issue or renew a token.
+
+Failed application, tenant or required user identity checks return HTTP 403.
+
 ### Resource description
 
 Create or retrieve a resource access token. This endpoint supports legacy single-grant requests and the new grants format.
@@ -77,7 +81,7 @@ For resource_type SCOPE:
 | VIEW    | View tasks and workflows in a scope |
 | EDIT    | View and edit workflows in a scope; does not automatically grant task operation permissions |
 | OPERATE | View and operate tasks in a scope; also allows preview_task_tree on templates |
-| MOCK    | View, edit, and debug workflows in a scope, plus viewing, operating, and accessing mock data through the task permission class; that task permission class does not restrict create_method |
+| MOCK    | View, edit, and debug workflows in a scope, plus viewing, operating, and accessing mock data through the task permission class; operating ordinary tasks is allowed only in single spaces, while global spaces only permit operating MOCK tasks |
 
 MOCK debugging may create, start, or terminate real engine tasks; it is not a read-only simulation. Task tokens can authorize descendant tasks through parent relationships, but a child token does not authorize its parent. Scope matching uses the resource's current scope. `FLOW_VIEW`, `FLOW_EDIT`, and `FLOW_MOCK` are template permission indicators displayed in task details, not additional permission types issued by this endpoint.
 

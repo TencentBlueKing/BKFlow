@@ -56,4 +56,6 @@ python manage.py backfill_tenant_attribution --module engine --mapping default.j
 
 每次 READY 只代表本模块及其可见统计库通过检查。所有引擎都通过且业务对账完成后，才能另行评审生成非空约束迁移。若需要回退，在同一统计库里已经出现跨引擎同号任务后不能直接恢复旧的单列唯一键。
 
-启用 global 创建前，在实际部署验证 PaaS 应用标识、网关原始已认证字段、iframe 和多引擎的事件及通知。没有可信用户目录时，global 拒绝 `apply_token_by_app` 和无法确认操作者的代办。可由已验证本人调用 `apply_token`。
+启用 global 创建前，在实际部署验证 PaaS 应用标识、网关原始已认证字段、iframe 和多引擎的事件及通知。本人使用 `apply_token`，普通任务接口的操作人仍须与认证用户一致。
+
+启用应用代申请时，分别核对调用应用访问 BKFlow `apply_token_by_app` 的授权、BKFlow 服务应用访问 bk-user `retrieve_user` 的授权，以及目标租户下的目录查询结果。仅为请求租户中身份一致且已启用的用户签发或复用票据。用户目录不可用时拒绝代申请。详见[应用代申请接口](../../bkflow/apigw/docs/zh/apply_token_by_app.md)。

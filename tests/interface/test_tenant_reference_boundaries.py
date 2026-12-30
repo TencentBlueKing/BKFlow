@@ -16,7 +16,8 @@ from bkflow.apigw.serializers.template import (
     UpdateTemplateSerializer,
 )
 from bkflow.exceptions import ValidationError as FlowValidationError
-from bkflow.space.models import Space
+from bkflow.space.configs import GatewayExpressionConfig, UniformApiConfig
+from bkflow.space.models import Credential, Space, SpaceConfig
 from bkflow.template.debug.service import DebugService
 from bkflow.template.models import Template, TemplateReference, TemplateSnapshot
 from bkflow.template.tenant import validate_template_references
@@ -27,12 +28,13 @@ from bkflow.utils.pipeline import (
 )
 
 
-def invoke(view, action, data=None, method="get", internal=False, **kwargs):
+def invoke(view, action, data=None, method="get", internal=False, user_tenant="a", **kwargs):
     request = getattr(APIRequestFactory(), method)("/boundary-test/", data or {}, format="json")
     request.token = ""
     request.app_internal_token = settings.APP_INTERNAL_TOKEN if internal else ""
     force_authenticate(
-        request, user=SimpleNamespace(username="admin", tenant_id="a", is_superuser=True, is_authenticated=True)
+        request,
+        user=SimpleNamespace(username="admin", tenant_id=user_tenant, is_superuser=True, is_authenticated=True),
     )
     return view.as_view({method: action})(request, **kwargs)
 
@@ -227,6 +229,101 @@ def test_public_preview_cannot_read_foreign_snapshot(templates, enabled):
             )
             assert response.data["result"] is expected, response.data
             assert "PRIVATE_NODE_b" not in str(response.data)
+
+
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_shared_system_preview_only_reads_published_snapshot(templates):
+    """共享 system 模板的其他租户只能预览正式版本，不能按 md5 读取私有草稿。"""
+    global_space = Space.objects.create(name="global", tenant_mode="global", tenant_id="system", app_code="global-app")
+    published_snapshot = TemplateSnapshot.create_snapshot(build_default_pipeline_tree(), "admin", "1.0.0")
+    template = Template.objects.create(
+        name="shared", space_id=global_space.pk, tenant_id="system", snapshot_id=published_snapshot.pk
+    )
+    published_snapshot.template_id = template.pk
+    published_snapshot.save(update_fields=["template_id"])
+    draft_tree = build_default_pipeline_tree()
+    next(iter(draft_tree["activities"].values()))["name"] = "SYSTEM_PRIVATE_DRAFT"
+    draft_snapshot = TemplateSnapshot.create_unpublished_snapshot(draft_tree, "admin", draft=True)
+    draft_snapshot.template_id = template.pk
+    draft_snapshot.save(update_fields=["template_id"])
+    with override_settings(ENABLE_MULTI_TENANT_MODE=True):
+        published_response = invoke(
+            TemplateViewSet,
+            "preview_task_tree",
+            {"appoint_node_ids": [], "is_draft": False, "version": published_snapshot.md5sum},
+            "post",
+            pk=template.pk,
+        )
+        draft_response = invoke(
+            TemplateViewSet,
+            "preview_task_tree",
+            {"appoint_node_ids": [], "is_draft": False, "version": draft_snapshot.md5sum},
+            "post",
+            pk=template.pk,
+        )
+    assert published_response.data.get("result") is True
+    assert "SYSTEM_PRIVATE_DRAFT" not in str(published_response.data)
+    assert "SYSTEM_PRIVATE_DRAFT" not in str(draft_response.data)
+
+
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_shared_system_template_hides_space_credentials_from_other_tenant(templates):
+    """共享模板不能把 global 空间凭证列表暴露给其他租户。"""
+    global_space = Space.objects.create(name="global", tenant_mode="global", tenant_id="system", app_code="global-app")
+    snapshot = TemplateSnapshot.create_snapshot(build_default_pipeline_tree(), "admin", "1.0.0")
+    template = Template.objects.create(
+        name="shared", space_id=global_space.pk, tenant_id="system", snapshot_id=snapshot.pk
+    )
+    snapshot.template_id = template.pk
+    snapshot.save(update_fields=["template_id"])
+    Credential.objects.create(
+        space_id=global_space.pk,
+        name="global-secret",
+        type="CUSTOM",
+        content={"token": "private"},
+        scope_level="all",
+        creator="admin",
+    )
+    with override_settings(ENABLE_MULTI_TENANT_MODE=True):
+        foreign = invoke(TemplateViewSet, "credentials", pk=template.pk)
+        owner = invoke(TemplateViewSet, "credentials", pk=template.pk, user_tenant="system")
+    assert foreign.data["data"] == {"results": [], "count": 0}, foreign.data
+    assert "global-secret" not in str(foreign.data)
+    assert owner.data["data"]["count"] == 1, owner.data
+
+
+@override_settings(BLOCK_ADMIN_PERMISSION=False)
+def test_shared_system_template_hides_private_space_config(templates):
+    """共享模板不能把 global 空间的 uniform_api 配置暴露给其他租户。"""
+    global_space = Space.objects.create(name="global", tenant_mode="global", tenant_id="system", app_code="global-app")
+    snapshot = TemplateSnapshot.create_snapshot(build_default_pipeline_tree(), "admin", "1.0.0")
+    template = Template.objects.create(
+        name="shared", space_id=global_space.pk, tenant_id="system", snapshot_id=snapshot.pk
+    )
+    snapshot.template_id = template.pk
+    snapshot.save(update_fields=["template_id"])
+    SpaceConfig.objects.batch_update(
+        global_space.pk,
+        {
+            UniformApiConfig.name: {
+                "api": {
+                    "demo": {
+                        "meta_apis": "https://secret.example/meta",
+                        "api_categories": "https://secret.example/categories",
+                        "display_name": "demo",
+                        "headers": {"Authorization": "Bearer private-header"},
+                    }
+                }
+            },
+            GatewayExpressionConfig.name: "FEEL",
+        },
+    )
+    with override_settings(ENABLE_MULTI_TENANT_MODE=True):
+        foreign = invoke(TemplateViewSet, "get_space_related_configs", pk=template.pk)
+        owner = invoke(TemplateViewSet, "get_space_related_configs", pk=template.pk, user_tenant="system")
+    assert foreign.status_code == 200, foreign.data
+    assert "secret.example" not in str(foreign.data) and "private-header" not in str(foreign.data)
+    assert "secret.example" in str(owner.data) and "private-header" in str(owner.data)
 
 
 @pytest.mark.parametrize("enabled", [False, True])

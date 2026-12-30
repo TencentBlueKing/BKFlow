@@ -41,8 +41,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def apply_webhook_configs(request, space_id):
     """
     全量应用webhook配置，会覆盖原有配置

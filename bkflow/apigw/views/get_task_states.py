@@ -23,6 +23,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
+from bkflow.apigw.utils import global_task_result
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.utils.tenant import resolve_internal_tenant_id
 
@@ -31,10 +32,10 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_task_states(request, space_id, task_id):
     client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     data = {"space_id": space_id}
     result = client.get_task_states(task_id, data=data)
-    return result
+    return global_task_result(request, result)

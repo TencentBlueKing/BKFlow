@@ -29,6 +29,7 @@ from webhook.signals import event_broadcast_signal
 
 from bkflow.apigw.decorators import check_template_bk_app_code, return_json_response
 from bkflow.apigw.serializers.task import CreateTaskByAppSerializer
+from bkflow.apigw.utils import global_task_result
 from bkflow.constants import TaskTriggerMethod, WebhookEventType
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.exceptions import ValidationError
@@ -44,8 +45,8 @@ from bkflow.utils.trace import CallFrom, trace_view
 @require_POST
 @apigw_require
 @trace_view(attr_keys=["template_id"], call_from=CallFrom.APIGW.value)
-@check_template_bk_app_code
 @return_json_response
+@check_template_bk_app_code
 def create_task_by_app(request, template_id):
     """
     通过 bk_app_code 权限校验创建任务
@@ -110,7 +111,10 @@ def create_task_by_app(request, template_id):
     )
 
     client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
-    result = client.create_task(create_task_data)
+    result = global_task_result(request, client.create_task(create_task_data))
+
+    if result.get("result") is not True or not isinstance(result.get("data"), dict):
+        return result
 
     task_data = result["data"]
     task_tenant_id = create_task_data.get("tenant_id")

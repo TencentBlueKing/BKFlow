@@ -48,8 +48,8 @@ from bkflow.utils.tenant import resolve_internal_tenant_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_template_bk_app_code
 @return_json_response
+@check_template_bk_app_code
 def get_template_detail_by_app(request, template_id):
     """
     通过 bk_app_code 权限校验获取模板详情
