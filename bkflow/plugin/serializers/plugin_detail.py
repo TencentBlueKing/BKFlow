@@ -24,9 +24,11 @@ class PluginDetailRequestSerializer(serializers.Serializer):
     plugin_type = serializers.ChoiceField(choices=("component", "remote_plugin", "uniform_api"))
     plugin_code = serializers.CharField()
     plugin_version = serializers.CharField()
-    source_key = serializers.CharField(required=False, allow_blank=True, default="")
-    scope_type = serializers.CharField(required=False, allow_blank=True, default="")
-    scope_value = serializers.CharField(required=False, allow_blank=True, default="")
+    source_key = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
+    # 模板的 scope_type / scope_value 允许为空，前端会把空值原样传成 null，
+    # 这里允许 null 并在 validate 里归一成空串，避免直接被判「字段不能为 null」
+    scope_type = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
+    scope_value = serializers.CharField(required=False, allow_blank=True, allow_null=True, default="")
 
     def to_internal_value(self, data):
         """拒绝契约外字段，避免请求参数被静默忽略。"""
@@ -37,6 +39,10 @@ class PluginDetailRequestSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         """校验来源和业务范围。"""
+        # 显式传 null 的来源/范围统一归一成空串，下游按「无来源 / 无范围」处理
+        attrs["source_key"] = attrs.get("source_key") or ""
+        attrs["scope_type"] = attrs.get("scope_type") or ""
+        attrs["scope_value"] = attrs.get("scope_value") or ""
         if attrs["plugin_type"] == "uniform_api" and not attrs["source_key"]:
             raise serializers.ValidationError({"source_key": "uniform_api plugin requires source_key"})
         if attrs["scope_type"] in ("biz", "cmdb_biz") and attrs["scope_value"]:

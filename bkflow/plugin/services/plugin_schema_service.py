@@ -41,6 +41,14 @@ from bkflow.plugin.services.uniform_api_meta import (
     extract_uniform_api_meta_data,
 )
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
+from bkflow.plugin_catalog.constants import WRAPPER_CODES
+from bkflow.plugin_catalog.models import (
+    PluginCatalogStatus,
+    PluginType,
+    SpacePluginCatalogEntry,
+)
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
+from bkflow.plugin_catalog.services.source_group_service import SourceGroupService
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
     SpacePluginConfig,
@@ -54,8 +62,6 @@ from plugin_service.plugin_client import PluginServiceApiClient
 logger = logging.getLogger("root")
 
 PLUGIN_SCHEMA_CACHE_TTL = 300
-
-WRAPPER_CODES = {"remote_plugin", "uniform_api", "subprocess_plugin"}
 
 EXTERNAL_PLUGIN_TYPE_MAP = {
     "component": "component",
@@ -74,6 +80,65 @@ class PluginSchemaService:
         self.username = username
         self.scope_type = scope_type
         self.scope_id = scope_id
+        self._catalog_managed = None
+        self._default_legacy_source_key = None
+
+    @property
+    def catalog_managed(self):
+        """该空间是否已完成「插件目录」迁移（ready=True）。
+
+        已迁移空间的插件可见性判定权威收敛到 `SpacePluginCatalogEntry.status`，
+        未迁移空间沿用原有的黑白名单/授权/开放插件开关逻辑。
+        """
+        if self._catalog_managed is None:
+            self._catalog_managed = PluginMigrationService.is_ready(self.space_id)
+        return self._catalog_managed
+
+    def _get_catalog_visible_identities(self):
+        """已迁移空间里处于"可用"状态的插件身份集合（统一到老口径 source_key）。
+
+        插件目录以 `api_key` 作为 API 来源标识，而本服务的插件列表仍使用老口径
+        `api_entry.source_key or api_key`，这里把目录侧翻译成老口径，才能与
+        `_plugin_identity` 正确匹配（见 `SourceGroupService.to_legacy_source_key`）。
+        """
+        legacy_key_map = {}
+        identities = set()
+        entries = SpacePluginCatalogEntry.objects.filter(
+            space_id=self.space_id, status=PluginCatalogStatus.ENABLE, is_deleted=False
+        ).values_list("plugin_type", "source_key", "plugin_code")
+        for plugin_type, source_key, plugin_code in entries:
+            if plugin_type == PluginType.API and source_key:
+                if source_key not in legacy_key_map:
+                    legacy_key_map[source_key] = SourceGroupService.to_legacy_source_key(self.space_id, source_key)
+                source_key = legacy_key_map[source_key]
+            identities.add((plugin_type, source_key, plugin_code))
+        return identities
+
+    def _get_default_legacy_source_key(self):
+        """V2/V3 远端列表只走 default 来源，返回其老口径 source_key。"""
+        if self._default_legacy_source_key is None:
+            self._default_legacy_source_key = SourceGroupService.to_legacy_source_key(
+                self.space_id, UniformApiConfig.Keys.DEFAULT_API_KEY.value
+            )
+        return self._default_legacy_source_key
+
+    def _plugin_identity(self, plugin_info):
+        """把三种来源的插件信息统一映射到插件目录的身份三元组 (plugin_type, source_key, plugin_code)。
+
+        PluginSchemaService 内部用 component/remote_plugin/uniform_api 三种命名，
+        插件目录用 builtin/bk_plugin/api；两侧 source_key 均使用老口径。
+        """
+        ptype = plugin_info.get("plugin_type")
+        code = plugin_info.get("code") or plugin_info.get("plugin_id") or ""
+        if ptype == "component":
+            return ("builtin", "", code)
+        if ptype == "remote_plugin":
+            return ("bk_plugin", "", code)
+        source_key = plugin_info.get("source_key")
+        if not source_key and plugin_info.get("wrapper_version") != OPEN_PLUGIN_WRAPPER_VERSION:
+            # V2/V3 远端列表不带 source_key，且只来自 default 来源，补上其老口径来源
+            source_key = self._get_default_legacy_source_key()
+        return ("api", source_key or "", code)
 
     def list_plugins(self, keyword=None, plugin_type=None, with_detail=False, limit=100, offset=0, plugin_source=None):
         """
@@ -100,15 +165,25 @@ class PluginSchemaService:
         else:
             handlers = type_handlers
 
+        # 已迁移空间：内置插件不再套用旧的黑白名单配置（旧配置迁移后已降级为只读历史配置），
+        # 可见性统一由插件目录的 status 决定，避免出现"两套权威"长期并存。
+        catalog_managed = self.catalog_managed
+        visible_identities = self._get_catalog_visible_identities() if catalog_managed else None
+
         for ptype, handler in handlers.items():
             try:
                 if ptype == "uniform_api":
                     plugins = handler(keyword=keyword, plugin_source=plugin_source)
+                elif ptype == "component":
+                    plugins = handler(keyword=keyword, use_space_plugin_config=not catalog_managed)
                 else:
                     plugins = handler(keyword=keyword)
                 all_plugins.extend(plugins)
             except Exception:
                 logger.exception("查询 %s 类型插件列表失败", ptype)
+
+        if visible_identities is not None:
+            all_plugins = [plugin for plugin in all_plugins if self._plugin_identity(plugin) in visible_identities]
 
         if with_detail:
             self._fill_schema_batch(all_plugins)
@@ -149,7 +224,12 @@ class PluginSchemaService:
 
     # === 列表查询 ===
 
-    def _list_component_plugins(self, keyword=None):
+    def _list_component_plugins(self, keyword=None, use_space_plugin_config=True):
+        """
+        :param use_space_plugin_config: 是否套用旧的空间插件黑白名单配置。
+            已完成插件目录迁移的空间传 False（可见性改由目录 status 决定）；
+            未迁移空间保持 True，沿用原有行为。
+        """
         qs = ComponentModel.objects.filter(status=True).exclude(code__in=WRAPPER_CODES)
 
         system_allow_list = SpacePluginConfigModel.objects.get_space_allow_list(self.space_id)
@@ -157,11 +237,12 @@ class PluginSchemaService:
         if space_plugins:
             qs = qs.exclude(code__in=list(space_plugins))
 
-        scope_code = "{}_{}".format(self.scope_type, self.scope_id) if self.scope_type and self.scope_id else None
-        space_plugin_config = SpaceConfig.get_config(space_id=self.space_id, config_name=SpacePluginConfig.name)
-        if space_plugin_config and scope_code:
-            parser = SpacePluginConfigParser(space_plugin_config)
-            qs = parser.get_filtered_plugin_qs(scope_code, qs)
+        if use_space_plugin_config:
+            scope_code = "{}_{}".format(self.scope_type, self.scope_id) if self.scope_type and self.scope_id else None
+            space_plugin_config = SpaceConfig.get_config(space_id=self.space_id, config_name=SpacePluginConfig.name)
+            if space_plugin_config and scope_code:
+                parser = SpacePluginConfigParser(space_plugin_config)
+                qs = parser.get_filtered_plugin_qs(scope_code, qs)
 
         results = []
         seen_codes = {}

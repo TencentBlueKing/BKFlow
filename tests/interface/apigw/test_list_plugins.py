@@ -93,12 +93,13 @@ class TestListPluginsView(SimpleTestCase):
         self.factory = RequestFactory()
 
     @override_settings(BK_APIGW_REQUIRE_EXEMPT=True)
+    @patch("bkflow.plugin.services.plugin_schema_service.PluginMigrationService.is_ready", return_value=False)
     @patch("bkflow.plugin.services.plugin_schema_service.SpacePluginConfigModel")
     @patch("bkflow.plugin.services.plugin_schema_service.SpaceConfig")
     @patch("bkflow.plugin.services.plugin_schema_service.ComponentModel")
     @patch("bkflow.plugin.services.plugin_schema_service.BKPlugin")
     @patch("bkflow.plugin.services.plugin_schema_service.BKPluginAuthorization")
-    def test_list_plugins_success(self, mock_auth, mock_bp, mock_cm, mock_sc, mock_spcm):
+    def test_list_plugins_success(self, mock_auth, mock_bp, mock_cm, mock_sc, mock_spcm, mock_is_ready):
         """测试正常调用 list_plugins"""
         mock_spcm.objects.get_space_allow_list.return_value = []
         mock_sc.get_config.return_value = None
