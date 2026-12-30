@@ -19,6 +19,11 @@ from bkflow.plugin.permissions import (
 from bkflow.plugin.serializers.plugin_detail import PluginDetailRequestSerializer
 from bkflow.plugin.services.plugin_detail import build_detail
 from bkflow.plugin.views import plugin as plugin_views
+from bkflow.plugin_catalog.models import (
+    PluginCatalogStatus,
+    PluginType as CatalogPluginType,
+    SpacePluginCatalogEntry,
+)
 
 EXPECTED_DETAIL_KEYS = {
     "plugin_type",
@@ -315,8 +320,9 @@ class TestComponentModelSetViewSet:
 
     @patch("bkflow.plugin.views.plugin.SpacePluginConfigModel.objects.get_space_allow_list")
     @patch("bkflow.plugin.views.plugin.SpaceConfig.get_config")
-    def test_list_skip_space_config(self, mock_get_config, mock_allow_list):
-        """skip_space_config=true 时不再读取空间插件配置"""
+    @patch("bkflow.plugin.views.plugin.PluginMigrationService.is_ready", return_value=False)
+    def test_list_skip_space_config(self, mock_is_ready, mock_get_config, mock_allow_list):
+        """未迁移空间 skip_space_config=true 时不再读取空间插件配置"""
         mock_allow_list.return_value = []
         response = self.client.get("/api/plugin/?space_id=1&skip_space_config=true")
 
@@ -337,6 +343,39 @@ class TestComponentModelSetViewSet:
 
         assert response.status_code == 200
         mock_parser.get_filtered_plugin_qs.assert_called_once()
+
+    @patch("bkflow.plugin.views.plugin.PluginMigrationService.is_ready", return_value=True)
+    @patch("bkflow.plugin.views.plugin.SpaceConfig.get_config")
+    @patch("bkflow.plugin.views.plugin.SpacePluginConfigParser")
+    def test_list_catalog_managed_filters_builtin_by_catalog(
+        self, mock_parser_cls, mock_get_config, mock_is_ready
+    ):
+        """已迁移空间：内置插件只按插件目录 ENABLE 状态过滤，且不再读旧空间配置"""
+        ComponentModel.objects.create(code="enabled_builtin", name="蓝鲸服务(BK)-启用", version="v1.0", status=True)
+        ComponentModel.objects.create(code="disabled_builtin", name="蓝鲸服务(BK)-停用", version="v1.0", status=True)
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=CatalogPluginType.BUILTIN,
+            plugin_code="enabled_builtin",
+            status=PluginCatalogStatus.ENABLE,
+        )
+        SpacePluginCatalogEntry.objects.create(
+            space_id=1,
+            plugin_type=CatalogPluginType.BUILTIN,
+            plugin_code="disabled_builtin",
+            status=PluginCatalogStatus.DISABLED,
+        )
+
+        request = Request(APIRequestFactory().get("/api/plugin/?space_id=1&skip_space_config=true"))
+        view = plugin_views.ComponentModelSetViewSet()
+        view.request = request
+        view.format_kwarg = None
+        view.action = "list"
+        view.kwargs = {}
+
+        assert list(view.get_queryset().values_list("code", flat=True)) == ["enabled_builtin"]
+        mock_parser_cls.assert_not_called()
+        mock_get_config.assert_not_called()
 
 
 @pytest.mark.parametrize("composite", [False, True])
