@@ -61,10 +61,16 @@ class TemplateManager(models.Manager):
         version=None,
         is_draft=True,
         tenant_id=None,
+        created_template_ids=None,
     ):
         """
         复制流程模版 snapshot 深拷贝复制 其他浅拷贝复制 其他关联资源如 mock 数据、决策表数据等暂不拷贝
         暂不支持拷贝带决策表插件的流程
+
+        :param created_template_ids: 可选list，用于收集本次复制过程中**新建**的模板 id
+            （含递归复制的子流程）。调用方据此补做"插件引用重算"等派生数据的初始化——
+            本模块不依赖 bkflow.plugin_catalog，保持依赖方向单一（plugin_catalog -> template），
+            避免 template <-> plugin_catalog 的循环导入。
         """
         from bkflow.template.tenant import (
             get_template_read_pipeline_tree,
@@ -100,6 +106,7 @@ class TemplateManager(models.Manager):
                         version=node["version"],
                         is_draft=False,
                         tenant_id=tenant_id,
+                        created_template_ids=created_template_ids,
                     )
                     node["template_id"] = new_sub_template.id
                     node["version"] = new_sub_template.version
@@ -137,6 +144,11 @@ class TemplateManager(models.Manager):
             template.save()
             copyed_snapshot.template_id = template.id
             copyed_snapshot.save(update_fields=["template_id"])
+        # 注意：复制出来的流程的"插件引用记录"由调用方（TemplateViewSet.copy_template）负责重算，
+        # 不在本模块做——template.models 不依赖 bkflow.plugin_catalog，保持依赖方向单一
+        # （plugin_catalog -> template），避免 template <-> plugin_catalog 的循环导入。
+        if created_template_ids is not None:
+            created_template_ids.append(template.id)
         return template
 
 
@@ -216,10 +228,19 @@ class Template(CommonModel):
 
     @property
     def pipeline_tree(self):
+        return self._get_pipeline_tree(allow_deleted=False)
+
+    def get_detail_pipeline_tree(self):
+        """保留父快照中的同空间软删除引用，供详情展示和修复旧流程使用。"""
+        return self._get_pipeline_tree(allow_deleted=True)
+
+    def _get_pipeline_tree(self, *, allow_deleted):
         from bkflow.template.tenant import validate_template_references
 
         pipeline_tree = self.snapshot.data
-        validate_template_references(self.space_id, pipeline_tree, tenant_id=self.tenant_id)
+        validate_template_references(
+            self.space_id, pipeline_tree, tenant_id=self.tenant_id, allow_deleted=allow_deleted
+        )
         return pipeline_tree
 
     def build_callback_data(self, operate_type):
@@ -276,76 +297,91 @@ class Template(CommonModel):
             template_id=self.id, draft=False, auto_save=False, is_deleted=False
         ).exists()
 
+    def get_baseline_pipeline_tree(self):
+        """
+        取本流程当前的基线流程树（用于"本次保存相对基线新增了哪些节点"的判定）：
+
+        - 优先取当前草稿快照（更新草稿场景：基线=保存前的旧草稿）
+        - 其次取当前已发布版本（从已发布版本再次编辑的场景）
+        - 都没有则返回 None（新建流程，此时所有节点都算新增）
+
+        该方法由插件目录的"新增已下架插件拦截"使用，
+        实现放在模板侧，使 plugin_catalog 不需要反向依赖 template.models，避免循环导入。
+        """
+        draft = TemplateSnapshot.objects.filter(template_id=self.id, draft=True).order_by("-id").first()
+        if draft is not None:
+            return draft.data
+
+        snapshot_id = getattr(self, "snapshot_id", None)
+        if snapshot_id:
+            snapshot = (
+                TemplateSnapshot.objects.filter(id=snapshot_id, draft=False, is_deleted=False).order_by("-id").first()
+            )
+            if snapshot is not None:
+                return snapshot.data
+        return None
+
     @property
     def subprocess_info(self):
-        from bkflow.template.tenant import validate_template_references
-
-        subprocess_info = TemplateReference.objects.filter(root_template_id=self.id).values(
+        """展示仍属于本空间的子流程，忽略历史索引中的失效引用。"""
+        references = TemplateReference.objects.filter(root_template_id=self.id).values(
             "subprocess_template_id", "subprocess_node_id", "version", "always_use_latest"
         )
-        info = []
-        if not subprocess_info:
-            return info
+        valid_ids = {}
+        for item in references:
+            raw_id = item["subprocess_template_id"]
+            if raw_id.isdecimal() and 0 < int(raw_id) <= 2**63 - 1:
+                valid_ids[raw_id] = int(raw_id)
+        if not valid_ids or not self.space_id:
+            return []
 
-        validate_template_references(
-            self.space_id,
-            {
-                "activities": {
-                    item["subprocess_node_id"]: {"type": "SubProcess", "template_id": item["subprocess_template_id"]}
-                    for item in subprocess_info
-                }
-            },
+        versioning = self.validate_space("true")
+        version_field = "version" if versioning else "md5sum"
+        # 兼容未回填归属的当前快照，排除误指向其他模板的快照。
+        current_snapshot = TemplateSnapshot.objects.filter(
+            models.Q(template_id=models.OuterRef("id")) | models.Q(template_id__isnull=True),
+            id=models.OuterRef("snapshot_id"),
+            is_deleted=False,
+        )
+        templates = (
+            Template.objects.filter(id__in=valid_ids.values(), space_id=self.space_id, is_deleted=False)
+            .annotate(current_version=models.Subquery(current_snapshot.values(version_field)[:1]))
+            .in_bulk()
         )
 
-        temp_current_versions = {
-            item.id: item
-            for item in Template.objects.filter(
-                id__in=[int(item["subprocess_template_id"]) for item in subprocess_info]
-            )
-        }
-        md5sums_to_query = []
-        version_to_query = []
-        for item in subprocess_info:
-            if self.validate_space("true") and len(item["version"]) == TEMPLATE_MD5SUM_LENGTH:
-                md5sums_to_query.append(item["version"])
-            elif not self.validate_space("true") and len(item["version"]) != TEMPLATE_MD5SUM_LENGTH:
-                version_to_query.append(item["subprocess_template_id"])
-            else:
+        info = []
+        versions = set()
+        for item in references:
+            template = templates.get(valid_ids.get(item["subprocess_template_id"]))
+            if template is None:
                 continue
+            info.append((item, template))
+            # 版本管理开关切换后，仅转换与当前模式不一致的历史引用。
+            is_md5 = len(item["version"]) == TEMPLATE_MD5SUM_LENGTH
+            if versioning == is_md5:
+                versions.add(item["version"])
 
-        md5_to_version_map = {}
-        version_to_snapshot_map = {}
-        if md5sums_to_query:
-            snapshots = TemplateSnapshot.objects.filter(
-                template_id__in=temp_current_versions, md5sum__in=md5sums_to_query, draft=False
-            ).order_by("id")
-            md5_to_version_map = {
-                (str(snapshot.template_id), snapshot.md5sum): snapshot.version for snapshot in snapshots
-            }
-        if version_to_query:
-            templates = TemplateSnapshot.objects.filter(template_id__in=version_to_query, draft=False).order_by("id")
-            for template in templates:
-                version_to_snapshot_map.setdefault(str(template.template_id), {})[template.version] = template.md5sum
+        source_field = "md5sum" if versioning else "version"
+        snapshots = TemplateSnapshot.objects.filter(
+            template_id__in=templates, draft=False, is_deleted=False, **{f"{source_field}__in": versions}
+        ).order_by("id")
+        version_map = {
+            (template_id, source): target
+            for template_id, source, target in snapshots.values_list("template_id", source_field, version_field)
+        }
 
-        for item in subprocess_info:
-            if self.validate_space("true") and len(item["version"]) == TEMPLATE_MD5SUM_LENGTH:
-                version = md5_to_version_map.get((item["subprocess_template_id"], item["version"]), item["version"])
-            elif not self.validate_space("true") and len(item["version"]) != TEMPLATE_MD5SUM_LENGTH:
-                version = version_to_snapshot_map.get(item["subprocess_template_id"], {}).get(item["version"])
-            else:
-                version = item["version"]
+        result = []
+        for item, template in info:
+            version = item["version"]
+            if version in versions:
+                version = version_map.get((template.id, version), version if versioning else None)
             item["version"] = version
             item["expired"] = (
-                False
-                if item["version"] is None
-                or int(item["subprocess_template_id"]) not in temp_current_versions
-                or item["always_use_latest"]
-                else (item["version"] != temp_current_versions[int(item["subprocess_template_id"])].version)
+                version is not None and not item["always_use_latest"] and version != template.current_version
             )
-            item["subprocess_template_name"] = temp_current_versions[int(item["subprocess_template_id"])].name
-            info.append(item)
-
-        return info
+            item["subprocess_template_name"] = template.name
+            result.append(item)
+        return result
 
     def outputs(self, version=None):
         data = self.get_pipeline_tree_by_version(version)

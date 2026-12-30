@@ -160,7 +160,9 @@ limitations under the License. */
             </i>
           </bk-form-item> -->
         </section>
-        <section class="form-section">
+        <section
+          v-if="common || $route.params.type !== 'clone'"
+          class="form-section">
           <h4>
             <span>{{ $t("通知") }}</span>
             <span class="tip-desc">{{
@@ -177,7 +179,9 @@ limitations under the License. */
             :is-view-mode="isViewMode"
             @change="onSelectNotifyConfig" />
         </section>
-        <section class="form-section">
+        <section
+          v-if="common || $route.params.type !== 'clone'"
+          class="form-section">
           <h4>
             <span>{{ $t("触发器") }}</span>
             <span class="tip-desc">{{
@@ -193,7 +197,9 @@ limitations under the License. */
             "
             @change="onTriggerConfigChange" />
         </section>
-        <section class="form-section http-callback-section">
+        <section
+          v-if="common || $route.params.type !== 'clone'"
+          class="form-section http-callback-section">
           <h4>
             <span>{{ $t('HTTP回调') }}</span>
             <span class="tip-desc">{{ $t('支持在流程结束（成功或失败）后，把任务输出的内容和执行结果作为参数调用回调接口') }}</span>

@@ -25,6 +25,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from webhook.signals import event_broadcast_signal
 
+from bkflow.ai_decision.inference import available as ai_decision_available
 from bkflow.bk_plugin.models import BKPluginAuthorization
 from bkflow.constants import (
     MAX_LEN_OF_TEMPLATE_NAME,
@@ -41,6 +42,9 @@ from bkflow.permission.services import iter_user_grants
 from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.pipeline_web.preview_base import PipelineTemplateWebPreviewer
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
+from bkflow.plugin_catalog.models import TemplatePluginReferenceRole
+from bkflow.plugin_catalog.services.plugin_guard_service import PluginGuardService
+from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 from bkflow.space.configs import (
     FlowVersioning,
     GatewayExpressionConfig,
@@ -57,6 +61,7 @@ from bkflow.template.models import (
 )
 from bkflow.template.serializers.trigger import TriggerSerializer
 from bkflow.template.tenant import (
+    get_deleted_subprocess_ids,
     get_template_read_pipeline_tree,
     is_shared_system_template,
     resolve_template_tenant_id,
@@ -208,6 +213,12 @@ class TemplateSerializer(serializers.ModelSerializer):
             )
 
         if space_id:
+            #  流程保存拦截：管理侧是否允许使用的下架插件校验
+            PluginGuardService.check_newly_added_offline_plugins(
+                space_id=space_id,
+                pipeline_tree=pipeline_tree,
+                baseline_pipeline_tree=self._get_baseline_pipeline_tree(),
+            )
             OpenPluginSnapshotService.validate_pipeline_tree(space_id=space_id, pipeline_tree=pipeline_tree)
         reference_tenant_id = (
             resolve_template_tenant_id(self.context.get("request"), space_id)
@@ -217,6 +228,15 @@ class TemplateSerializer(serializers.ModelSerializer):
         validate_template_references(space_id, pipeline_tree, tenant_id=reference_tenant_id)
 
         return pipeline_tree
+
+    def _get_baseline_pipeline_tree(self):
+        """保存前的基线流程树：更新草稿时取当前草稿快照，从已发布版本编辑时取当前发布版本；
+        新建流程没有基线（None），此时所有节点都视为新增。
+        具体取法见 `Template.get_baseline_pipeline_tree()`。"""
+        instance = getattr(self, "instance", None)
+        if instance is None:
+            return None
+        return instance.get_baseline_pipeline_tree()
 
     @transaction.atomic()
     def create(self, validated_data):
@@ -237,8 +257,10 @@ class TemplateSerializer(serializers.ModelSerializer):
         )
         if SpaceConfig.get_config(space_id=space_id, config_name=FlowVersioning.name) == "true":
             snapshot = TemplateSnapshot.create_unpublished_snapshot(pipeline_tree, username, draft=True)
+            reference_role = TemplatePluginReferenceRole.DRAFT
         else:
             snapshot = TemplateSnapshot.create_snapshot(pipeline_tree, username, "1.0.0")
+            reference_role = TemplatePluginReferenceRole.PUBLISHED
         validated_data["snapshot_id"] = snapshot.id
         validated_data.pop("triggers", None)
         validated_data.pop("labels", None)
@@ -253,9 +275,15 @@ class TemplateSerializer(serializers.ModelSerializer):
         create_extra_info = {"template_id": template.id}
         create_tenant_id = template.tenant_id or validated_data.get("tenant_id")
         if settings.ENABLE_MULTI_TENANT_MODE:
-            create_extra_info.update(
-                {"space_id": template.space_id, "tenant_id": create_tenant_id}
-            )
+            create_extra_info.update({"space_id": template.space_id, "tenant_id": create_tenant_id})
+        # 插件引用重算：与流程写入同事务（create 已带 @transaction.atomic），
+        # 避免"流程保存成功但引用统计没更新"
+        PluginReferenceService.rebuild_template_references(
+            space_id=space_id,
+            template_id=template.id,
+            role=reference_role,
+            pipeline_tree=pipeline_tree,
+        )
         event_broadcast_signal.send(
             sender=WebhookEventType.TEMPLATE_CREATE.value,
             scopes=build_template_event_scopes(template.space_id, create_tenant_id, template.id, template=template),
@@ -278,11 +306,8 @@ class TemplateSerializer(serializers.ModelSerializer):
             logger.error(f"TemplateLabelRelation set_labels error: {e}")
             raise serializers.ValidationError(_("流程保存失败: 标签设置失败, 请检查配置后重试"))
 
-    @transaction.atomic()
-    def update(self, instance, validated_data):
-        # TODO: 需要校验哪些字段是不可以更新的
-        pipeline_tree = validated_data.pop("pipeline_tree", None)
-        template_labels = validated_data.pop("labels", None)
+    @staticmethod
+    def check_plugin_authorization(pipeline_tree, space_id):
         # 检查新建任务的流程中是否有未二次授权的蓝鲸插件
         try:
             exist_code_list = [
@@ -290,11 +315,18 @@ class TemplateSerializer(serializers.ModelSerializer):
                 for node in pipeline_tree["activities"].values()
                 if node["type"] == "ServiceActivity" and node["component"].get("data", {}).get("plugin_code")
             ]
-            BKPluginAuthorization.objects.batch_check_authorization(exist_code_list, str(instance.space_id))
+            BKPluginAuthorization.objects.batch_check_authorization(exist_code_list, str(space_id))
         except Exception as e:
-            logger.exception(f"TemplateSerializer update error, err = {e}")
-            raise serializers.ValidationError(detail={"msg": (f"更新失败,{e}")})
-        pre_pipeline_tree = instance.pipeline_tree
+            logger.exception(f"TemplateSerializer plugin authorization error, err = {e}")
+            raise serializers.ValidationError(detail={"msg": (f"保存失败,{e}")})
+
+    @transaction.atomic()
+    def update(self, instance, validated_data):
+        # TODO: 需要校验哪些字段是不可以更新的
+        pipeline_tree = validated_data.pop("pipeline_tree", None)
+        template_labels = validated_data.pop("labels", None)
+        self.check_plugin_authorization(pipeline_tree, instance.space_id)
+        pre_pipeline_tree = instance.get_detail_pipeline_tree()
         username = self.context["request"].user.username
         validated_data["extra_info"] = self._build_open_plugin_extra_info(
             space_id=instance.space_id,
@@ -324,6 +356,8 @@ class TemplateSerializer(serializers.ModelSerializer):
             # 判断下此时是否发布过（是否有正式版本），没有的话需要将流程的数据修改为最新的草稿
             if not instance.has_published_version():
                 instance.snapshot_id = snapshot.id
+
+            reference_role = TemplatePluginReferenceRole.DRAFT
         else:
             if instance.snapshot_version is None:
                 current_version = "1.0.0"
@@ -333,7 +367,24 @@ class TemplateSerializer(serializers.ModelSerializer):
             instance.snapshot_id = snapshot.id
             snapshot.template_id = instance.id
             snapshot.save(update_fields=["template_id"])
-        instance = super().update(instance, validated_data)
+            reference_role = TemplatePluginReferenceRole.PUBLISHED
+        if instance.snapshot_id == snapshot.id:
+            instance = super().update(instance, validated_data)
+        else:
+            # 只新增草稿时不覆盖或重建当前发布版的引用。
+            fields = {field.name for field in instance._meta.concrete_fields}.intersection(validated_data)
+            for name in fields:
+                setattr(instance, name, validated_data[name])
+            instance.save(update_fields=fields | {"update_at"})
+
+        # 插件引用重算：与流程写入同事务，避免"流程保存成功但引用统计没更新"
+        PluginReferenceService.rebuild_template_references(
+            space_id=instance.space_id,
+            template_id=instance.id,
+            role=reference_role,
+            pipeline_tree=pipeline_tree,
+        )
+
         if template_labels is not None:
             self._sync_template_labels(instance.id, template_labels)
         # 批量修改流程绑定的触发器:
@@ -418,11 +469,12 @@ class TemplateSerializer(serializers.ModelSerializer):
         else:
             triggers = Trigger.objects.filter(template_id=instance.id, is_deleted=False)
             data["triggers"] = TriggerSerializer(triggers, many=True).data
-            pre_pipeline_tree = instance.pipeline_tree
             webhook_configs = get_webhook_configs(scope_code=str(instance.id))
             data["webhook_configs"] = webhook_configs
             data["enable_webhook"] = True if webhook_configs else False
         data["auth"] = self.get_current_user_auth(instance)
+        if not shared_readonly:
+            pre_pipeline_tree = data["pipeline_tree"]
         flow_version_config = (
             SpaceConfig.get_config(space_id=instance.space_id, config_name=FlowVersioning.name) == "true"
         )
@@ -431,6 +483,7 @@ class TemplateSerializer(serializers.ModelSerializer):
             pre_pipeline_tree = build_default_pipeline_tree("empty")
         pre_pipeline_tree = replace_subprocess_version(pre_pipeline_tree, flow_version_config)
 
+        data["ai_decision_available"] = ai_decision_available()
         data["pipeline_tree"] = pre_pipeline_tree
         templates_labels = TemplateLabelRelation.objects.fetch_labels(instance.id)
         data["labels"] = templates_labels
@@ -440,6 +493,24 @@ class TemplateSerializer(serializers.ModelSerializer):
         model = Template
         fields = "__all__"
         read_only_fields = ("id", "space_id", "snapshot_id", "tenant_id")
+
+
+class TemplateDetailTreeField(serializers.JSONField):
+    """仅在输出时兼容软删除引用，输入仍由 validate_pipeline_tree 严格校验。"""
+
+    def get_attribute(self, instance):
+        return instance.get_detail_pipeline_tree()
+
+
+class TemplateDetailSerializer(TemplateSerializer):
+    """详情及保存草稿后的响应都可能读取含失效引用的已发布版本。"""
+
+    pipeline_tree = TemplateDetailTreeField(required=True)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["deleted_subprocess_ids"] = get_deleted_subprocess_ids(instance.space_id, data["pipeline_tree"])
+        return data
 
 
 class DrawPipelineSerializer(serializers.Serializer):

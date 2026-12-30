@@ -1,0 +1,103 @@
+// BKFlow semantic color tokens (this product, not Magicbox)
+// Spoken name → CSS var / SCSS var. Use var(--brand-2) in Vue styles.
+
+// Text
+$text-strong: #232529;     // Text-strong
+$text-body: #4a607c;       // Text-body
+$text-caption: #7a93b8;    // Text-caption（比原稿 #8ba1c1 略深，仍浅于 text-body）
+$text-disabled: #becde7;   // Text-disabled
+$text-reverse: #ffffff;    // Text-reverse
+
+// Border
+$border-form: #becde7;     // Border-form
+$border-strong: #e3e9f3;   // Border-strong
+$border-weak: #e9edf5;     // Border-weak
+
+// Background
+$bg-stripe: #f0f4fa;       // BG-stripe
+$bg-page: #f1f6fe;         // Bg-page
+$bg-weak: #f8f9fc;         // Bg-weak
+$bg-container: #ffffff;    // Bg-container
+
+// Radius（本产品表单/下拉 6px，不是 Magicbox 2px）
+$radius-6: 6px;
+
+// Brand
+$brand-1: #3069f0;         // Brand-1
+$brand-2: #3974ff;         // Brand-2
+$brand-3: #6190ff;         // Brand-3
+$brand-4: #b0c8ff;         // Brand-4
+$brand-5: #c7d8ff;         // Brand-5
+$brand-6: #e5edff;         // Brand-6
+$brand-7: #f0f4ff;         // Brand-7
+
+// Success
+$success-1: #1d8f70;       // Success-1
+$success-2: #23ad89;       // Success-2
+$success-3: #50bda1;       // Success-3
+$success-4: #92d6c4;       // Success-4
+$success-5: #c1e5dc;       // Success-5
+$success-6: #e1f5f0;       // Success-6
+$success-7: #edfaf6;       // Success-7
+
+// Warn
+$warn-1: #e58d05;          // Warn-1
+$warn-2: #f5a11d;          // Warn-2
+$warn-3: #ffb646;          // Warn-3
+$warn-4: #ffce81;          // Warn-4
+$warn-5: #ffdca6;          // Warn-5
+$warn-6: #ffefd6;          // Warn-6
+$warn-7: #fff3e0;          // Warn-7
+
+// Danger
+$danger-1: #db2c2c;        // Danger-1
+$danger-2: #e54040;        // Danger-2
+$danger-3: #f55858;        // Danger-3
+$danger-4: #faafaf;        // Danger-4
+$danger-5: #ffdbdb;        // Danger-5
+$danger-6: #ffebeb;        // Danger-6
+$danger-7: #fff0f0;        // Danger-7
+
+:root {
+  --text-strong: #{$text-strong};
+  --text-body: #{$text-body};
+  --text-caption: #{$text-caption};
+  --text-disabled: #{$text-disabled};
+  --text-reverse: #{$text-reverse};
+  --border-form: #{$border-form};
+  --border-strong: #{$border-strong};
+  --border-weak: #{$border-weak};
+  --bg-stripe: #{$bg-stripe};
+  --bg-page: #{$bg-page};
+  --bg-weak: #{$bg-weak};
+  --bg-container: #{$bg-container};
+  --brand-1: #{$brand-1};
+  --brand-2: #{$brand-2};
+  --brand-3: #{$brand-3};
+  --brand-4: #{$brand-4};
+  --brand-5: #{$brand-5};
+  --brand-6: #{$brand-6};
+  --brand-7: #{$brand-7};
+  --success-1: #{$success-1};
+  --success-2: #{$success-2};
+  --success-3: #{$success-3};
+  --success-4: #{$success-4};
+  --success-5: #{$success-5};
+  --success-6: #{$success-6};
+  --success-7: #{$success-7};
+  --warn-1: #{$warn-1};
+  --warn-2: #{$warn-2};
+  --warn-3: #{$warn-3};
+  --warn-4: #{$warn-4};
+  --warn-5: #{$warn-5};
+  --warn-6: #{$warn-6};
+  --warn-7: #{$warn-7};
+  --danger-1: #{$danger-1};
+  --danger-2: #{$danger-2};
+  --danger-3: #{$danger-3};
+  --danger-4: #{$danger-4};
+  --danger-5: #{$danger-5};
+  --danger-6: #{$danger-6};
+  --danger-7: #{$danger-7};
+  --radius-6: #{$radius-6};
+}

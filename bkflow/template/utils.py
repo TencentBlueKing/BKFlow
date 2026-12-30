@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 TencentBlueKing is pleased to support the open source community by making
 蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
@@ -114,9 +113,13 @@ def analysis_pipeline_constants_ref(pipeline_tree):
                     r = _mako_str_to_system_constants(r)
                     ref_counter(r)["activities"].append(act_id)
 
-    for gateway in pipeline_tree.get("gateways", {}).values():
+    for gateway_id, gateway in pipeline_tree.get("gateways", {}).items():
         if gateway["type"] not in ["ExclusiveGateway", "ConditionalParallelGateway"]:
             continue
+
+        if gateway.get("ai_decision"):
+            for ref in ConstantTemplate(gateway["ai_decision"].get("context", [])).get_reference():
+                ref_counter(ref)["activities"].append(gateway_id)
 
         for condition_id, condition in gateway.get("conditions", {}).items():
             value = _system_constants_to_mako_str(condition["evaluate"])

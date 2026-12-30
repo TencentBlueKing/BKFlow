@@ -1,0 +1,216 @@
+"""
+TencentBlueKing is pleased to support the open source community by making
+蓝鲸流程引擎服务 (BlueKing Flow Engine Service) available.
+Copyright (C) 2024 THL A29 Limited,
+a Tencent company. All rights reserved.
+Licensed under the MIT License (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+We undertake not to change the open source license (MIT license) applicable
+
+to the current version of the project delivered to anyone in the future.
+"""
+
+import logging
+
+from celery import shared_task
+from django.db import transaction
+from django.utils import timezone
+
+from bkflow.plugin_catalog.constants import AI_CLASSIFY_REASON_TEMPLATE, SYSTEM_OPERATOR
+from bkflow.plugin_catalog.models import (
+    CatalogChangeSource,
+    CatalogChangeType,
+    PluginCatalogStatus,
+    SpacePluginCatalogEntry,
+)
+from bkflow.plugin_catalog.services.ai_classify_service import AiClassifyService
+from bkflow.plugin_catalog.services.change_record_service import ChangeRecordService
+from bkflow.plugin_catalog.services.sync_service import PluginSyncService
+
+logger = logging.getLogger("celery")
+
+
+@shared_task(ignore_result=True, max_retries=0)
+def sync_bk_plugin_catalog_task(space_id, trigger="auth_change"):
+    """
+    只用于同步蓝鲸插件的目录条目（蓝鲸插件授权变更时由插件负责人管理页触发）。
+    """
+    try:
+        ai_scoped_keys = {}
+        result = PluginSyncService.sync_bk_plugin(space_id, ai_collector=ai_scoped_keys)
+        PluginSyncService._dispatch_auto_classify(space_id, ai_scoped_keys)
+        logger.info("蓝鲸插件目录同步完成: space_id=%s, trigger=%s, result=%s", space_id, trigger, result)
+        return result
+    except Exception:
+        logger.exception("蓝鲸插件目录同步失败: space_id=%s, trigger=%s", space_id, trigger)
+        raise
+
+
+@shared_task(ignore_result=True, max_retries=0)
+def sync_space_plugin_catalog_task(space_id, trigger="schedule", source_keys=None):
+    """
+    按空间同步 builtin/bk_plugin/api 三类插件进统一插件目录。
+    批量投递。只有api插件同步失败会进行最多三次重试
+
+    `trigger` 区分触发原因
+    - `schedule`：周期调度（Beat 30 分钟一轮）
+    - `config_change`：界面保存 API 插件配置后由 space view 触发，不等周期调度
+    - `retry`：失败后的快速重试（1/2/4 分钟退避、最多 3 次、抖动不超过 20%）
+
+    快速重试的判定状态**持久化在 `SourceSyncState` 表里**
+    """
+
+    # 非重试下重置状态同步表记录信息
+    if trigger != "retry":
+        PluginSyncService.reset_for_new_round(space_id, source_keys=source_keys)
+
+    try:
+        result = PluginSyncService.sync_space_catalog(
+            space_id=space_id, source_keys=source_keys
+        )
+        logger.info("空间插件目录同步完成: space_id=%s, trigger=%s, result=%s", space_id, trigger, result)
+    except Exception:
+        logger.exception("空间插件目录同步失败: space_id=%s, trigger=%s", space_id, trigger)
+        raise
+
+    # 采集失败的来源：未耗尽且有下次重试时间 -> 延迟投递自己
+    # 直到 3 次耗尽（pending_retry_sources 为空）才停止。
+    _dispatch_fast_retry(space_id)
+    return result
+
+
+def _dispatch_fast_retry(space_id):
+    """
+    为采集失败的来源投递一次**快速重试**（同一个 task，`trigger=retry`）。
+    只重试「失败且未耗尽」的来源；耗尽的（同一故障已重试满 3 次）等下一轮周期调度。
+    """
+    pending = PluginSyncService.pending_retry_sources(space_id)
+    if not pending:
+        return 0
+
+    # 每次失败后都要投递，用 countdown 把唤醒时间对齐到 `next_retry_at`
+    # （10/20/40 秒退避）；已经到点的 countdown 为 0（立即重试）。
+    now = timezone.now()
+    source_keys = [source_key for source_key, _ in pending]
+    next_at = min(next_retry_at for _, next_retry_at in pending)
+    countdown = max(0, int((next_at - now).total_seconds()))
+    try:
+        sync_space_plugin_catalog_task.apply_async(
+            args=[space_id],
+            kwargs={"trigger": "retry", "source_keys": source_keys},
+            countdown=countdown,
+        )
+    except Exception:
+        logger.exception("[来源同步] 快速重试投递失败，等下一轮周期调度: space_id=%s", space_id)
+        return 0
+    logger.info(
+        "[来源同步] 已投递快速重试: space_id=%s, source_keys=%s, countdown=%ss",
+        space_id,
+        source_keys,
+        countdown,
+    )
+    return len(source_keys)
+
+
+@shared_task(ignore_result=True, max_retries=0)
+def apply_automatic_classification_task(space_id, plugin_keys, request_id, ai_scope):
+    """
+    新插件策略"全部直接通过 / AI 自动决定分类"及"设条件自动通过"条件组里 after_pass=ai 的
+    异步落位任务。
+
+    三态处理（人工空不动、自动空入未分类；错误与空结果分开记录，不改审核）：
+    - `patch`：AI 给了分类建议 -> 落「启用 + 建议的目录」
+    - `empty`：AI 正常响应但没给出建议 -> 落「启用 + 未分类」（不卡住插件可见性）
+    - `error`：AI 调用失败 / 响应不可用 -> **保持待审核**，交人工处理（不改审核）
+    """
+    result = AiClassifyService.classify(
+        space_id=space_id, plugin_keys=plugin_keys, ai_scope=ai_scope, request_id=request_id
+    )
+
+    if result["result"] == AiClassifyService.RESULT_ERROR:
+        logger.info(
+            "AI 自动分类失败，保持待审核: space_id=%s, request_id=%s, message=%s",
+            space_id,
+            request_id,
+            result.get("message", ""),
+        )
+        return result
+
+    # empty：AI 没给建议 -> 统一按「未分类」落位（启用 + 无目录）
+    patch = result["patch"] if result["result"] == AiClassifyService.RESULT_PATCH else {}
+    if not patch:
+        patch = {plugin_key: None for plugin_key in plugin_keys}
+
+    applied, skipped = [], []
+    for plugin_key, directory_id in patch.items():
+        plugin_type, source_key, plugin_code = plugin_key.split(":", 2)
+        with transaction.atomic():
+            entry = (
+                SpacePluginCatalogEntry.objects.select_for_update()
+                .filter(
+                    space_id=space_id,
+                    plugin_type=plugin_type,
+                    source_key=source_key,
+                    plugin_code=plugin_code,
+                )
+                .first()
+            )
+            if not entry:
+                skipped.append(plugin_key)
+                continue
+            if ai_scope == "free":
+                # 自由范围：允许给「已启用但还没归类」的存量插件补目录
+                # （已经在目录里的不动——那是人工/既有分类结果）
+                if entry.directory_id is not None or entry.status not in (
+                    PluginCatalogStatus.PENDING_REVIEW,
+                    PluginCatalogStatus.ENABLE,
+                ):
+                    skipped.append(plugin_key)
+                    continue
+            elif entry.status != PluginCatalogStatus.PENDING_REVIEW:
+                # 增量范围：只处理待审核的；已被人工处理过（不再是待审核）的不覆盖
+                skipped.append(plugin_key)
+                continue
+            before_value = ChangeRecordService.entry_snapshot(entry)
+            entry.status = PluginCatalogStatus.ENABLE
+            entry.directory_id = directory_id
+            entry.ever_enabled = True
+            entry.updated_by = SYSTEM_OPERATOR
+            entry.save(
+                update_fields=[
+                    "status",
+                    "directory_id",
+                    "ever_enabled",
+                    "updated_by",
+                    "update_at",
+                ]
+            )
+            # AI 自动分类的变更也写入记录（同事务），便于排障追溯"这个插件为什么被改到这个目录"
+            ChangeRecordService.record_entry_change(
+                space_id=space_id,
+                entry=entry,
+                before_value=before_value,
+                operate_type=CatalogChangeType.AI_CLASSIFY,
+                operator=SYSTEM_OPERATOR,
+                method="apply_automatic_classification_task",
+                reason=AI_CLASSIFY_REASON_TEMPLATE.format(ai_scope),
+                request_id=request_id,
+                operate_source=CatalogChangeSource.AI,
+            )
+            applied.append(plugin_key)
+
+    logger.info(
+        "AI 自动分类落位完成: space_id=%s, request_id=%s, applied=%s, skipped=%s",
+        space_id,
+        request_id,
+        len(applied),
+        len(skipped),
+    )
+    return {"applied": applied, "skipped": skipped}

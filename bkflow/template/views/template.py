@@ -61,6 +61,8 @@ from bkflow.pipeline_web.drawing_new.drawing import draw_pipeline as draw_pipeli
 from bkflow.pipeline_web.preview import preview_template_tree
 from bkflow.pipeline_web.preview_base import PipelineTemplateWebPreviewer
 from bkflow.plugin.services.open_plugin_snapshot import OpenPluginSnapshotService
+from bkflow.plugin_catalog.models import TemplatePluginReferenceRole
+from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 from bkflow.space.configs import (
     FlowVersioning,
     GatewayExpressionConfig,
@@ -97,6 +99,7 @@ from bkflow.template.serializers.template import (
     PreviewTaskTreeSerializer,
     TemplateBatchDeleteSerializer,
     TemplateCopySerializer,
+    TemplateDetailSerializer,
     TemplateMockDataBatchCreateSerializer,
     TemplateMockDataListSerializer,
     TemplateMockDataQuerySerializer,
@@ -113,6 +116,7 @@ from bkflow.template.serializers.template import (
 )
 from bkflow.template.tenant import (
     ensure_template_writable,
+    get_deleted_subprocess_ids,
     get_space_or_none,
     get_task_notify_config,
     get_template_read_pipeline_tree,
@@ -256,6 +260,38 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
             ensure_space_management_permission(request, obj.space_id)
             if request.method not in ("GET", "HEAD", "OPTIONS"):
                 ensure_template_writable(obj, resolve_internal_tenant_id(request))
+
+    @action(methods=["POST"], detail=True)
+    def clone(self, request, pk=None):
+        """在源流程所属范围内创建副本，保存编辑后的画布，不复制触发器和回调。"""
+        source = self.get_object()
+        if str(request.data.get("space_id")) != str(source.space_id):
+            raise drf_serializers.ValidationError(_("克隆流程的空间与源流程不一致"))
+
+        data = {
+            "name": request.data.get("name"),
+            "desc": request.data.get("desc", source.desc),
+            "pipeline_tree": request.data.get("pipeline_tree"),
+            "labels": request.data.get("labels", []),
+            "space_id": source.space_id,
+            "scope_type": source.scope_type,
+            "scope_value": source.scope_value,
+            "triggers": [],
+        }
+        serializer = TemplateDetailSerializer(data=data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        serializer.check_plugin_authorization(serializer.validated_data["pipeline_tree"], source.space_id)
+        label_ids = set(serializer.validated_data["labels"])
+        if Label.objects.filter(id__in=label_ids, space_id__in=[-1, source.space_id]).count() != len(label_ids):
+            raise drf_serializers.ValidationError(_("标签不存在或不属于当前空间"))
+
+        with transaction.atomic():
+            self.perform_create(serializer)
+            TemplateLabelRelation.objects.set_labels(serializer.instance.id, label_ids)
+            return Response(serializer.data)
+
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
 
     @swagger_auto_schema(method="POST", operation_description="创建任务", request_body=CreateTaskSerializer)
     @action(methods=["POST"], detail=False, url_path=r"create_task/(?P<space_id>\d+)")
@@ -412,6 +448,9 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
             if update_num != len(to_delete_ids):
                 raise PermissionDenied("流程归属或状态已变更，请刷新后重试")
 
+            # 流程删除后清理其插件引用记录（引用统计不再把已删流程算进去）
+            PluginReferenceService.clear_template_references(space_id=space_id, template_ids=to_delete_ids)
+
             clear_result = clear_scope_webhooks([str(tid) for tid in to_delete_ids])
             if not clear_result["result"]:
                 message = clear_result["message"]
@@ -440,6 +479,8 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
         name = ser.validated_data.get("name")
         desc = ser.validated_data.get("desc")
         try:
+            # 收集本次复制新建的所有模板 id（含递归复制的子流程），复制完成后逐个补做插件引用重算
+            created_template_ids = []
             template = Template.objects.copy_template(
                 template_id,
                 space_id,
@@ -448,7 +489,24 @@ class AdminTemplateViewSet(TenantScopeMixin, AdminModelViewSet):
                 desc,
                 copy_subprocess,
                 tenant_id=resolve_template_tenant_id(request, space_id),
+                created_template_ids=created_template_ids,
             )
+            # 插件引用重算：放在 view 层而不是 `TemplateManager.copy_template` 里，是为了让
+            # template.models 不反向依赖 plugin_catalog，保持依赖方向单一（plugin_catalog -> template）。
+            for new_template_id in created_template_ids:
+                new_template = Template.objects.get(id=new_template_id)
+                snapshot = TemplateSnapshot.objects.filter(id=new_template.snapshot_id).first()
+                role = (
+                    TemplatePluginReferenceRole.DRAFT
+                    if snapshot is not None and snapshot.draft
+                    else TemplatePluginReferenceRole.PUBLISHED
+                )
+                PluginReferenceService.rebuild_template_references(
+                    space_id=space_id,
+                    template_id=new_template_id,
+                    role=role,
+                    pipeline_tree=new_template.pipeline_tree,
+                )
         except Template.DoesNotExist:
             err_msg = f"模版不存在, space_id={space_id}, template_id={template_id}"
             logger.error(str(err_msg))
@@ -552,7 +610,7 @@ class TemplateVersionViewSet(
 
 class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
     queryset = Template.objects.filter(is_deleted=False)
-    serializer_class = TemplateSerializer
+    serializer_class = TemplateDetailSerializer
     filter_backends = [DjangoFilterBackend]
     filterset_class = TemplateFilterSet
     EDIT_ABOVE_ACTIONS = [
@@ -887,6 +945,7 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         pipeline_tree = replace_subprocess_version(draft_snapshot.data, flow_version_config)
 
         data["pipeline_tree"] = pipeline_tree
+        data["deleted_subprocess_ids"] = get_deleted_subprocess_ids(template_obj.space_id, pipeline_tree)
         return Response(data=data)
 
     @action(methods=["GET"], detail=True, url_path="calculate_version")
@@ -924,6 +983,13 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
                 snapshot = instance.release_template(data)
                 instance.snapshot_id = snapshot.id
                 instance.save()
+                # 插件引用重算：发布后线上版(role=published)的引用按新发布的这棵树全量重算
+                PluginReferenceService.rebuild_template_references(
+                    space_id=instance.space_id,
+                    template_id=instance.id,
+                    role=TemplatePluginReferenceRole.PUBLISHED,
+                    pipeline_tree=snapshot.data,
+                )
         except ValidationError as e:
             return Response(exception=True, data={"detail": str(e)})
 
@@ -976,6 +1042,14 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
             desc=f"基于v{version}",
             draft=True,
             template_id=instance.id,
+        )
+
+        # 回滚是把历史版本内容写回草稿，因此重算草稿(role=draft)的插件引用
+        PluginReferenceService.rebuild_template_references(
+            space_id=instance.space_id,
+            template_id=instance.id,
+            role=TemplatePluginReferenceRole.DRAFT,
+            pipeline_tree=snapshot.data,
         )
 
         TemplateOperationRecord.objects.create(

@@ -187,9 +187,7 @@ def test_template_serializer_writes_schema_snapshot(mock_is_circular_reference, 
     with mock.patch(
         "bkflow.template.serializers.template.PipelineTemplateWebPreviewer.validate_loop_variables",
         return_value={"is_valid": True},
-    ), mock.patch("bkflow.template.serializers.template.SpaceConfig.get_config", return_value="false"), mock.patch(
-        "bkflow.template.serializers.template.event_broadcast_signal.send"
-    ):
+    ), mock.patch("bkflow.template.serializers.template.event_broadcast_signal.send"):
         assert serializer.is_valid(), serializer.errors
         template = serializer.save()
 
@@ -234,9 +232,6 @@ def test_template_serializer_clears_open_plugin_snapshots_after_switching_to_nor
     ), mock.patch(
         "bkflow.template.serializers.template.PipelineTemplateWebPreviewer.validate_loop_variables",
         return_value={"is_valid": True},
-    ), mock.patch(
-        "bkflow.template.serializers.template.SpaceConfig.get_config",
-        return_value="false",
     ), mock.patch(
         "bkflow.template.serializers.template.send_callback"
     ), mock.patch(
@@ -892,7 +887,7 @@ class TestTemplateViewSet:
 
         assert response.data["result"] is allowed
         if not allowed:
-            assert response.data["code"] == "permission_denied"
+            assert response.data["code"] == "space_permission_denied"
             assert template.name == "Original Template"
             assert template.snapshot_id == snapshot.id
             assert TemplateSnapshot.objects.filter(template_id=template.id).count() == 1
@@ -1240,6 +1235,20 @@ class TestTemplateViewSet:
         create_task_data = mock_client_class.return_value.create_task.call_args.args[0]
         assert create_task_data["extra_info"]["plugin_reference_snapshot"][0]["plugin_id"] == "open_plugin_001"
         assert create_task_data["extra_info"]["plugin_schema_snapshot"] == mock_build_schema_snapshot.return_value
+
+    @pytest.mark.parametrize("configured", [True, False])
+    def test_decision_availability_before_adding_first_node(self, settings, configured):
+        settings.BKFLOW_AI_LLM_URL = "https://llm.example.com"
+        settings.BKFLOW_AI_APP_CODE = "test-agent"
+        settings.BKFLOW_AI_APP_SECRET = "test-secret" if configured else ""
+        snapshot = TemplateSnapshot.create_snapshot(self.pipeline_tree, "test_user", "1.0.0")
+        template = Template.objects.create(
+            name="Test Template", space_id=self.space.id, snapshot_id=snapshot.id, creator="test_user"
+        )
+        request = self.factory.get(f"/templates/{template.id}/")
+        request.user = self.user
+        data = TemplateSerializer(template, context={"request": request}).data
+        assert data["ai_decision_available"] is configured
 
     def test_get_draft_template(self):
         """测试获取草稿模板"""

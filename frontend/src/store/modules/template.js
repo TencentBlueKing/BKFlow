@@ -162,6 +162,16 @@ const updateIncoming = (incoming, id, type) => {
   return data;
 };
 
+function updateDecisionContext(gateways, replacements) {
+  Object.values(gateways).forEach(({ ai_decision: decision }) => {
+    if (!decision?.context?.some(key => key in replacements)) return;
+    function replaceKey(key) {
+      return key in replacements ? replacements[key] : key;
+    }
+    decision.context = decision.context.map(replaceKey).filter(Boolean);
+  });
+}
+
 const template = {
   namespaced: true,
   state: {
@@ -188,6 +198,7 @@ const template = {
     description: '',
     executor_proxy: '',
     template_labels: [],
+    deletedSubprocessIds: [],
     subprocess_info: {
       details: [],
       subproc_has_update: false,
@@ -369,6 +380,7 @@ const template = {
       state.time_out = timeOut;
       state.category = category;
       state.subprocess_info = subprocessInfo;
+      state.deletedSubprocessIds = data.deleted_subprocess_ids || [];
       state.default_flow_type = defaultFlowType;
       state.template_labels = labels;
       state.spaceId = spaceId;
@@ -381,6 +393,9 @@ const template = {
       state.enable_webhook = enableWebhook;
       state.canvas_mode = pipelineData.canvas_mode;
       this.commit('template/setPipelineTree', pipelineData);
+    },
+    addDeletedSubprocessIds(state, ids = []) {
+      state.deletedSubprocessIds = [...new Set([...state.deletedSubprocessIds, ...ids])];
     },
     setProjectBaseInfo(state, data) {
       state.projectBaseInfo = data;
@@ -403,6 +418,7 @@ const template = {
       state.outputs = [];
       state.start_event = startEvent;
       state.template_id = '';
+      state.deletedSubprocessIds = [];
       state.constants = {};
       state.category = 'Default';
       state.notify_type = { success: [], fail: [] };
@@ -426,6 +442,7 @@ const template = {
       state.outputs = [];
       state.start_event = {};
       state.template_id = '';
+      state.deletedSubprocessIds = [];
       state.constants = {};
       state.category = 'Default';
       state.notify_type = { success: [], fail: [] };
@@ -445,11 +462,13 @@ const template = {
     // 编辑全局变量
     editVariable(state, payload) {
       const { key, variable } = payload;
+      if (key !== variable.key) updateDecisionContext(state.gateways, { [key]: variable.key });
       Vue.delete(state.constants, key);
       Vue.set(state.constants, variable.key, variable);
     },
     // 删除全局变量
     deleteVariable(state, key) {
+      updateDecisionContext(state.gateways, { [key]: null });
       const constant = state.constants[key];
       const { source_info } = constant;
 
@@ -606,6 +625,8 @@ const template = {
         const newLine = Object.assign({}, line, { id });
         const sourceNode = newLine.source.id;
         const targetNode = newLine.target.id;
+        if ((state.gateways[sourceNode] || {}).ai_decision && state.flows[id]
+          && state.flows[id].source === sourceNode && state.flows[id].target === targetNode) return;
 
         Vue.set(state.flows, id, {
           id,
@@ -691,6 +712,19 @@ const template = {
                 name,
                 tag: `branch_${sourceNode}_${targetNode}`,
               };
+              if (gatewayNode.ai_decision) {
+                const { branches } = gatewayNode.ai_decision;
+                const previous = line.oldSouceId
+                  ? state.gateways[state.flows[line.oldSouceId].source].conditions[line.oldSouceId]
+                  : line.condition;
+                const free = branches.filter(b => !Object.values(conditions).some(c => c.decision_key === b.key));
+                const branch = free.find(b => b.key === (previous || {}).decision_key) || free[0];
+                if (branch) {
+                  conditionItem.name = branch.name;
+                  conditionItem.decision_key = branch.key;
+                }
+                conditionItem.evaluate = line.parseLang === 'FEEL' ? '1 = 0' : '1 == 0';
+              }
               Vue.set(conditions, id, conditionItem);
             }
           } else {
@@ -977,6 +1011,17 @@ const template = {
             // 网关分支表达式解析类型字段
             let { parseLang } = location;
             const oldGatewayInfo = state.gateways[location.oldSouceId];
+            if (location.isDecision || (oldGatewayInfo || {}).ai_decision) {
+              state.gateways[location.id].ai_decision = tools.deepClone((oldGatewayInfo || {}).ai_decision || {
+                goal: '',
+                context: [],
+                branches: [
+                  { key: 'branch_1', name: `${i18n.t('分支')} 1`, when: '' },
+                  { key: 'branch_2', name: `${i18n.t('分支')} 2`, when: '' },
+                  { key: 'review', name: i18n.t('转人工') },
+                ],
+              });
+            }
             if (oldGatewayInfo) {
               const { parse_lang: oldParseLang } = oldGatewayInfo.extra_info || {};
               parseLang = oldParseLang;
@@ -993,6 +1038,11 @@ const template = {
           }
         }
       } else if (type === 'delete') {
+        if ((state.gateways[location.id] || {}).ai_decision) {
+          Object.keys(state.constants).forEach((key) => {
+            if (state.constants[key].source_info?.[location.id]) this.commit('template/deleteVariable', key);
+          });
+        }
         Vue.delete(state.gateways, location.id);
         // 如果删除的是汇聚网关则需要清除其他并行网关与之配置的converge_gateway_id
         if (location.type === 'convergegateway') {
@@ -1049,8 +1099,30 @@ const template = {
         Vue.set(state, 'end_event', {});
       }
     },
+    // 决策输出别名可以互换，按输出字段一次性更新下游引用。
+    updateDecisionOutputs(state, { id, constants }) {
+      const aliases = {};
+      Object.entries(constants).forEach(([key, variable]) => {
+        const field = variable.source_info?.[id]?.[0];
+        if (field) aliases[field] = key;
+      });
+      const replacements = {};
+      Object.entries(state.constants).forEach(([key, variable]) => {
+        const field = variable.source_info?.[id]?.[0];
+        if (field && aliases[field] !== key) replacements[key] = aliases[field];
+      });
+      updateDecisionContext(state.gateways, replacements);
+      Object.keys(replacements).forEach((key) => {
+        if (!constants[key]) this.commit('template/deleteVariable', key);
+      });
+    },
     // 更新全局变量
     setConstants(state, data) {
+      const removed = {};
+      Object.keys(state.constants).forEach((key) => {
+        if (!data[key]) removed[key] = null;
+      });
+      updateDecisionContext(state.gateways, removed);
       state.constants = tools.deepClone(data);
     },
     // 全局变量勾选是否为输出
@@ -1218,13 +1290,14 @@ const template = {
      * @param {Object} data 模板完整数据
      */
     saveTemplateData({ state }, data) {
-      const { templateId, common, spaceId, version } = data;
+      const { templateId, cloneSourceId, common, spaceId, version } = data;
       const { activities, constants, end_event, flows, gateways, line,
         location, outputs, start_event, notify_receivers, notify_type,
         time_out: timeout, category, description, executor_proxy, template_labels, default_flow_type,
         canvas_mode,
         stage_canvas_data, triggers, webhook_configs, enable_webhook,
       } = state;
+      const labels = Array.isArray(template_labels) ? template_labels.map(label => label.id) : [];
       triggers.forEach((trigger) => {
         if (trigger) {
           if (Object.hasOwn(trigger, 'isNewTrigger')) {
@@ -1282,6 +1355,15 @@ const template = {
         });
       }
       const { name } = state;
+      if (cloneSourceId) {
+        return axios.post(`api/template/admin/${cloneSourceId}/clone/`, {
+          space_id: spaceId,
+          name,
+          desc: description,
+          labels,
+          pipeline_tree: pipelineTree,
+        }).then(response => response.data);
+      }
       const headers = {};
       let url = '';
       if (common) {
@@ -1302,7 +1384,7 @@ const template = {
         timeout,
         description,
         executor_proxy,
-        labels: Array.isArray(template_labels) && template_labels.length > 0 ? template_labels.map(label => label.id) : [],
+        labels,
         default_flow_type,
         pipeline_tree: pipelineTree,
         space_id: spaceId,
@@ -1509,6 +1591,7 @@ const template = {
     },
   },
   getters: {
+    isDeletedSubprocess: state => templateId => state.deletedSubprocessIds.includes(Number(templateId)),
     // 获取所有模板数据
     getLocalTemplateData(state) {
       return tools.deepClone(state);

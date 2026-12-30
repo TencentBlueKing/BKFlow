@@ -10,15 +10,19 @@
 * specific language governing permissions and limitations under the License.
 */
 <template>
-  <div class="content-wrapper">
-    <h3 class="error-title">
+  <bk-exception
+    class="exception-wrap"
+    type="403">
+    <p class="title">
       {{ $t('对不起，您没有当前应用的管理员权限') }}
-    </h3>
-    <p>{{ $t('请尝试如下操作：') }}</p>
-    <ul>
-      <li>{{ $t('联系“管理员”为您添加管理员权限') }}</li>
-    </ul>
-  </div>
+    </p>
+    <p class="sub-title">
+      {{ $t('请尝试如下操作：') }}
+    </p>
+    <p class="sub-title">
+      {{ $t('联系“空间管理员”为您添加管理员权限') }}
+    </p>
+  </bk-exception>
 </template>
 <script>
   export default {
@@ -26,10 +30,19 @@
   };
 </script>
 <style lang="scss" scoped>
-    ul {
-        padding-left: 30px;
+  .exception-wrap {
+    ::v-deep .bk-exception-img {
+      width: 440px;
+      height: 200px;
     }
-    li {
-        list-style: disc;
+    .title {
+      font-size: 24px;
+      color: #313238;
+      margin-bottom: 12px;
     }
+    .sub-title {
+      font-size: 14px;
+      color: #63656e;
+    }
+  }
 </style>

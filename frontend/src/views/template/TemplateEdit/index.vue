@@ -220,10 +220,25 @@
           </div>
         </div>
       </bk-dialog>
+      <ai-decision-config
+        v-if="decisionId && gateways[decisionId]"
+        :key="decisionId"
+        :gateway="gateways[decisionId]"
+        :available="decisionAvailable"
+        :saved-gateway="(lastedPipelineTree.gateways || {})[decisionId]"
+        :readonly="isViewMode || isNeedToProhibitEdit"
+        :constants="constants"
+        :locations="locations"
+        :lines="lines"
+        :template-id="templateId"
+        :space-id="spaceId"
+        @close="decisionId = ''"
+        @save="saveDecision" />
     </div>
   </div>
 </template>
 <script>
+  import AiDecisionConfig from './AiDecisionConfig.vue';
   import nodeDoubleClickGuideUrl from '@/assets/images/node-double-click-guide.gif';
   import i18n from '@/config/i18n/index.js';
   import { mapState, mapGetters, mapActions, mapMutations } from 'vuex';
@@ -257,6 +272,7 @@
   export default {
     name: 'TemplateEdit',
     components: {
+      AiDecisionConfig,
       TemplateHeader,
       // TaskSelectNode,
       NodeConfig,
@@ -291,6 +307,8 @@
     },
     data() {
       return {
+        decisionId: '',
+        decisionAvailable: false,
         isSchemaListChange: false,
         executeSchemeSaving: false,
         taskSchemeList: [],
@@ -399,6 +417,7 @@
       };
     },
     computed: {
+      ...mapGetters('template/', ['isDeletedSubprocess']),
       ...mapState({
         atomConfig: state => state.atomForm.config,
         name: state => state.template.name,
@@ -425,6 +444,9 @@
         timeZone: state => state.timezone,
         projectId: state => state.project_id,
       }),
+      hasDeletedSubprocess() {
+        return Object.values(this.activities).some(node => node.type === 'SubProcess' && this.isDeletedSubprocess(node.template_id));
+      },
       canvasData() {
         if (!this.locations.length) {
           const pipelineTree = this.getPipelineTree();
@@ -589,6 +611,7 @@
         'setProjectBaseInfo',
         'setTemplateName',
         'setTemplateData',
+        'addDeletedSubprocessIds',
         'setInnerLocation',
         'setLocation',
         'setLocationXY',
@@ -603,6 +626,7 @@
         'setPipelineTree',
         'setInternalVariable',
         'setConstants',
+        'updateDecisionOutputs',
         'editLoopInnerVariable',
         'addLoopInnerVariable',
         'deleteLoopInnerVariable',
@@ -620,7 +644,6 @@
         'getPipelineTree',
       ]),
       ...mapActions('task/', [
-        'loadTaskScheme',
         'saveTaskSchemList',
       ]),
       async getDraftPipelineTree(isNeedRefresh = false) {
@@ -635,7 +658,8 @@
         }
         this.lastedPipelineTree = tools.deepClone(pipelineTree);
         this.compVersion = null;
-        this.setPipelineTree(draftTplData.data.pipeline_tree);
+        this.addDeletedSubprocessIds(draftTplData.data.deleted_subprocess_ids);
+        this.setPipelineTree(pipelineTree);
         this.isChangeTplVersionTime = new Date().getTime();
         // 草稿版本需要构造 subprocess_info
         this.buildSubprocessInfoFromTree(pipelineTree);
@@ -650,7 +674,7 @@
         }
         const { activities } = pipelineTree;
         const subProcessNodes = Object.values(activities)
-          .filter(act => act.type === 'SubProcess' && act.template_id);
+          .filter(act => act.type === 'SubProcess' && act.template_id && !this.isDeletedSubprocess(act.template_id));
         if (subProcessNodes.length === 0) {
           this.constructedSubprocessInfo = [];
           return;
@@ -836,11 +860,19 @@
           const templateData = await this.loadTemplateData(data);
           await this.checkoutSpace(templateData.space_id);
           this.checkPluginScope(templateData.space_id);
+          this.decisionAvailable = !!templateData.ai_decision_available;
           this.lastedPipelineTree = tools.deepClone(templateData.pipeline_tree);
           // 保存最新版本的流程树数据
           this.tplActions = templateData.auth;
           if (this.type === 'clone') {
             templateData.name = `${templateData.name.slice(0, STRING_LENGTH.TEMPLATE_NAME_MAX_LENGTH - 6)}_clone`;
+          }
+          if (this.type === 'clone' && !this.common) {
+            templateData.description = templateData.desc;
+            templateData.notify_config = {};
+            templateData.triggers = [];
+            templateData.webhook_configs = [];
+            templateData.enable_webhook = false;
           }
           this.latestedVersion = templateData.version;
           this.tplSpaceId = templateData.space_id;
@@ -1001,6 +1033,14 @@
       },
       // 处理保存后的页面跳转逻辑
       handleSaveRedirect(templateId) {
+        if (this.type === 'clone' && !this.common) {
+          this.$router.replace({
+            name: 'templatePanel',
+            params: { type: 'view', templateId },
+            query: { ...this.$route.query, templateId },
+          });
+          return;
+        }
         // 如果开启版本管理，直接刷新草稿数据
         if (this.isEnableVersionManage) {
           this.getDraftPipelineTree();
@@ -1025,6 +1065,7 @@
        * 保存流程模板
        */
       async saveTemplate() {
+        if (this.templateSaving || this.createTaskSaving) return;
         // 检查全局变量是否存在脏数据
         const hasDirtyData = this.checkDirtyData();
         if (hasDirtyData) return;
@@ -1037,6 +1078,7 @@
         }
         try {
           const resp = await this.saveTemplateData({
+            cloneSourceId: this.type === 'clone' && !this.common ? this.templateId : undefined,
             templateId,
             common: this.common,
             spaceId: this.spaceId,
@@ -1068,30 +1110,12 @@
           });
           this.tplInfoAndVarChange = false;
           this.isTemplateDataChanged = false;
-          // 如果为克隆模式保存模板时需要保存执行方案
-          if (this.type === 'clone' && !this.common) {
-            // 当前为根据源模板id获取方案列表
-            this.taskSchemeList = await this.loadTaskScheme({
-              template_id: this.templateId,
-              isCommon: this.common,
-            }) || [];
-            // 当前为根据已生成模板id保存方案列表
-            const schemes = this.taskSchemeList.map(item => ({
-              data: item.data,
-              name: item.name,
-            }));
-            await this.saveTaskSchemList({
-              template_id: data.id,
-              schemes,
-              isCommon: this.common,
-            });
-          }
-
           if (this.type !== 'edit') {
             this.saveTempSnapshoot(data.id);
             this.allowLeave = true;
-
-            // 新创建的流程模板需要增加本地浏览器计数信息
+          }
+          if (this.type === 'new' || (this.type === 'clone' && this.common)) {
+            // 普通克隆保存后直接进入查看页，进入编辑时再计数
             const tabQuerydata = {
               user: this.username,
               id: this.common ? 'common' : this.projectId,
@@ -1103,9 +1127,9 @@
             this.$router.push({
               name: 'templateMock',
               params: {
-                templateId: this.templateId,
+                templateId: data.id,
               },
-              query: Object.assign({}, this.$router.query),
+              query: { ...this.$route.query, templateId: data.id },
             });
           } else if (this.createTaskSaving) {
             // 保存并创建任务，跳转到任务创建页面
@@ -1302,7 +1326,9 @@
               isNodeValid = false;
             }
           } else { // @todo 子流程节点只校验名称和模板id，输入参数未校验
-            if (!node.name || node.template_id === undefined) {
+            if (this.isDeletedSubprocess(node.template_id)) {
+              isNodeValid = false;
+            } else if (!node.name || node.template_id === undefined) {
               isNodeValid = false;
               this.typeOfNodeNameEmpty = 'subProcess';
             }
@@ -1314,10 +1340,7 @@
           }
         });
         if (!isAllValid) {
-          let message = this.isParallelGwErrorMsg || i18n.t('任务节点参数错误，请点击错误节点查看详情');
-          if (this.typeOfNodeNameEmpty) {
-            message = this.typeOfNodeNameEmpty === 'serviceActivity' ? i18n.t('请选择节点的插件类型') : i18n.t('请选择节点的子流程');
-          }
+          const message = this.getNodeErrorMessage();
           if (errorId.length) {
             this.validateConnectFailList.push(...errorId);
           }
@@ -1402,6 +1425,15 @@
           }
         });
         return isValid;
+      },
+      getNodeErrorMessage() {
+        if (this.hasDeletedSubprocess) {
+          return i18n.t('该子流程已删除，请重新选择或移除该节点');
+        }
+        if (this.typeOfNodeNameEmpty) {
+          return this.typeOfNodeNameEmpty === 'serviceActivity' ? i18n.t('请选择节点的插件类型') : i18n.t('请选择节点的子流程');
+        }
+        return this.isParallelGwErrorMsg || i18n.t('任务节点参数错误，请点击错误节点查看详情');
       },
       /**
        * 参数错误节点标记为红色
@@ -1502,7 +1534,23 @@
       /**
        * 打开节点配置面板
        */
+      saveDecision(gateway, constants) {
+        const current = this.gateways[gateway.id];
+        const renamed = gateway.outgoing.filter(id => current.conditions[id].name !== gateway.conditions[id].name);
+        this.updateDecisionOutputs({ id: gateway.id, constants });
+        this.setGateways({ type: 'edit', location: gateway });
+        const location = this.locations.find(item => item.id === gateway.id);
+        this.setLocation({ type: 'edit', location: { ...location, name: gateway.name, isDecision: true } });
+        this.setConstants(constants);
+        this.$refs.processCanvas.onUpdateNodeInfo(gateway.id, { name: gateway.name, isDecision: true });
+        renamed.forEach(id => this.$refs.processCanvas.updateConditionCanvasData({ id }));
+        this.decisionId = '';
+      },
       async onShowNodeConfig(id) {
+        if ((this.gateways[id] || {}).ai_decision) {
+          this.decisionId = id;
+          return;
+        }
         // 判断节点配置的插件是否存在
         const nodeConfig = this.getActivityById(id);
         const isDefaultPlugin = nodeConfig && nodeConfig.component ? !['remote_plugin', 'uniform_api'].includes(nodeConfig.component.code) : true ;
@@ -2275,10 +2323,7 @@
         if (nodeWithErrors && nodeWithErrors.length) {
           this.templateSaving = false;
           this.createTaskSaving = false;
-          let message = this.isParallelGwErrorMsg || i18n.t('任务节点参数错误，请点击错误节点查看详情');
-          if (this.typeOfNodeNameEmpty) {
-            message = this.typeOfNodeNameEmpty === 'serviceActivity' ? i18n.t('请选择节点的插件类型') : i18n.t('请选择节点的子流程');
-          }
+          const message = this.getNodeErrorMessage();
           this.$bkMessage({
             message,
             theme: 'error',
@@ -2406,6 +2451,10 @@
       // 全局变量引用详情点击回调
       onCitedNodeClick(data) {
         const { group, id } = data;
+        if (group === 'activities' && (this.gateways[id] || {}).ai_decision) {
+          this.activeSettingTab = '';
+          return this.onShowNodeConfig(id);
+        }
         this.backToVariablePanel = true;
         if (group === 'activities') {
           this.activeSettingTab = '';

@@ -32,6 +32,7 @@ from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.template import BatchDeleteTemplateSerializer
 from bkflow.decision_table.models import DecisionTable
 from bkflow.label.models import TemplateLabelRelation
+from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 from bkflow.template.models import Template, TemplateReference, Trigger
 from bkflow.template.tenant import writable_templates
 from bkflow.utils import err_code
@@ -118,6 +119,8 @@ def batch_delete_template(request, space_id):
     with transaction.atomic():
         if valid_qs.filter(id__in=valid_ids).update(is_deleted=True) != len(valid_ids):
             raise PermissionDenied(_("流程归属或状态已变更，请刷新后重试"))
+        # 流程删除后清理其插件引用记录
+        PluginReferenceService.clear_template_references(space_id=space_id, template_ids=valid_ids)
         clear_result = clear_scope_webhooks([str(tid) for tid in valid_ids])
         if not clear_result["result"]:
             message = clear_result["message"]

@@ -54,6 +54,7 @@
 <script>
 
   import { bkTree } from 'bk-magic-vue';
+  import DecisionIcon from '@/components/canvas/ProcessCanvas/components/DecisionIcon.vue';
   import tools from '@/utils/tools.js';
 
   export default {
@@ -345,6 +346,14 @@
             <span class={conditionClass}>
               <span class={'commonicon-icon common-icon-return-arrow callback'} onClick={e => this.onSelectNode(e, node, 'callback')}  v-bk-tooltips={callbackTip}></span>
               <span class={isActive} style={'font-size:12px'} data-node-id={node.id} domPropsInnerHTML={node.title} onClick={e => this.onSelectNode(e, node, 'gatewayCondition')}></span>
+            </span>
+          );
+        }
+        if (node.ai_decision) {
+          return (
+            <span>
+              <DecisionIcon aria-hidden="true" style="display:inline-block;vertical-align:middle;width:16px;height:16px;margin-right:6px;color:#3a84ff" />
+              <span class={isActive} data-node-id={node.id} onClick={e => this.onSelectNode(e, node, 'gateway')}>{node.name || this.$t('AI 决策')}</span>
             </span>
           );
         }

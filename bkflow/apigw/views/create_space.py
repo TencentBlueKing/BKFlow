@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import json
+import logging
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
@@ -29,6 +30,8 @@ from rest_framework.exceptions import PermissionDenied
 from bkflow.apigw.decorators import return_json_response
 from bkflow.apigw.serializers.space import CreateSpaceSerializer
 from bkflow.apigw.utils import get_space_config_presentation
+from bkflow.plugin_catalog.models import CatalogChangeSource
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.space.models import SpaceCreateType
 from bkflow.space.services import create_space as create_space_service
 from bkflow.utils import err_code
@@ -47,6 +50,8 @@ def _verify_global_space_request(request):
     if not is_effective_system_user(username):
         raise PermissionDenied("全租户空间创建需要有效的 system 用户")
     return username
+
+logger = logging.getLogger("root")
 
 
 @login_exempt
@@ -84,7 +89,6 @@ def create_space(request):
         username = _verify_global_space_request(request)
     else:
         username = request.user.username
-
     config = ser.validated_data.pop("config", None)
     space = create_space_service(
         ser.validated_data,
@@ -93,6 +97,18 @@ def create_space(request):
         extra_config=config,
         global_identity_verified=is_global,
     )
+    # 新空间插件目录必然是空库，初始化同步执行即可，不需要 dry-run/重跑能力。
+    # 初始化失败不阻塞空间创建：插件目录只是空间的管理视图，缺失时由
+    # `manage.py initialize_plugin_catalog --space-id <id>` 补做，
+    # 避免把空间创建这条核心链路拖垮。
+    try:
+        PluginMigrationService.initialize_space(
+            space_id=space.id,
+            operator=username,
+            operate_source=CatalogChangeSource.APIGW,
+        )
+    except Exception:
+        logger.exception("新空间插件目录初始化失败，可由 initialize_plugin_catalog 命令补做: space_id=%s", space.id)
 
     space_config_presentation = get_space_config_presentation(space.id)
     resp = {"space": space.to_json(), "config": space_config_presentation}
