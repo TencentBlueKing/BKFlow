@@ -402,15 +402,32 @@ class Template(CommonModel):
         if not version:
             raise ValidationError("版本号不能为空")
         try:
-            draft_snapshot = TemplateSnapshot.objects.filter(template_id=self.id, draft=True).order_by("-id").first()
-            if draft_snapshot is None:
-                if not data.get("force", False):
-                    logger.warning(f"未找到模板（ID: {self.id}）的草稿快照（draft=True）")
-                    raise ValidationError(f"该模板{self.id}没有草稿版本")
-                # 强制发布仅以当前已落库的快照兜底；快照缺失时 pipeline_tree 为 {}，不得固化为正式版本
-                pipeline_tree = self.pipeline_tree
-            else:
-                pipeline_tree = draft_snapshot.data
+            force = data.get("force", False)
+            snapshot_id = data.get("snapshot_id")
+            # 取当前模板最新草稿快照
+            draft_snapshot = (
+                TemplateSnapshot.objects.filter(template_id=self.id, is_deleted=False, draft=True)
+                .order_by("-id")
+                .first()
+            )
+
+            if snapshot_id:
+                # 指定快照与最新草稿不一致时，仅允许强制发布
+                if draft_snapshot is None or int(snapshot_id) != draft_snapshot.id:
+                    if not force:
+                        raise ValidationError("草稿有冲突，当前工作区草稿不是最新版本")
+                    try:
+                        draft_snapshot = TemplateSnapshot.objects.get(id=snapshot_id, is_deleted=False)
+                    except TemplateSnapshot.DoesNotExist:
+                        raise ValidationError(f"快照{snapshot_id}不存在")
+                    if draft_snapshot.template_id != self.id:
+                        raise ValidationError(f"快照{snapshot_id}不属于模板{self.id}")
+            elif draft_snapshot is None and not force:
+                logger.warning(f"未找到模板（ID: {self.id}）的草稿快照（draft=True）")
+                raise ValidationError(f"该模板{self.id}没有草稿版本")
+
+            # 有可用快照则取快照数据；走到无快照分支时必然是强制发布，以模板已落库数据兜底（不得固化为正式版本）
+            pipeline_tree = draft_snapshot.data if draft_snapshot else self.pipeline_tree
 
             if not pipeline_tree:
                 raise ValidationError(f"该模板{self.id}缺少可发布的流程数据")
