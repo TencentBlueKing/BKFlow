@@ -303,9 +303,7 @@ class SpaceViewSet(TenantScopeMixin, AdminModelViewSet):
             try:
                 PluginMigrationService.initialize_space(space_id=space_id, operator=request.user.username)
             except Exception:
-                logger.exception(
-                    "新空间插件目录初始化失败，可由 initialize_plugin_catalog 命令补做: space_id=%s", space_id
-                )
+                logger.exception("新空间插件目录初始化失败，可由 initialize_plugin_catalog 命令补做: space_id=%s", space_id)
         return response
 
     def list(self, request, *args, **kwargs):
@@ -584,7 +582,7 @@ class SpaceConfigAdminViewSet(TenantScopeMixin, ModelViewSet, SimpleGenericViewS
                 space_id=space_id, data=serializer.validated_data, instance=instance
             )
             if instance.name == UniformApiConfig.name:
-                self._trigger_plugin_catalog_sync(request.data["space_id"])
+                self._trigger_plugin_catalog_sync(space_id)
             return Response(serializer.validated_data)
         except Exception as e:
             err_msg = f"更新空间配置失败: {str(e)}"
