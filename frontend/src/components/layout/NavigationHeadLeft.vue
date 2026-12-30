@@ -79,23 +79,41 @@
 
 <style lang="scss" scoped>
   .navigation-head-left {
+    height: 100%;
     .header-nav {
       display: flex;
+      align-items: stretch;
+      height: 52px;
     }
     .header-nav-item {
-      height:50px;
-      display:flex;
-      align-items:center;
-      margin-right:40px;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      height: 52px;
+      min-width: 88px;
+      padding: 8px 16px;
+      margin-right: 0;
       font-size: 14px;
-      color:#96a2b9;
-      min-width:56px;
+      line-height: 22px;
+      color: #96a2b9;
       &:hover {
-        cursor:pointer;
-        color:#d3d9e4;
+        cursor: pointer;
+        color: #d3d9e4;
       }
       &.item-active {
-        color: #fff;
+        color: var(--text-reverse);
+        &::after {
+          content: '';
+          position: absolute;
+          left: 16px;
+          right: 16px;
+          bottom: 4px;
+          height: 4px;
+          background: var(--brand-2);
+          border-radius: 999px;
+        }
       }
     }
   }

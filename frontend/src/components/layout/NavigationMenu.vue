@@ -1,5 +1,7 @@
 <template>
-  <div class="navigation-menu">
+  <div
+    class="navigation-menu"
+    :class="{ 'is-expand': isExpand }">
     <menu-select
       v-if="isSpaceManager"
       :is-expand="isExpand" />
@@ -8,12 +10,12 @@
       :key="randomKey"
       :default-active="currentNav"
       :toggle-active="true"
-      item-default-icon-color="#979ba5"
-      item-default-color="#96a2b9"
-      item-hover-bg-color="#2f3847"
+      item-default-icon-color="#a1aec7"
+      item-default-color="#a1aec7"
+      item-hover-bg-color="#31394f"
       item-hover-color="#fff"
       item-hover-icon-color="#fff"
-      item-active-bg-color="#3a84ff"
+      item-active-bg-color="#3974ff"
       item-active-icon-color="#fff"
       item-active-color="#fff">
       <bk-navigation-menu-item
@@ -116,13 +118,38 @@
 <style lang="scss" scoped>
   .navigation-menu {
     width: 100%;
-    background: #1f2738 !important;
-  }
-  .space-select {
-    width: 240px;
-    margin-right: 18px;
-    color: #d3d9e4;
-    border: none;
-    background: #252f43;
+    background: #242b3b !important;
+
+    ::v-deep .navigation-menu {
+      width: 100%;
+      box-sizing: border-box;
+      align-items: stretch;
+      padding: 8px 16px 0;
+    }
+
+    ::v-deep .navigation-menu-item {
+      box-sizing: border-box;
+      flex: 0 0 36px;
+      height: 36px;
+      min-width: 0;
+      width: 100%;
+      margin: 0 0 8px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 14px;
+      line-height: 22px;
+
+      .navigation-menu-item-icon.bk-icon {
+        min-width: 16px;
+        margin-right: 12px;
+        font-size: 16px;
+        text-align: center;
+      }
+
+      .navigation-menu-item-name {
+        color: inherit;
+        padding-right: 0;
+      }
+    }
   }
 </style>
