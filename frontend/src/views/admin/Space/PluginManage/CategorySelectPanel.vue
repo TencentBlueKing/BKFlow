@@ -150,10 +150,26 @@ export default {
   max-height: 474px;
   padding: 4px 0;
   overflow-y: auto;
-  background: #fff;
+  background: var(--bg-container);
 
   .panel-search {
     padding: 4px 8px;
+
+    ::v-deep .bk-form-control,
+    ::v-deep .bk-input-text,
+    ::v-deep .bk-form-input {
+      border-radius: var(--radius-6);
+    }
+
+    ::v-deep .bk-form-input {
+      height: 32px;
+      border-color: var(--border-form);
+      color: var(--text-body);
+
+      &::-webkit-input-placeholder {
+        color: var(--text-disabled);
+      }
+    }
   }
 
   .panel-option {
@@ -164,16 +180,16 @@ export default {
     padding: 6px 12px;
     font-size: 12px;
     line-height: 20px;
-    color: #4e5e7a;
+    color: var(--text-body);
     cursor: pointer;
     transition: background-color 0.15s ease;
 
     &:hover {
-      background: #f2f6fc;
+      background: var(--bg-page);
     }
 
     &.is-top {
-      color: #111214;
+      color: var(--text-strong);
     }
 
     &.is-sub {
@@ -181,7 +197,7 @@ export default {
     }
 
     &.active {
-      background: #f2f6fc;
+      background: var(--bg-page);
     }
     .uncategorized-icon {
         font-size: 14px !important;
@@ -208,7 +224,7 @@ export default {
     .option-icon {
       flex-shrink: 0;
       font-size: 16px;
-      color: #4e5e7a;
+      color: var(--text-body);
     }
 
     .option-name {
@@ -220,7 +236,7 @@ export default {
     .option-extra {
       flex-shrink: 0;
       margin-left: auto;
-      color: #8f9fbd;
+      color: var(--text-caption);
     }
   }
 
@@ -234,14 +250,14 @@ export default {
       bottom: 0;
       left: 20px;
       width: 1px;
-      background: #dcdee5;
+      background: var(--border-strong);
     }
   }
 
   .panel-divider {
     height: 1px;
     margin: 4px 12px;
-    background: #dcdee5;
+    background: var(--border-strong);
   }
 
   .ai-recommend-box {
@@ -249,7 +265,7 @@ export default {
     border: 1px solid transparent;
     border-radius: 4px;
     background:
-      linear-gradient(#fff, #fff) padding-box,
+      linear-gradient(var(--bg-container), var(--bg-container)) padding-box,
       linear-gradient(98deg, #4667F3 3.74%, #D287EA 96.48%) border-box;
 
     .ai-recommend-header {
