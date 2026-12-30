@@ -58,6 +58,6 @@ def revoke_token(request, space_id):
 
     revoke_num = revoke_tokens(space_id, filter_kwargs, tenant_id=resolve_internal_tenant_id(request))
 
-    logger.info("[revoke tokens] params: %s, revoke numbers: %s", filter_kwargs, revoke_num)
+    logger.info("[revoke tokens] matched_count=%s", revoke_num)
 
     return {"result": True, "data": f"{revoke_num} tokens revoke success", "message": "", "code": err_code.SUCCESS.code}

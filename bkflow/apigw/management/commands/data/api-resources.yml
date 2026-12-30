@@ -506,7 +506,7 @@ paths:
             schema:
               type: object
               additionalProperties: true
-              description: 不增加grants或撤销模式参数。空间与token/user条件AND匹配；全部资源条件必须命中同一条授权，随后撤销整张票据。空对象撤销URL空间全部票据；不按scope成员、父子任务或权限包含关系扩展。
+              description: 不接受 grants 撤销模式。空间与 token、user 条件共同匹配。全部资源条件必须命中同一条授权，随后撤销整张票据。不按 scope 成员、父子任务或权限包含关系扩展。空对象撤销指定空间内当前租户范围的全部票据，关闭多租户时覆盖整个空间。精确撤销请传 token。撤销结果日志仅记录匹配数量。
               properties:
                 resource_type:
                   type: string

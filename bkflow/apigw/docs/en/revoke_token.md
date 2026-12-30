@@ -22,7 +22,7 @@ Gateway application authentication and resource permissions are required, and th
 
 #### Endpoint parameters
 
-Note: these parameters filter tokens in the specified space. Omitting every filter expires all tokens in that space by setting their expiration to the current time. Make filters as precise as possible.
+To revoke one token, supply its `token` value. An empty object expires all tokens within the current tenant's scope in the specified space. With multi-tenancy disabled, it affects the entire space. The revocation result log records only the match count and omits filter values.
 
 | Field              | Type     | Required      | Description                           |
 |-----------------|--------|---------|------------------------------|
@@ -76,7 +76,7 @@ Space, `token`, and `user` filters are ANDed with resource filters. Resource typ
 - Filtering by `resource_type=TEMPLATE, resource_id=200` does not match the token.
 - Filters match stored grants exactly; they do not expand scope membership, task ancestry, or permission implications.
 
-The response remains `N tokens revoke success`, where N is the number of distinct parent tokens matched and updated. Multiple matching grants count once; expired tokens also count. Without resource conditions, parent records are filtered directly, allowing revocation of composite tokens with damaged grant details. An empty object revokes all tokens only in the URL's space.
+The response remains `N tokens revoke success`, where N is the number of distinct parent tokens matched and updated. Multiple matching grants count once. Expired tokens also count. Without resource conditions, parent records are filtered directly, allowing revocation of composite tokens with damaged grant details.
 
 ### Ordering of revocation and renewal
 
