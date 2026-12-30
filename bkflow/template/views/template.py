@@ -44,10 +44,12 @@ from bkflow.apigw.serializers.task import (
 )
 from bkflow.apigw.serializers.template import CreateTemplateSerializer
 from bkflow.constants import (
+    DraftDiffResult,
     RecordType,
     TaskTriggerMethod,
     TemplateOperationSource,
     TemplateOperationType,
+    ValidateType,
     WebhookEventType,
     WebhookScopeType,
 )
@@ -56,6 +58,7 @@ from bkflow.contrib.operation_record.decorators import record_operation
 from bkflow.decision_table.models import DecisionTable
 from bkflow.exceptions import APIResponseError, ValidationError
 from bkflow.label.models import Label, TemplateLabelRelation
+from bkflow.pipeline_validate.handler import ValidatorHandler
 from bkflow.pipeline_web.drawing_new.constants import CANVAS_WIDTH, POSITION
 from bkflow.pipeline_web.drawing_new.drawing import draw_pipeline as draw_pipeline_tree
 from bkflow.pipeline_web.preview import preview_template_tree
@@ -91,6 +94,7 @@ from bkflow.template.permissions import (
     TemplatePermission,
     TemplateRelatedResourcePermission,
 )
+from bkflow.template.release_comparison import compare_draft_and_release
 from bkflow.template.serializers.template import (
     AdminTemplateSerializer,
     BaseTemplateSerializer,
@@ -1065,6 +1069,36 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
             "[verify_webhook_configuration] remote status=%s", getattr(verify_result, "response_status_code", None)
         )
         return Response({"detail": "webhook request failed"}, exception=True)
+
+    @swagger_auto_schema(method="POST", operation_description="比较流程的草稿和正式版本")
+    @action(methods=["POST"], detail=True, url_path="compute_release_diff")
+    def compute_release_diff(self, request, *args, **kwargs):
+        """比较流程最新草稿版本与当前指向正式版本的发布差异"""
+        template = self.get_object()
+        if SpaceConfig.get_config(space_id=template.space_id, config_name=FlowVersioning.name) != "true":
+            return Response(exception=True, data={"detail": "当前空间未开启版本管理，无法计算发布差异"})
+
+        draft_snapshot = (
+            TemplateSnapshot.objects.filter(template_id=template.id, is_deleted=False, draft=True)
+            .order_by("-id")
+            .first()
+        )
+
+        if not template.has_published_version():
+            return Response({"change_type": DraftDiffResult.FIRST_RELEASE.value})
+        try:
+            # 校验对比的草稿数据是否规范
+            ValidatorHandler.validate(draft_snapshot.data, validate_type=ValidateType.TEMPLATE)
+        except Exception as e:
+            logger.exception("[compute_release_diff] validate draft snapshot failed: %s", e)
+            return Response(exception=True, data={"detail": "草稿数据校验失败"})
+
+        try:
+            diff_data = compare_draft_and_release(draft_snapshot.data, template.pipeline_tree)
+        except Exception as e:
+            logger.exception("[compute_release_diff] compare draft and release failed: %s", e)
+            return Response(exception=True, data={"detail": "计算发布差异失败"})
+        return Response(data=diff_data)
 
 
 @method_decorator(login_exempt, name="dispatch")
