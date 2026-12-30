@@ -2,8 +2,6 @@ from rest_framework import permissions
 from rest_framework.exceptions import PermissionDenied
 
 from bkflow.permission.services import get_valid_token
-from bkflow.space.configs import SuperusersConfig
-from bkflow.space.models import SpaceConfig
 from bkflow.utils.permissions import SPACE_PERMISSION_DENIED_CODE, mark_permission_denied_code
 
 

@@ -51,6 +51,7 @@ def _verify_global_space_request(request):
         raise PermissionDenied("全租户空间创建需要有效的 system 用户")
     return username
 
+
 logger = logging.getLogger("root")
 
 
