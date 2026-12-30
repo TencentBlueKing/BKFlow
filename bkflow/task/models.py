@@ -251,7 +251,10 @@ class TaskInstance(models.Model):
                 self._replace_id(act["pipeline"])
                 act["pipeline"]["id"] = act_id
 
+    @transaction.atomic
     def clone(self, creator, **kwargs):
+        """锁定源任务直至克隆写入，避免清理同时删除共享快照。"""
+        self.__class__.objects.select_for_update().only("pk").get(pk=self.pk)
         name = kwargs.get("name") or timezone.localtime(timezone.now()).strftime("clone%Y%m%d%H%m%S")
         instance_id = node_uniqid()
 
@@ -259,7 +262,7 @@ class TaskInstance(models.Model):
         self._replace_id(exec_data)
         # replace root id
         exec_data["id"] = instance_id
-        new_snapshot = TaskSnapshot.objects.create_snapshot(exec_data)
+        new_snapshot = TaskExecutionSnapshot.objects.create_snapshot(exec_data)
 
         return self.__class__.objects.create(
             space_id=self.space_id,
