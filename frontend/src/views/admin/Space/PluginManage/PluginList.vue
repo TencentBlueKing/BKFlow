@@ -1935,6 +1935,12 @@ export default {
   ::v-deep .bk-button-text {
     color: var(--brand-2);
     font-size: 12px;
+
+    // 覆盖操作列统一品牌色，禁用态与组件库默认禁用灰 #c4c6cc 对齐
+    &.is-disabled,
+    &[disabled] {
+      color: #c4c6cc;
+    }
   }
 }
 
