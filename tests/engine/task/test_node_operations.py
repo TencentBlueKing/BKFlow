@@ -237,6 +237,7 @@ class TestTaskNodeOperation:
         activity = next(iter(task.execution_data["activities"]))
         assert not TaskNodeOperation(task, activity).retry(operator="test_operator").result
         retry.assert_called_once()
+
     def test_retry_node_invalid_operation_uses_node_error_code(self, mocker):
         """节点状态机/类型拒绝使用节点语义错误码，不误报为任务状态错误。"""
         from bamboo_engine.exceptions import InvalidOperationError
