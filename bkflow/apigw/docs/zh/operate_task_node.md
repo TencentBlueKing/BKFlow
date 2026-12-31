@@ -6,7 +6,7 @@
 
 global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。
 
-global 空间非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400，不下发执行指令。节点或任务当前状态不允许该操作时返回脱敏业务错误（业务码 400、`data=null`），不暴露内部引擎信息。
+global 空间非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400，不下发执行指令；skip_exg 必须提供 `flow_id`，skip_cpg 必须提供 `flow_ids` 和 `converge_gateway_id`，缺参返回业务码 400 且不下发。任务或节点状态、类型不允许该操作时返回脱敏业务错误（业务码 400、`data=null`），不暴露内部引擎信息。
 
 应用、请求租户或所需的用户身份校验失败时返回 HTTP 403。
 
@@ -33,6 +33,8 @@ global 空间非回调节点操作仅支持 retry、skip、callback、forced_fai
 | retry       | inputs  | json        | 重试节点输入   | {"param1": "value1"}    |
 | callback    | data    | json/string | 回调数据     | "this is callback data" |
 | forced_fail | ex_data | str         | 强制失败报错信息 | "forced fail by xxx"    |
+| skip_exg    | flow_id | string      | 跳过的互斥网关连线 ID | {"flow_id": "flow_123"} |
+| skip_cpg    | flow_ids、converge_gateway_id | list[string]、string | 跳过的并行网关连线 ID 列表、汇聚网关节点 ID | {"flow_ids": ["flow_1", "flow_2"], "converge_gateway_id": "gw_123"} |
 
 ### 特殊参数说明
 

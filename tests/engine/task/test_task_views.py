@@ -275,6 +275,43 @@ class TestTaskInstanceViewSet:
 
     @patch("bkflow.task.views.TaskOperation")
     @patch("bkflow.task.views.InterfaceModuleClient")
+    def test_operate_result_serialization_keeps_error_code_internal(self, mock_interface_client, mock_task_operation):
+        """成功响应不携带错误码，失败时错误码仅保留在 Engine 内部响应中。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        self._start_task_instance(task_instance)
+        operation = mock_task_operation.return_value
+        operation.pause.return_value = OperationResult(result=True, data={}, message="success")
+        mock_interface_client.return_value.broadcast_task_events.return_value = MagicMock()
+        view = TaskInstanceViewSet.as_view({"post": "operate"})
+        request = self._create_request_with_auth("post", f"/task/{task_instance.id}/operate/pause/", {})
+        response = view(request, pk=task_instance.id, operation="pause")
+        assert response.status_code == status.HTTP_200_OK
+        assert "error_code" not in response.data
+
+        operation.pause.return_value = OperationResult(
+            result=False, message="fail", error_code="task_state_not_allowed"
+        )
+        request = self._create_request_with_auth("post", f"/task/{task_instance.id}/operate/pause/", {})
+        response = view(request, pk=task_instance.id, operation="pause")
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["error_code"] == "task_state_not_allowed"
+
+    @patch("bkflow.task.views.TaskOperation")
+    def test_state_query_hides_empty_error_code(self, mock_task_operation):
+        """正常状态查询响应不暴露内部错误码字段。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        mock_task_operation.return_value.get_task_states.return_value = OperationResult(
+            result=True, data={"state": "RUNNING"}
+        )
+        view = TaskInstanceViewSet.as_view({"get": "get_states"})
+        request = self._create_request_with_auth("get", f"/task/{task_instance.id}/get_states/")
+        response = view(request, pk=task_instance.id)
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["result"] is True
+        assert "error_code" not in response.data
+
+    @patch("bkflow.task.views.TaskOperation")
+    @patch("bkflow.task.views.InterfaceModuleClient")
     def test_operate_task_resume(self, mock_interface_client, mock_task_operation):
         """测试任务操作 - resume"""
         task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())

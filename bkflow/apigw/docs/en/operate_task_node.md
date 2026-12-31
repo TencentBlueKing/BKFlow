@@ -6,7 +6,7 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 Global spaces require a verified user. The creator or operator must match that user. Open plugin callbacks retain their callback authentication.
 
-For global spaces, non-callback node operations accept retry, skip, callback, forced_fail, skip_exg and skip_cpg. Invalid actions return business code 400 before dispatching an execution command. Operations disallowed by the current node or task state return a sanitized business error (business code 400, `data=null`) without internal engine details.
+For global spaces, non-callback node operations accept retry, skip, callback, forced_fail, skip_exg and skip_cpg. Invalid actions return business code 400 before dispatching an execution command. `skip_exg` requires `flow_id`; `skip_cpg` requires `flow_ids` and `converge_gateway_id`. Missing required parameters return business code 400 without dispatching. Operations disallowed by the current task or node state or type return a sanitized business error (business code 400, `data=null`) without internal engine details.
 
 Failed application, tenant or required user identity checks return HTTP 403.
 
@@ -33,6 +33,8 @@ Additional parameters for the operation
 | retry       | inputs  | json        | Node retry inputs   | {"param1": "value1"}    |
 | callback    | data    | json/string | Callback data     | "this is callback data" |
 | forced_fail | ex_data | str         | Forced failure error message | "forced fail by xxx"    |
+| skip_exg    | flow_id | string      | ID of the exclusive gateway outgoing flow to skip | {"flow_id": "flow_123"} |
+| skip_cpg    | flow_ids, converge_gateway_id | list[string], string | IDs of the parallel gateway outgoing flows to skip and the converge gateway node ID | {"flow_ids": ["flow_1", "flow_2"], "converge_gateway_id": "gw_123"} |
 
 ### Special parameters
 

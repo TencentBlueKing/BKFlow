@@ -134,6 +134,74 @@ class TestOperateTaskNode(TestCase):
         mock_client.node_operate.assert_called_once_with(str(self.task_id), self.node_id, "invalid", body)
 
     @override_settings(
+        ENABLE_MULTI_TENANT_MODE=False,
+        BK_APIGW_REQUIRE_EXEMPT=True,
+        MIDDLEWARE=("tests.interface.apigw.middlewares.OverrideMiddleware",),
+    )
+    @mock.patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_single_closed_multitenant_keeps_state_response_fields(self, mock_client_class):
+        """关闭多租户时状态错误保持旧协议文案且不暴露内部错误码。"""
+        mock_client = mock.Mock()
+        mock_client.node_operate.return_value = {
+            "result": False,
+            "data": None,
+            "message": "fail",
+            "exc": None,
+            "exc_trace": None,
+            "error_code": "task_state_not_allowed",
+        }
+        mock_client_class.return_value = mock_client
+
+        body = {"operator": "admin"}
+        url = "/apigw/space/{}/task/{}/node/{}/operate_node/retry/".format(
+            self.space.id, self.task_id, self.node_id
+        )
+        resp = self.client.post(path=url, data=json.dumps(body), content_type="application/json")
+
+        resp_data = json.loads(resp.content)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIs(resp_data["result"], False)
+        self.assertEqual(resp_data["message"], "fail")
+        self.assertIsNone(resp_data["data"])
+        self.assertNotIn("error_code", resp_data)
+
+    @override_settings(
+        BK_APIGW_REQUIRE_EXEMPT=True, MIDDLEWARE=("tests.interface.apigw.middlewares.OverrideMiddleware",)
+    )
+    @mock.patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_callback_response_hides_internal_error_code(self, mock_client_class):
+        """开放插件回调响应不暴露内部错误码字段。"""
+        mock_client = mock.Mock()
+        mock_client.node_operate.return_value = {
+            "result": False,
+            "data": None,
+            "message": "fail",
+            "error_code": "node_operation_not_allowed",
+        }
+        mock_client_class.return_value = mock_client
+
+        body = {
+            "open_plugin_run_id": self.open_plugin_run_id,
+            "status": "SUCCEEDED",
+            "outputs": {"job_instance_id": 1001},
+        }
+        url = "/apigw/space/{}/task/{}/node/{}/operate_node/callback/".format(
+            self.space.id, self.task_id, self.node_id
+        )
+        resp = self.client.post(
+            path=url,
+            data=json.dumps(body),
+            content_type="application/json",
+            HTTP_X_CALLBACK_TOKEN="callback-token",
+        )
+
+        resp_data = json.loads(resp.content)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIs(resp_data["result"], False)
+        self.assertEqual(resp_data["message"], "fail")
+        self.assertNotIn("error_code", resp_data)
+
+    @override_settings(
         BK_APIGW_REQUIRE_EXEMPT=True, MIDDLEWARE=("tests.interface.apigw.middlewares.OverrideMiddleware",)
     )
     @mock.patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")

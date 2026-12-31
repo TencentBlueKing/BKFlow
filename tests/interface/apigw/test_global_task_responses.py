@@ -25,6 +25,7 @@ from unittest.mock import patch
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import resolve
 
+from bkflow.apigw.utils import global_task_result
 from bkflow.space.models import Space
 from bkflow.template.models import Template, TemplateSnapshot
 from bkflow.utils.pipeline import build_default_pipeline_tree
@@ -54,10 +55,19 @@ class TestGlobalTaskResponses(TestCase):
             req = factory.get(path)
         return json.loads(self._dispatch(req).content)
 
-    def _dispatch(self, req, *, app_code="bound", verified=True, username="alice"):
+    def _dispatch(
+        self,
+        req,
+        *,
+        app_code="bound",
+        verified=True,
+        username="alice",
+        app_tenant_mode="global",
+        app_tenant_id="",
+    ):
         """通过实际路由及装饰器校验模拟网关身份。"""
         req.META["HTTP_X_BK_TENANT_ID"] = "a"
-        app = dict(verified=True, bk_app_code=app_code, tenant_mode="global", tenant_id="")
+        app = dict(verified=True, bk_app_code=app_code, tenant_mode=app_tenant_mode, tenant_id=app_tenant_id)
         user = dict(verified=verified, username="alice", tenant_id="a")
         req.app = SimpleNamespace(**app)
         req.jwt = SimpleNamespace(payload={"app": app, "user": user})
@@ -375,6 +385,157 @@ class TestGlobalTaskResponses(TestCase):
         self.assertIsNone(result["data"])
         self.assertNotIn("RUNNING", str(result))
         self.assertNotIn("engine.internal", str(result))
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_node_business_error_uses_accurate_node_message(self, client):
+        """节点能力/类型拒绝映射为节点语义文案，不误报为任务状态错误。"""
+        client.return_value.node_operate.return_value = {
+            "result": False,
+            "data": None,
+            "message": "fail",
+            "exc": "InvalidOperationError",
+            "exc_trace": "Traceback",
+            "error_code": "node_operation_not_allowed",
+        }
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/retry/"
+        req = RequestFactory().post(url, {"operator": "alice"}, content_type="application/json")
+        body = json.loads(self._dispatch(req).content)
+        self.assertEqual(body["code"], 400)
+        self.assertEqual(body["message"], "当前节点状态或类型不允许该操作")
+        self.assertNotIn("error_code", body)
+        self.assertNotIn("Traceback", str(body))
+
+    @patch("bkflow.apigw.views.get_task_states.TaskComponentClient")
+    def test_global_success_and_state_query_hide_internal_error_code(self, client):
+        """global 成功响应与状态查询不得暴露内部错误码字段。"""
+        client.return_value.get_task_states.return_value = {
+            "result": True,
+            "data": {"state": "RUNNING"},
+            "error_code": "internal_marker",
+        }
+        result = self._request("get_task_states")
+        self.assertIs(result["result"], True)
+        self.assertEqual(result["data"]["state"], "RUNNING")
+        self.assertNotIn("error_code", result)
+
+    def test_single_space_in_multitenant_keeps_legacy_fields(self):
+        """开启多租户的 single 空间保持旧协议字段，不暴露内部错误码。"""
+        single = Space.objects.create(
+            name="single-mt", app_code="bound", tenant_mode="single", tenant_id="a", platform_url="https://test"
+        )
+        request = RequestFactory().post("/", {}, content_type="application/json")
+        request.verified_gateway_space = single
+        result = global_task_result(
+            request,
+            {
+                "result": False,
+                "data": None,
+                "message": "fail",
+                "exc": None,
+                "exc_trace": None,
+                "error_code": "task_state_not_allowed",
+            },
+        )
+        self.assertIs(result["result"], False)
+        self.assertEqual(result["message"], "fail")
+        self.assertIsNone(result["data"])
+        self.assertNotIn("error_code", result)
+        success = global_task_result(request, {"result": True, "data": {"state": "RUNNING"}, "error_code": "internal"})
+        self.assertNotIn("error_code", success)
+
+    @patch("bkflow.apigw.views.operate_task.TaskComponentClient")
+    def test_single_space_endpoint_keeps_legacy_fields(self, client):
+        """开启多租户时 single 空间端点响应保持旧字段并剥离内部错误码。"""
+        single = Space.objects.create(
+            name="single-endpoint", app_code="bound", tenant_mode="single", tenant_id="a", platform_url="https://test"
+        )
+        client.return_value.operate_task.return_value = {
+            "result": False,
+            "data": None,
+            "message": "fail",
+            "exc": None,
+            "exc_trace": None,
+            "error_code": "task_state_not_allowed",
+        }
+        url = f"/apigw/space/{single.pk}/task/123/operate_task/pause/"
+        req = RequestFactory().post(url, {"operator": "alice"}, content_type="application/json")
+        response = self._dispatch(req, app_tenant_mode="single", app_tenant_id="a")
+        body = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(body["result"], False)
+        self.assertEqual(body["message"], "fail")
+        self.assertIsNone(body["data"])
+        self.assertNotIn("error_code", body)
+        self.assertEqual(body["trace_id"], "test-trace")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_closed_multitenant_response_strips_internal_error_code(self):
+        """关闭多租户时响应保持旧字段，不暴露内部错误码。"""
+        request = RequestFactory().post("/", {}, content_type="application/json")
+        result = global_task_result(
+            request,
+            {
+                "result": False,
+                "data": None,
+                "message": "fail",
+                "exc": None,
+                "exc_trace": None,
+                "error_code": "task_state_not_allowed",
+            },
+        )
+        self.assertEqual(result["message"], "fail")
+        self.assertIsNone(result["data"])
+        self.assertNotIn("error_code", result)
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_skip_exg_requires_flow_id(self, client):
+        """global skip_exg 缺少 flow_id 时返回业务 400 且不下发 Engine。"""
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/skip_exg/"
+        req = RequestFactory().post(url, {"operator": "alice"}, content_type="application/json")
+        response = self._dispatch(req)
+        body = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(body["code"], 400)
+        self.assertIsNone(body["data"])
+        self.assertIn("flow_id", body["message"])
+        client.assert_not_called()
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_skip_cpg_requires_flow_ids_and_converge_gateway_id(self, client):
+        """global skip_cpg 缺少任一必填参数时返回业务 400 且不下发 Engine。"""
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/skip_cpg/"
+        cases = (
+            ({"operator": "alice"}, "flow_ids"),
+            ({"operator": "alice", "flow_ids": ["flow_1"]}, "converge_gateway_id"),
+        )
+        for payload, missing_field in cases:
+            with self.subTest(missing=missing_field):
+                req = RequestFactory().post(url, payload, content_type="application/json")
+                response = self._dispatch(req)
+                body = json.loads(response.content)
+                self.assertEqual(body["code"], 400)
+                self.assertIsNone(body["data"])
+                self.assertIn(missing_field, body["message"])
+        client.assert_not_called()
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_skip_gateway_params_forwarded(self, client):
+        """补齐参数后按原样透传至 Engine 节点操作。"""
+        client.return_value.node_operate.return_value = {"result": True, "data": None, "message": "success"}
+        cases = (
+            ("skip_exg", {"operator": "alice", "flow_id": "flow_1"}),
+            (
+                "skip_cpg",
+                {"operator": "alice", "flow_ids": ["flow_1", "flow_2"], "converge_gateway_id": "gw_1"},
+            ),
+        )
+        for operation, payload in cases:
+            with self.subTest(operation=operation):
+                url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/{operation}/"
+                req = RequestFactory().post(url, payload, content_type="application/json")
+                body = json.loads(self._dispatch(req).content)
+                self.assertIs(body["result"], True)
+                client.return_value.node_operate.assert_called_with("123", "n1", operation, payload)
 
     def test_generic_exception_is_sanitized_for_global(self):
         """global 请求的未识别异常不向调用方透传原始异常消息。"""

@@ -32,17 +32,26 @@ logger = logging.getLogger("root")
 GLOBAL_NODE_OPERATIONS = frozenset({"retry", "skip", "callback", "forced_fail", "skip_exg", "skip_cpg"})
 GLOBAL_TASK_BUSINESS_ERROR_MESSAGES = {
     "task_state_not_allowed": _("当前任务状态不允许该操作"),
+    "node_operation_not_allowed": _("当前节点状态或类型不允许该操作"),
 }
+
+
+def strip_internal_task_error_code(result):
+    """移除仅在 Interface 与 Engine 之间传递的内部业务错误码字段。"""
+    if isinstance(result, dict) and "error_code" in result:
+        result = dict(result)
+        result.pop("error_code")
+    return result
 
 
 def global_task_result(request, result):
     """统一全租户任务不可见与业务错误响应，避免暴露 Engine 的模型名和内部请求信息。"""
     if not is_global_gateway_request(request):
-        return result
+        return strip_internal_task_error_code(result)
     if not isinstance(result, dict):
         result = {"result": False, "code": 500}
     if result.get("result") is True:
-        return result
+        return strip_internal_task_error_code(result)
     if result.get("code") in ("not_found", "404", 404) or result.get("status_code") == 404:
         raise GatewayResourceNotFound()
     business_error_message = GLOBAL_TASK_BUSINESS_ERROR_MESSAGES.get(result.get("error_code"))

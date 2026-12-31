@@ -92,6 +92,14 @@ from bkflow.utils.trace import start_trace
 from bkflow.utils.views import SimpleGenericViewSet
 
 
+def _operation_result_payload(operation_result):
+    """仅内部传递业务错误码，成功及无码响应保持既有字段不变。"""
+    payload = dict(operation_result)
+    if payload.get("error_code") is None:
+        payload.pop("error_code", None)
+    return payload
+
+
 class TaskInstanceFilterSet(FilterSet):
     label = CharFilter(method="filter_by_labels")
     is_child_taskflow = CharFilter(method="filter_by_child_taskflow")
@@ -448,7 +456,7 @@ class TaskInstanceViewSet(
                         }
                     )
                 interface_client.broadcast_task_events(data=event_data)
-            return Response(dict(operation_result))
+            return Response(_operation_result_payload(operation_result))
 
     @swagger_auto_schema(methods=["post"], operation_description="节点操作", request_body=EmptyBodySerializer)
     @action(detail=True, methods=["post"], url_path="node_operate/(?P<node_id>\\w+)/(?P<operation>\\w+)")
@@ -502,7 +510,7 @@ class TaskInstanceViewSet(
                 ):
                     raise PermissionDenied("自动操作来源无效")
             operation_result = operation_method(operator=operator, **data)
-            return Response(dict(operation_result))
+            return Response(_operation_result_payload(operation_result))
 
     @swagger_auto_schema(methods=["get"], operation_description="任务状态查询")
     @action(detail=True, methods=["get"], url_path="get_states")
@@ -515,7 +523,7 @@ class TaskInstanceViewSet(
             with_ex_data=str(request.query_params.get("with_ex_data", "")).lower() in truthy,
             include_schedule=str(request.query_params.get("include_schedule", "")).lower() in truthy,
         )
-        return Response(dict(states))
+        return Response(_operation_result_payload(states))
 
     @action(detail=False, methods=["get"], url_path="batch_get_task_states")
     def batch_get_task_states(self, request, *args, **kwargs):
@@ -597,7 +605,7 @@ class TaskInstanceViewSet(
         task_instance = self.get_object()
         task_operation = TaskOperation(task_instance=task_instance, queue=settings.BKFLOW_MODULE.code)
         states = task_operation.render_current_constants()
-        return Response(dict(states))
+        return Response(_operation_result_payload(states))
 
     @action(detail=True, methods=["post"], url_path="render_context_with_node_outputs")
     @validate_task_info
@@ -608,7 +616,7 @@ class TaskInstanceViewSet(
         to_render_constants = request.data.get("to_render_constants", [])
         to_render_constants_dict = {item: item for item in to_render_constants}
         constants = task_operation.render_context_with_node_outputs(node_ids, to_render_constants_dict)
-        return Response(dict(constants))
+        return Response(_operation_result_payload(constants))
 
     @action(methods=["GET"], detail=False, url_path="list_children_taskflow")
     def list_children_taskflow(self, request, *args, **kwargs):
@@ -797,7 +805,7 @@ class TaskInstanceViewSet(
                 include_loop_outputs=query_ser.validated_data["include_loop_outputs"],
             )
             if not node_data_result.result:
-                return Response(dict(node_data_result))
+                return Response(_operation_result_payload(node_data_result))
             node_data = node_data_result.data
 
         node_detail_result = node_operation.get_node_detail(
@@ -806,11 +814,11 @@ class TaskInstanceViewSet(
             loop=query_ser.validated_data.get("loop"),
         )
         if not node_detail_result.result:
-            return Response(dict(node_detail_result))
+            return Response(_operation_result_payload(node_detail_result))
 
         node_detail_result.data.update(node_data)
 
-        return Response(dict(node_detail_result))
+        return Response(_operation_result_payload(node_detail_result))
 
     @swagger_auto_schema(methods=["get"], operation_description="任务节点执行日志", query_serializer=GetNodeLogDetailSerializer)
     @action(detail=True, methods=["get"], url_path="get_task_node_log/(?P<node_id>\\w+)/(?P<version>\\w+)")

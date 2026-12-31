@@ -235,6 +235,29 @@ class TestTaskNodeOperation:
         activity = next(iter(task.execution_data["activities"]))
         assert not TaskNodeOperation(task, activity).retry(operator="test_operator").result
         retry.assert_called_once()
+    def test_retry_node_invalid_operation_uses_node_error_code(self, mocker):
+        """节点状态机/类型拒绝使用节点语义错误码，不误报为任务状态错误。"""
+        from bamboo_engine.exceptions import InvalidOperationError
+
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        task_instance.calculate_tree_info()
+        node_ids = list(task_instance.node_id_set)
+        if not node_ids:
+            pytest.skip("No nodes in pipeline tree")
+
+        node_operation = TaskNodeOperation(task_instance, node_ids[0])
+        mocker.patch(
+            "bamboo_engine.api.get_data", return_value=EngineAPIResult(result=True, data={}, message="success")
+        )
+        mocker.patch(
+            "bamboo_engine.api.retry_node",
+            return_value=EngineAPIResult(result=False, message="fail", exc=InvalidOperationError("node type")),
+        )
+
+        result = node_operation.retry(operator="test_operator")
+
+        assert result.result is False
+        assert result.error_code == "node_operation_not_allowed"
 
     def test_skip_node(self, mocker):
         """测试跳过节点"""

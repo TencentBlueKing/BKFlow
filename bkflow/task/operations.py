@@ -87,6 +87,7 @@ logger = logging.getLogger("root")
 
 
 TASK_STATE_NOT_ALLOWED_ERROR_CODE = "task_state_not_allowed"
+NODE_OPERATION_NOT_ALLOWED_ERROR_CODE = "node_operation_not_allowed"
 
 
 class OperationResult(BaseModel):
@@ -107,16 +108,17 @@ class OperationResult(BaseModel):
         orm_mode = True
 
 
-def _resolve_operation_error_code(exc: Optional[Exception]) -> Optional[str]:
-    """仅归类具有稳定类型的引擎业务异常，未知异常保持通用错误。"""
+def _resolve_operation_error_code(exc: Optional[Exception], owner: Any = None) -> Optional[str]:
+    """仅按稳定异常类型和操作归属归类业务错误，未知异常保持通用错误。"""
     if isinstance(exc, bamboo_engine_exceptions.InvalidOperationError):
-        return TASK_STATE_NOT_ALLOWED_ERROR_CODE
+        return getattr(owner, "INVALID_OPERATION_ERROR_CODE", None)
     return None
 
 
 def uniform_task_operation_result(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
+        owner = args[0] if args else None
         try:
             result = func(*args, **kwargs)
         except Exception as e:
@@ -128,7 +130,7 @@ def uniform_task_operation_result(func):
                 message=msg,
                 exc=str(e),
                 exc_trace=trace,
-                error_code=_resolve_operation_error_code(e),
+                error_code=_resolve_operation_error_code(e, owner),
             )
 
         if isinstance(result, OperationResult):
@@ -136,7 +138,7 @@ def uniform_task_operation_result(func):
         elif isinstance(result, EngineAPIResult):
             operation_result = OperationResult.from_orm(result)
             if not operation_result.result:
-                operation_result.error_code = _resolve_operation_error_code(result.exc)
+                operation_result.error_code = _resolve_operation_error_code(result.exc, owner)
         elif isinstance(result, dict):
             operation_result = OperationResult(**result)
         else:
@@ -372,23 +374,47 @@ class TaskOperation:
         "children": {},
     }
 
+    INVALID_OPERATION_ERROR_CODE = TASK_STATE_NOT_ALLOWED_ERROR_CODE
+    PAUSABLE_STATES = frozenset({bamboo_engine_states.READY, bamboo_engine_states.RUNNING})
+    RESUMABLE_STATES = frozenset({bamboo_engine_states.SUSPENDED})
+    REVOCABLE_STATES = frozenset({bamboo_engine_states.RUNNING, bamboo_engine_states.SUSPENDED})
+
     def __init__(self, task_instance: TaskInstance, queue: str = None, *args, **kwargs):
         self.task_instance = task_instance
         self.queue = queue
 
-    def _is_task_archived(self) -> bool:
-        """根流程进入终态后不允许再变更运行状态。"""
-        if self.task_instance.is_finished or self.task_instance.is_revoked:
-            return True
+    def _get_root_state_name(self) -> Optional[str]:
+        """读取根流程状态；无根状态时返回 None，状态存储异常向上抛出。"""
         runtime = BambooDjangoRuntime()
         if not runtime.has_state(self.task_instance.instance_id):
-            return False
-        state = runtime.get_state(self.task_instance.instance_id)
-        return state.name in {
-            bamboo_engine_states.FINISHED,
-            bamboo_engine_states.FAILED,
-            bamboo_engine_states.REVOKED,
-        }
+            return None
+        return runtime.get_state(self.task_instance.instance_id).name
+
+    @staticmethod
+    def _state_not_allowed_result(message: str = "fail") -> OperationResult:
+        return OperationResult(result=False, message=message, error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE)
+
+    def _get_task_control_flags(self) -> tuple:
+        """读取任务启停控制标记；内存对象为旧值时以数据库当前值为准。"""
+        flags = (self.task_instance.is_started, self.task_instance.is_finished, self.task_instance.is_revoked)
+        if any(flags) or not self.task_instance.pk:
+            return flags
+        row = (
+            TaskInstance.objects.filter(pk=self.task_instance.pk)
+            .values("is_started", "is_finished", "is_revoked")
+            .first()
+        )
+        if not row:
+            return flags
+        return row["is_started"], row["is_finished"], row["is_revoked"]
+
+    def _task_state_rejects_operation(self, allowed_states: frozenset) -> bool:
+        is_started, is_finished, is_revoked = self._get_task_control_flags()
+        if not is_started or is_finished or is_revoked:
+            return True
+        state_name = self._get_root_state_name()
+        # 已启动但根状态缺失属于状态异常，保持未知错误而非业务状态拒绝。
+        return state_name is not None and state_name not in allowed_states
 
     def _revoke_debug_descendants(self, operator: str, node_id: str = None):
         """撤销 DEBUG 根任务创建的子画布/子流程任务，最深层子任务优先。"""
@@ -490,7 +516,12 @@ class TaskOperation:
         self.task_instance.calculate_tree_info()
 
         if not update_success:
-            raise ValidationError("task already started")
+            return OperationResult(
+                result=False,
+                message="task operation error: task already started",
+                exc="task already started",
+                error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE,
+            )
 
         try:
             self.task_instance.refresh_from_db()
@@ -571,12 +602,8 @@ class TaskOperation:
     @record_operation(RecordType.task.name, TaskOperationType.pause.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def pause(self, operator: str, *args, **kwargs) -> OperationResult:
-        if self._is_task_archived():
-            return OperationResult(
-                result=False,
-                message="task state does not allow pause",
-                error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE,
-            )
+        if self._task_state_rejects_operation(self.PAUSABLE_STATES):
+            return self._state_not_allowed_result()
         return bamboo_engine_api.pause_pipeline(
             runtime=BambooDjangoRuntime(), pipeline_id=self.task_instance.instance_id
         )
@@ -585,6 +612,8 @@ class TaskOperation:
     @record_operation(RecordType.task.name, TaskOperationType.resume.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def resume(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._task_state_rejects_operation(self.RESUMABLE_STATES):
+            return self._state_not_allowed_result()
         return bamboo_engine_api.resume_pipeline(
             runtime=BambooDjangoRuntime(), pipeline_id=self.task_instance.instance_id
         )
@@ -593,6 +622,8 @@ class TaskOperation:
     @record_operation(RecordType.task.name, TaskOperationType.revoke.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def revoke(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._task_state_rejects_operation(self.REVOCABLE_STATES):
+            return self._state_not_allowed_result()
         result = bamboo_engine_api.revoke_pipeline(
             runtime=BambooDjangoRuntime(), pipeline_id=self.task_instance.instance_id
         )
@@ -854,6 +885,8 @@ class TaskOperation:
 
 
 class TaskNodeOperation:
+    INVALID_OPERATION_ERROR_CODE = NODE_OPERATION_NOT_ALLOWED_ERROR_CODE
+
     def __init__(self, task_instance: TaskInstance, node_id: str, *args, **kwargs):
         self.task_instance = task_instance
         self.node_id = node_id

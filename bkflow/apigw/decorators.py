@@ -73,8 +73,10 @@ def return_json_response(view_func):
                 "code": 500,
                 "data": None,
             }
-        # 如果返回的是dict且request中有trace_id，则在响应中加上
+        # 内部业务错误码仅在服务间传递，任何对外响应均不暴露该字段。
         if isinstance(result, dict):
+            result = dict(result)
+            result.pop("error_code", None)
             if hasattr(request, "trace_id"):
                 result["trace_id"] = request.trace_id
             result = JsonResponse(result)

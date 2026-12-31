@@ -256,6 +256,20 @@ class OperateTaskNodeSerializer(serializers.Serializer):
     operator = serializers.CharField(help_text=_("操作人"), max_length=USER_NAME_MAX_LENGTH, required=True)
 
 
+class SkipExgOperationSerializer(serializers.Serializer):
+    flow_id = serializers.CharField(help_text=_("跳过的互斥网关连线 ID"), required=True)
+
+
+class SkipCpgOperationSerializer(serializers.Serializer):
+    flow_ids = serializers.ListField(
+        help_text=_("跳过的并行网关连线 ID 列表"),
+        child=serializers.CharField(),
+        required=True,
+        allow_empty=False,
+    )
+    converge_gateway_id = serializers.CharField(help_text=_("汇聚网关节点 ID"), required=True)
+
+
 class OpenPluginCallbackSerializer(serializers.Serializer):
     open_plugin_run_id = serializers.CharField(help_text=_("开放插件运行实例 ID"), required=True)
     status = serializers.CharField(help_text=_("开放插件运行状态"), required=True)

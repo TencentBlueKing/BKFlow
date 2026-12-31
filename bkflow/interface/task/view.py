@@ -68,7 +68,17 @@ from bkflow.utils.webhook import get_webhook_delivery_history_by_delivery_id
 logger = logging.getLogger("root")
 
 
-class TaskInterfaceAdminViewSet(TenantScopeMixin, GenericViewSet):
+class StripInternalTaskErrorCodeMixin:
+    """内部业务错误码只在 Interface 与 Engine 之间传递，不暴露给 SDK 调用方。"""
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        data = getattr(response, "data", None)
+        if isinstance(data, dict) and "error_code" in data:
+            response.data = {key: value for key, value in data.items() if key != "error_code"}
+        return super().finalize_response(request, response, *args, **kwargs)
+
+
+class TaskInterfaceAdminViewSet(StripInternalTaskErrorCodeMixin, TenantScopeMixin, GenericViewSet):
     permission_classes = [AdminPermission | SpaceSuperuserPermission]
 
     @action(methods=["GET"], detail=False, url_path="get_task_list/(?P<space_id>\\d+)")
@@ -137,7 +147,7 @@ class TaskInterfaceAdminViewSet(TenantScopeMixin, GenericViewSet):
         return Response(result)
 
 
-class TaskInterfaceSystemSuperuserViewSet(TenantScopeMixin, GenericViewSet):
+class TaskInterfaceSystemSuperuserViewSet(StripInternalTaskErrorCodeMixin, TenantScopeMixin, GenericViewSet):
     permission_classes = [AdminPermission]
 
     @swagger_auto_schema(methods=["post"], operation_description="触发引擎管理操作", request_body=TaskEngineAdminSerializer)
@@ -159,7 +169,7 @@ class TaskInterfaceSystemSuperuserViewSet(TenantScopeMixin, GenericViewSet):
         return Response(result)
 
 
-class TaskInterfaceViewSet(TenantScopeMixin, GenericViewSet):
+class TaskInterfaceViewSet(StripInternalTaskErrorCodeMixin, TenantScopeMixin, GenericViewSet):
     OPERATE_ABOVE_ACTIONS = ["operate_node", "operate_task"]
     MOCK_ABOVE_ACTIONS = ["get_task_mock_data"]
     permission_classes = [

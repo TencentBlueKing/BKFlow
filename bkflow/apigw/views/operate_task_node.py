@@ -24,15 +24,32 @@ from blueapps.account.decorators import login_exempt
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
+from bkflow.apigw.decorators import check_jwt_and_space, is_global_gateway_request, return_json_response
 from bkflow.apigw.serializers.task import (
     OpenPluginCallbackSerializer,
     OperateTaskNodeSerializer,
+    SkipCpgOperationSerializer,
+    SkipExgOperationSerializer,
 )
-from bkflow.apigw.utils import global_task_result, validate_global_node_operation
+from bkflow.apigw.utils import global_task_result, strip_internal_task_error_code, validate_global_node_operation
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
+
+NODE_OPERATION_PAYLOAD_SERIALIZERS = {
+    "skip_exg": SkipExgOperationSerializer,
+    "skip_cpg": SkipCpgOperationSerializer,
+}
+
+
+def _validate_global_node_operation_payload(request, operation, data):
+    if not is_global_gateway_request(request):
+        return
+    serializer_class = NODE_OPERATION_PAYLOAD_SERIALIZERS.get(operation)
+    if serializer_class is None:
+        return
+    serializer = serializer_class(data=data)
+    serializer.is_valid(raise_exception=True)
 
 
 def _build_open_plugin_callback_payload(data):
@@ -68,6 +85,7 @@ def operate_task_node(request, space_id, task_id, node_id, operation):
         ser.is_valid(raise_exception=True)
         ensure_operator_identity(request, ser.validated_data["operator"], space_id)
         validate_global_node_operation(request, operation)
+        _validate_global_node_operation_payload(request, operation, data)
 
     with start_trace(
         "operate_task_node_interface",
@@ -85,5 +103,5 @@ def operate_task_node(request, space_id, task_id, node_id, operation):
             data = {"operator": "system", "data": _build_open_plugin_callback_payload(data)}
         result = client.node_operate(forward_task_id, node_id, operation, data)
         if is_open_plugin_callback:
-            return result
+            return strip_internal_task_error_code(result)
         return global_task_result(request, result)

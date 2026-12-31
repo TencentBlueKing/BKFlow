@@ -195,5 +195,8 @@ def callback(request, token):
     logger.info(
         "[callback] resp, space_id={}, task_id={}, node_id={}, resp={}".format(space_id, task_id, node_id, resp)
     )
+    if isinstance(resp, dict):
+        resp = dict(resp)
+        resp.pop("error_code", None)
     status = 400 if is_open_plugin_callback and not resp.get("result") else 200
     return JsonResponse(resp, status=status)
