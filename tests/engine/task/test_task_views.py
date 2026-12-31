@@ -526,7 +526,8 @@ class TestTaskInstanceViewSet:
 
             response = view(request, pk=task_instance.id, node_id=node_id, operation="retry")
             assert response.status_code == status.HTTP_200_OK
-            mock_change_state.assert_called_once()
+            mock_operation.retry.assert_called_once()
+            mock_change_state.assert_not_called()
 
     @patch("bkflow.task.views.start_trace")
     @patch("bkflow.task.views.TaskNodeOperation")
@@ -558,7 +559,8 @@ class TestTaskInstanceViewSet:
 
             response = view(request, pk=task_instance.id, node_id=node_id, operation="skip")
             assert response.status_code == status.HTTP_200_OK
-            mock_change_state.assert_called_once()
+            mock_operation.skip.assert_called_once()
+            mock_change_state.assert_not_called()
 
     @patch("bkflow.task.views.TaskOperation")
     def test_get_states(self, mock_task_operation):

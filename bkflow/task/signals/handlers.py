@@ -23,53 +23,32 @@ import logging
 from bamboo_engine import states as bamboo_engine_states
 from celery import current_app
 from django.conf import settings
+from django.db import transaction
 from django.dispatch import receiver
+from pipeline.eri.models import State
 from pipeline.eri.signals import post_set_state
 
 from bkflow.task.celery.tasks import auto_retry_node, send_task_message
-from bkflow.task.domains.callback import TaskCallBacker
+from bkflow.task.domains.callback import (
+    CHILD_TYPES,
+    claim_event,
+    deliver_event,
+    enqueue_event,
+    register_event,
+)
 from bkflow.task.models import (
     AutoRetryNodeStrategy,
-    TaskFlowRelation,
     TaskInstance,
+    TaskNodeEvent,
     TimeoutNodeConfig,
 )
-from bkflow.task.signals.context import is_node_failure_side_effects_suppressed
+from bkflow.task.signals.context import (
+    is_node_failure_side_effects_suppressed,
+    timeout_skip,
+)
 from bkflow.task.utils import ATOM_FAILED, TASK_FINISHED, redis_inst_check
 
 logger = logging.getLogger("root")
-
-
-def _dispatch_auto_retry_node_task(root_pipeline_id, node_id):
-    try:
-        strategy = AutoRetryNodeStrategy.objects.get(root_pipeline_id=root_pipeline_id, node_id=node_id)
-    except AutoRetryNodeStrategy.DoesNotExist:
-        # auto retry not set
-        return False
-
-    # auto retry times exceed limit
-    if strategy.retry_times + 1 > strategy.max_retry_times:
-        return False
-
-    try:
-        auto_retry_node.apply_async(
-            kwargs={
-                "taskflow_id": strategy.taskflow_id,
-                "root_pipeline_id": root_pipeline_id,
-                "node_id": node_id,
-                "retry_times": strategy.retry_times,
-            },
-            queue=f"node_auto_retry_{settings.BKFLOW_MODULE.code}",
-            routing_key=f"node_auto_retry_{settings.BKFLOW_MODULE.code}",
-            countdown=strategy.interval,
-        )
-    except Exception:
-        logger.exception(
-            "auto retry dispatch failed, root_pipeline_id: {}, node_id: {}".format(root_pipeline_id, node_id)
-        )
-        return False
-
-    return True
 
 
 @redis_inst_check
@@ -86,87 +65,104 @@ def _node_timeout_info_update(redis_inst, to_state, node_id, version):
         redis_inst.zrem(settings.EXECUTING_NODE_POOL, key)
 
 
+def notify_failure(event, task):
+    """普通失败和自动重试放弃共用最终通知。"""
+    if task.trigger_method in CHILD_TYPES:
+        enqueue_event(event)
+    queue = f"task_common_{event.module}"
+    try:
+        send_task_message.apply_async(
+            kwargs={"task_id": task.instance_id, "node_id": event.node_id, "msg_type": ATOM_FAILED},
+            queue=queue,
+            routing_key=queue,
+        )
+    except Exception:
+        logger.exception("失败通知派发异常 event=%s", event.pk)
+
+
+def _notify_finished(root_id, queue):
+    """事务提交后才派发成功通知，队列异常不影响已提交的状态。"""
+    try:
+        send_task_message.apply_async(
+            kwargs={"task_id": root_id, "node_id": root_id, "msg_type": TASK_FINISHED},
+            queue=queue,
+            routing_key=queue,
+        )
+    except Exception:
+        logger.exception("任务完成通知派发异常 root=%s", root_id)
+
+
+def _handle_failure(root_id, node_id, version):
+    """在发消息前登记本次决定，调试抑制也须对关系复核可见。"""
+    task = TaskInstance.objects.get(instance_id=root_id)
+    source = State.objects.get(node_id=node_id, root_id=root_id, name=bamboo_engine_states.FAILED, version=version)
+    child = task.trigger_method in CHILD_TYPES
+    if is_node_failure_side_effects_suppressed(root_id, node_id):
+        if child:
+            register_event(task, source, TaskNodeEvent.SUPPRESSED)
+        return
+    strategy = AutoRetryNodeStrategy.objects.filter(root_pipeline_id=root_id, node_id=node_id).first()
+    if strategy and strategy.retry_times < strategy.max_retry_times:
+        event, created = register_event(task, source, TaskNodeEvent.AUTO, strategy.interval)
+        if created:
+            transaction.on_commit(lambda: enqueue_event(event, strategy.interval))
+        return
+    status = TaskNodeEvent.PENDING if child else TaskNodeEvent.ACCEPTED
+    event, created = register_event(task, source, status)
+    if created:
+        transaction.on_commit(lambda: notify_failure(event, task))
+
+
 @receiver(post_set_state)
 def bamboo_engine_eri_post_set_state_handler(sender, node_id, to_state, version, root_id, parent_id, loop, **kwargs):
-    if to_state == bamboo_engine_states.FAILED:
-        if not is_node_failure_side_effects_suppressed(root_id, node_id):
-            retry_result = _dispatch_auto_retry_node_task(root_id, node_id)
-            if retry_result:
-                return
-            _check_and_callback(root_id, task_success=False)
-            send_task_message.apply_async(
-                kwargs={
-                    "task_id": root_id,
-                    "node_id": node_id,
-                    "msg_type": ATOM_FAILED,
-                },
-                queue=f"task_common_{settings.BKFLOW_MODULE.code}",
-                routing_key=f"task_common_{settings.BKFLOW_MODULE.code}",
-            )
-    elif to_state == bamboo_engine_states.REVOKED and node_id == root_id:
-        try:
-            TaskInstance.objects.set_revoked(root_id)
-        except Exception as e:
-            logger.exception(f"TaskInstance set revoked error: {e}")
-        _check_and_callback(root_id, task_success=False)
-    elif to_state == bamboo_engine_states.FINISHED and node_id == root_id:
-        try:
-            TaskInstance.objects.set_finished(root_id)
-        except Exception as e:
-            logger.exception(f"TaskInstance set finished error: {e}")
-        send_task_message.apply_async(
-            kwargs={
-                "task_id": root_id,
-                "node_id": node_id,
-                "msg_type": TASK_FINISHED,
-            },
-            queue=f"task_common_{settings.BKFLOW_MODULE.code}",
-            routing_key=f"task_common_{settings.BKFLOW_MODULE.code}",
-        )
-        _check_and_callback(root_id, task_success=True)
-
+    """超时清理与失败决策相互独立。"""
     try:
         _node_timeout_info_update(settings.redis_inst, to_state, node_id, version)
-    except Exception as e:
-        logger.exception(f"node_timeout_info_update error: {e}")
+    except Exception:
+        logger.exception("node_timeout_info_update error node=%s", node_id)
 
-
-def _check_and_callback(instance_id, *args, **kwargs):
     try:
-        task_id = TaskInstance.objects.get(instance_id=instance_id).id
-        task_callback.apply_async(
-            kwargs=dict(task_id=task_id, **kwargs),
-            queue=f"task_callback_{settings.BKFLOW_MODULE.code}",
-            routing_key=f"task_callback_{settings.BKFLOW_MODULE.code}",
-        )
-    except Exception as e:
-        logger.exception(f"[_check_and_callback] task_callback delay error: {e}")
+        if to_state == bamboo_engine_states.FAILED:
+            pending = timeout_skip.get()
+            if pending and pending["node_id"] == node_id and pending["root_id"] == root_id:
+                pending["version"] = version
+            else:
+                _handle_failure(root_id, node_id, version)
+        elif node_id == root_id and to_state in (bamboo_engine_states.REVOKED, bamboo_engine_states.FINISHED):
+            source = State.objects.filter(node_id=root_id, name=to_state, version=version).first()
+            if not source:
+                return
+            notify_finished = False
+            if to_state == bamboo_engine_states.FINISHED:
+                notify_finished = TaskInstance.objects.set_finished(root_id)
+            else:
+                TaskInstance.objects.set_revoked(root_id)
+            task = TaskInstance.objects.get(instance_id=root_id)
+            if task.trigger_method in CHILD_TYPES:
+                event, created = register_event(task, source, TaskNodeEvent.PENDING)
+                if created:
+                    transaction.on_commit(lambda: enqueue_event(event))
+            if notify_finished:
+                queue = f"task_common_{settings.BKFLOW_MODULE.code}"
+                transaction.on_commit(lambda: _notify_finished(root_id, queue))
+    except Exception:
+        logger.exception("任务状态通知失败 root=%s node=%s version=%s", root_id, node_id, version)
 
 
 @current_app.task
-def task_callback(task_id, retry_times=0, *args, **kwargs):
-    task_relate = TaskFlowRelation.objects.filter(task_id=task_id).first()
-    if not task_relate:
-        return
-    tcb = TaskCallBacker(task_id, *args, **kwargs)
-    if not tcb.check_record_existence():
-        message = f"[task_callback] task_id {task_id} does not in TaskCallBackRecord."
-        logger.error(message)
-        return
-    try:
-        result = tcb.subprocess_callback()
-    except Exception as e:
-        logger.exception(f"[task_callback] task_id {task_id}, retry_times {retry_times} callback error: {e}")
-        result = False
+def task_callback(task_id=None, retry_times=0, *args, event_id=None, event_status=TaskNodeEvent.PENDING, **kwargs):
+    """旧消息只按当前来源核对，禁止把旧失败解释成成功。"""
+    if event_id is None:
+        from bkflow.task.domains.callback import reconcile_child
 
-    if result is None:
-        return
-
-    if not result and retry_times < settings.REQUEST_RETRY_NUMBER:
-        task_callback.apply_async(
-            kwargs=dict(task_id=task_id, retry_times=retry_times + 1, **kwargs),
-            queue=f"task_callback_{settings.BKFLOW_MODULE.code}",
-            routing_key=f"task_callback_{settings.BKFLOW_MODULE.code}",
-            countdown=1,
-        )
-        return
+        if task_id and isinstance(kwargs.get("task_success"), bool):
+            return reconcile_child(task_id, kwargs["task_success"])
+        return False
+    if event_status == TaskNodeEvent.AUTO:
+        return auto_retry_node(event_id=event_id)
+    if event_status != TaskNodeEvent.PENDING:
+        return False
+    event = claim_event(event_id, TaskNodeEvent.PENDING, TaskNodeEvent.SENDING)
+    if event:
+        return deliver_event(event)
+    return False

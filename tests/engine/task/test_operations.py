@@ -66,19 +66,23 @@ class TestTaskOperationTrace:
 
 @pytest.mark.django_db(transaction=True)
 class TestTaskOperation:
-    def test_start_method_updates_task_instance_start_time_and_executor_before_running_pipeline(self, mocker):
+    @pytest.mark.parametrize("queue", [None, "test_queue"])
+    def test_start_method_updates_task_instance_start_time_and_executor_before_running_pipeline(self, mocker, queue):
+        """任务启动时记录操作信息并向 ERI 传递可落库的进程队列。"""
         space_id = 1
         task_instance = TaskInstance.objects.create_instance(
             space_id=space_id, pipeline_tree=build_default_pipeline_tree()
         )
-        queue = "test_queue"
         executor = "test_executor"
         task_operation = TaskOperation(task_instance, queue)
-        mocker.patch("bamboo_engine.api.run_pipeline", return_value=EngineAPIResult(result=True, message="success"))
+        run = mocker.patch(
+            "bamboo_engine.api.run_pipeline", return_value=EngineAPIResult(result=True, message="success")
+        )
         mock_client = mocker.patch("bkflow.task.operations.InterfaceModuleClient")
         mock_client.return_value.get_variable.return_value = {"result": True, "data": {}}
 
         task_operation.start(operator=executor)
+        assert run.call_args.kwargs["queue"] == (queue or "")
 
         task_instance.refresh_from_db()
         assert task_instance.is_started is True

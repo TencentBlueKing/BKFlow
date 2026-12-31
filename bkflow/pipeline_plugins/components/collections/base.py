@@ -382,6 +382,21 @@ class LoopBaseService(BKFlowBaseService):
         )
         return context_values
 
+    def callback_lock_retryable(self, callback_data=None):
+        """仅允许引擎对有来源记录的子任务回调做有界抢锁重试。"""
+        return bool(callback_data and callback_data.get("task_event_id"))
+
+    def _resume_subtask(self, task_instance, data):
+        """只恢复原调用输出，避免再次发送创建通知、覆盖子画布上下文或启动任务。"""
+        from bkflow.task.operations import TaskOperation
+
+        data.set_outputs("task_id", task_instance.id)
+        result = TaskOperation(task_instance)._child_start_result(reentered=True)
+        if result and result.result:
+            return True
+        data.set_outputs("ex_data", getattr(result, "message", "请核查子任务启动结果"))
+        return False
+
     def _create_subprocess_task_instance(
         self, template_name, pipeline_tree, parent_task, trigger_method, template_id=None, notify_config=None
     ):
@@ -430,6 +445,25 @@ class LoopBaseService(BKFlowBaseService):
             create_task_data["extra_info"] = prepare_result["data"]["extra_info"]
 
         with transaction.atomic():
+            # 同一父节点执行可能在关系已提交、插件尚未保存输出时重入。
+            # 锁父任务后再查关系，模板及开放插件快照请求留在事务外。
+            TaskInstance.objects.select_for_update().only("pk").get(pk=parent_task.pk)
+            relations = TaskFlowRelation.objects.filter(
+                parent_task_id=parent_task.pk, extra_info__node_id=self.id, extra_info__node_version=self.version
+            )
+            try:
+                previous = relations.get()
+            except TaskFlowRelation.MultipleObjectsReturned:
+                raise ValidationError(f"节点[{self.id}]已关联多个子任务，请核查原实例")
+            except TaskFlowRelation.DoesNotExist:
+                previous = None
+            if previous:
+                child = TaskInstance.objects.filter(
+                    pk=previous.task_id, trigger_method=trigger_method, is_deleted=False, is_expired=False
+                ).first()
+                if not child or not child.is_started or previous.extra_info.get("start_unconfirmed"):
+                    raise ValidationError(f"子任务[{previous.task_id}]启动结果待核查")
+                return child
             task_instance = TaskInstance.objects.create_instance(**create_task_data)
 
             # 记录操作流水
@@ -448,7 +482,12 @@ class LoopBaseService(BKFlowBaseService):
             except TaskFlowRelation.DoesNotExist:
                 root_task_id = parent_task.id
 
-            relate_info = {"node_id": self.id, "node_version": self.version, "trigger_method": trigger_method}
+            relate_info = {
+                "node_id": self.id,
+                "node_version": self.version,
+                "trigger_method": trigger_method,
+                "event_tracking": True,
+            }
             TaskFlowRelation.objects.create(
                 task_id=task_instance.id,
                 parent_task_id=parent_task.id,
@@ -462,10 +501,33 @@ class LoopBaseService(BKFlowBaseService):
         pass
 
     def plugin_schedule(self, data, parent_data, callback_data=None):
-        from bkflow.task.models import TaskInstance
+        from bkflow.task.domains.callback import (
+            legacy_callback_is_current,
+            parent_snapshot,
+        )
+        from bkflow.task.models import TaskInstance, TaskNodeEvent
 
         task_success = callback_data.get("task_success", False)
         task_id = data.get_one_of_outputs("task_id")
+        event_id = callback_data.get("task_event_id")
+        if event_id:
+            event = TaskNodeEvent.objects.filter(pk=event_id, task_id=task_id).first()
+            if (
+                not event
+                or event.parent != parent_snapshot(task_id)
+                or event.parent.get("node_id") != self.id
+                or event.parent.get("node_version") != self.version
+                or not event.is_current()
+            ):
+                # 4.0.8 单回调返回 True 会直接完成。仅本次过期调度继续等待有效结果。
+                self.__multi_callback_enabled__ = True
+                return True
+            task_success = event.state == "FINISHED"
+        elif "task_id" in callback_data and not legacy_callback_is_current(
+            callback_data, task_id, self.id, self.version
+        ):
+            self.__multi_callback_enabled__ = True
+            return True
 
         try:
             subprocess_task = TaskInstance.objects.get(id=task_id)

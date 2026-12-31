@@ -125,3 +125,41 @@ def patch_service_activity_handler():
 
     setattr(execute_with_memory_error_handler, PATCHED_ATTR, True)
     ServiceActivityHandler.execute = execute_with_memory_error_handler
+
+
+def restrict_s1_replay():
+    """4.0.8 不保存异步节点实际后继及输出完成证据，只允许查看 S1 候选。"""
+    from pipeline.contrib.diagnostics import recovery, recovery_runner
+
+    if hasattr(recovery, "BLOCKER_S1_COMPLETION"):
+        return
+    original_plan = recovery.plan_replay
+    original_apply = recovery.apply_plan
+    if getattr(original_plan, "_bkflow_s1_guard", False):
+        return
+    blocker = "S1 缺少本轮输出完成记录和真实后继，需人工核查"
+
+    @wraps(original_plan)
+    def plan_replay(case, *args, **kwargs):
+        plan = original_plan(case, *args, **kwargs)
+        if case.stuck_type == recovery.EXECUTE_DISPATCH_LOST:
+            plan.blockers.append(blocker)
+        return plan
+
+    @wraps(original_apply)
+    def apply_plan(plan, trigger, operator=""):
+        if plan.case.stuck_type == recovery.EXECUTE_DISPATCH_LOST:
+            record = recovery.record(
+                plan,
+                trigger,
+                recovery.MODE_APPLY,
+                recovery.DiagnosticRecovery.STATUS_BLOCKED,
+                operator,
+                {"blockers": [blocker]},
+            )
+            return record, blocker
+        return original_apply(plan, trigger, operator)
+
+    plan_replay._bkflow_s1_guard = True
+    recovery.plan_replay = recovery_runner.plan_replay = plan_replay
+    recovery.apply_plan = recovery_runner.apply_plan = apply_plan

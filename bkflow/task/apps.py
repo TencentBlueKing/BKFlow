@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 
 to the current version of the project delivered to anyone in the future.
 """
+
 from django.apps import AppConfig
 
 
@@ -26,7 +27,10 @@ class TaskConfig(AppConfig):
     def ready(self):
         from bkflow.constants import RecordType  # noqa
         from bkflow.contrib.operation_record import OPERATION_RECORDER  # noqa
-        from bkflow.task.engine_patches import patch_service_activity_handler
+        from bkflow.task.engine_patches import (
+            patch_service_activity_handler,
+            restrict_s1_replay,
+        )
         from bkflow.task.operation_record import (  # noqa
             TaskNodeOperationRecorder,
             TaskOperationRecorder,
@@ -36,5 +40,6 @@ class TaskConfig(AppConfig):
         )
 
         patch_service_activity_handler()
+        restrict_s1_replay()
         OPERATION_RECORDER.register(RecordType.task.name, TaskOperationRecorder)
         OPERATION_RECORDER.register(RecordType.task_node.name, TaskNodeOperationRecorder)

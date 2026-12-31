@@ -125,6 +125,8 @@ class SubprocessPluginService(LoopBaseService):
         except ValidationError as e:
             data.set_outputs("ex_data", f"子任务创建失败: {e}")
             return False
+        if task_instance.is_started:
+            return self._resume_subtask(task_instance, data)
         constants = task_instance.pipeline_tree["constants"]
         parameters = {key: value["value"] for key, value in constants.items()}
 

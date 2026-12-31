@@ -181,7 +181,7 @@ def test_engine_loads_diagnostics_environment_values():
     assert result["window_tiers"] == [60, 120]
     assert result["poll_excludes"] == ["sleep_timer", "long_poll"]
     assert result["recovery_mode"] == "apply"
-    assert result["auto_replay_types"] == ["execute_dispatch_lost", "poll_dispatch_lost"]
+    assert result["auto_replay_types"] == ["poll_dispatch_lost"]
     assert result["recovery_scopes"] == ["1", "tenant-a:2"]
 
 

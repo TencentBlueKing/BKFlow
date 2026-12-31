@@ -26,10 +26,10 @@ from bkflow.task.operations import OperationResult
 
 
 class TestSubprocessPluginExecuteStartResult:
-    def _execute_with_start_result(self, mocker, start_result):
+    def _execute_with_start_result(self, mocker, start_result, started=False):
         service = SubprocessPluginService()
         parent_task = mocker.Mock(id=11, creator="alice")
-        child_task = mocker.Mock(id=99, pipeline_tree={"constants": {}})
+        child_task = mocker.Mock(id=99, is_started=started, pipeline_tree={"constants": {}})
         data = DataObject(inputs={"subprocess": {}})
         parent_data = DataObject(inputs={"task_id": parent_task.id})
         template = {"data": {"pipeline_tree": {"constants": {}}, "notify_config": {}}}
@@ -43,9 +43,17 @@ class TestSubprocessPluginExecuteStartResult:
         mocker.patch("bkflow.pipeline_plugins.components.collections.subprocess_plugin.v1_0_0.InterfaceModuleClient")
         mock_operation = mocker.patch("bkflow.task.operations.TaskOperation").return_value
         mock_operation.start.return_value = start_result
+        mock_operation._child_start_result.return_value = OperationResult(result=True, message="started")
 
         result = service.plugin_execute(data, parent_data)
         return result, data, mock_operation
+
+    def test_reentered_plugin_restores_child_id_without_another_start(self, mocker):
+        result, data, operation = self._execute_with_start_result(mocker, None, started=True)
+        assert result is True
+        assert data.get_one_of_outputs("task_id") == 99
+        operation.start.assert_not_called()
+        operation._child_start_result.assert_called_once_with(reentered=True)
 
     def test_plugin_execute_fails_when_start_returns_false(self, mocker):
         """子流程启动预检失败时，节点应立即失败并写出预检信息。"""

@@ -24,18 +24,28 @@ import traceback
 
 from celery import current_app
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
-from pipeline.eri.models import Process, State
+from pipeline.eri.models import Process, Schedule, State
 from pipeline.eri.runtime import BambooDjangoRuntime
 
 from bkflow.constants import TaskTriggerMethod, WebhookEventType
 from bkflow.contrib.api.collections.interface import InterfaceModuleClient
 from bkflow.exceptions import ValidationError
+from bkflow.task.domains.callback import (
+    CHILD_TYPES,
+    claim_event,
+    finish_event,
+    postpone,
+    register_event,
+    resume_legacy_event,
+)
 from bkflow.task.models import (
     AutoRetryNodeStrategy,
     OpenPluginRunCallbackRef,
     PeriodicTask,
     TaskInstance,
+    TaskNodeEvent,
     TimeoutNodeConfig,
     TimeoutNodesRecord,
 )
@@ -51,7 +61,6 @@ from bkflow.task.serializers import CreateTaskInstanceSerializer
 from bkflow.task.utils import (
     ATOM_FAILED,
     add_node_name_to_status_tree,
-    redis_inst_check,
     send_task_instance_message,
 )
 from bkflow.utils.json import safe_for_json
@@ -114,38 +123,94 @@ def _ensure_node_can_retry(node_id):
     return False
 
 
+def _final_failure(event, task, reason):
+    """重试未受理且本轮仍失败，恢复原有通知。"""
+    from bkflow.task.signals.handlers import notify_failure
+
+    if not event.is_current():
+        finish_event(event, TaskNodeEvent.STALE, reason)
+        return
+    if task.trigger_method in CHILD_TYPES:
+        event.status = TaskNodeEvent.PENDING if event.parent else TaskNodeEvent.REVIEW
+        event.next_check = timezone.now() if event.parent else None
+    else:
+        event.status, event.next_check = TaskNodeEvent.ACCEPTED, None
+    event.attempts, event.reason = 0, reason
+    event.save(update_fields=["status", "next_check", "attempts", "reason"])
+    transaction.on_commit(lambda: notify_failure(event, task))
+
+
 @current_app.task
-@redis_inst_check
-def auto_retry_node(taskflow_id, root_pipeline_id, node_id, retry_times):
-    lock_name = "{}-{}-{}".format(root_pipeline_id, node_id, retry_times)
-    if not settings.redis_inst.set(name=lock_name, value=1, nx=True, ex=5):
-        logger.warning("[auto_retry_node] lock %s acquire failed, operation give up" % lock_name)
-        return
+def auto_retry_node(taskflow_id=None, root_pipeline_id=None, node_id=None, retry_times=None, event_id=None):
+    """旧队列按策略序号接入。新任务按来源认领，快速再失败等待上一轮计数。"""
+    if event_id is None:
+        strategy = AutoRetryNodeStrategy.objects.filter(
+            taskflow_id=taskflow_id, root_pipeline_id=root_pipeline_id, node_id=node_id, retry_times=retry_times
+        ).first()
+        source = State.objects.filter(root_id=root_pipeline_id, node_id=node_id, name="FAILED").first()
+        if not strategy or not source:
+            return
+        task = TaskInstance.objects.filter(pk=taskflow_id, instance_id=root_pipeline_id).first()
+        if not task:
+            return
+        event, created = register_event(task, source, TaskNodeEvent.AUTO)
+        if not created and event.status == TaskNodeEvent.REVIEW:
+            resume_legacy_event(event, TaskNodeEvent.AUTO)
+        event_id = event.pk
 
-    # wait process enter a valid state
-    can_retry = _ensure_node_can_retry(node_id=node_id)
-    if not can_retry:
-        settings.redis_inst.delete(lock_name)
-        logger.warning("[auto_retry_node] task({}) node({}) ensure_node_can_retry timeout".format(taskflow_id, node_id))
+    event = claim_event(event_id, TaskNodeEvent.AUTO, TaskNodeEvent.RETRYING)
+    if not event:
         return
-
+    if not event.is_current():
+        finish_event(event, TaskNodeEvent.STALE, "失败版本已变化")
+        return
+    task = TaskInstance.objects.get(pk=event.task_id)
+    node_id = event.node_id
+    previous = TaskNodeEvent.objects.filter(
+        task_id=task.id, node_id=node_id, status=TaskNodeEvent.RETRYING, pk__lt=event.pk
+    ).exists()
+    busy = Schedule.objects.filter(node_id=node_id, version=event.version, scheduling=True).exists()
     try:
-        task_instance = TaskInstance.objects.get(id=taskflow_id)
-    except TaskInstance.DoesNotExist:
-        logger.exception("[auto_retry_node] celery get task for (task_id={}) fail.".format(taskflow_id))
+        ready = not previous and not busy and _ensure_node_can_retry(node_id)
+    except Exception:
+        logger.exception("重试条件检查失败 event=%s", event.pk)
+        ready = False
+    if not ready:
+        if not postpone(event, TaskNodeEvent.AUTO, "等待上一轮重试或节点休眠"):
+            _final_failure(event, task, "等待重试条件超时")
         return
-    operation = TaskNodeOperation(task_instance=task_instance, node_id=node_id)
-    result = operation.retry(operator="system", inputs={})
+    strategy = AutoRetryNodeStrategy.objects.filter(
+        taskflow_id=task.id, root_pipeline_id=task.instance_id, node_id=node_id
+    ).first()
+    if not strategy or strategy.retry_times >= strategy.max_retry_times:
+        return _final_failure(event, task, "重试策略已取消或次数耗尽")
 
+    if not event.is_current():
+        finish_event(event, TaskNodeEvent.STALE, "人工操作已处理")
+        return
+    try:
+        result = TaskNodeOperation(task_instance=task, node_id=node_id).retry(operator="system", inputs={})
+    except Exception:
+        logger.exception("重试结果未知 event=%s", event.pk)
+        return _final_failure(event, task, "重试结果未知")
     if not result.result:
-        logger.error(
-            "[auto_retry_node] task({}) node({}) auto retry failed: {}".format(taskflow_id, node_id, dict(result))
+        return _final_failure(event, task, "引擎未确认重试")
+    with transaction.atomic():
+        updated = AutoRetryNodeStrategy.objects.filter(pk=strategy.pk, retry_times=strategy.retry_times).update(
+            retry_times=strategy.retry_times + 1
         )
+        if updated:
+            finish_event(event, TaskNodeEvent.RETRIED, "自动重试已受理")
+        else:
+            finish_event(event, TaskNodeEvent.REVIEW, "重试已受理，计数冲突")
 
-    AutoRetryNodeStrategy.objects.filter(root_pipeline_id=root_pipeline_id, node_id=node_id).update(
-        retry_times=retry_times + 1
-    )
-    settings.redis_inst.delete(lock_name)
+
+@current_app.task(ignore_result=True)
+def reconcile_task_events():
+    """按模块限量复核到期事件和父子关系。"""
+    from bkflow.task.domains.callback import reconcile_events
+
+    reconcile_events()
 
 
 @current_app.task
@@ -230,13 +295,23 @@ def send_task_message(task_id, msg_type, node_id=None):
 def dispatch_timeout_nodes(record_id: int):
     record = TimeoutNodesRecord.objects.get(id=record_id)
     nodes = json.loads(record.timeout_nodes)
+    error = None
     for node in nodes:
-        node_id, version = node.split("_")
-        execute_node_timeout_strategy.apply_async(
-            kwargs={"node_id": node_id, "version": version},
-            queue=f"timeout_node_execute_{settings.BKFLOW_MODULE.code}",
-            routing_key=f"timeout_node_execute_{settings.BKFLOW_MODULE.code}",
-        )
+        node_id, _, version = node.rpartition("_") if isinstance(node, str) else ("", "", "")
+        if not node_id or not version:
+            logger.error("invalid timeout node in record=%s", record_id)
+            continue
+        try:
+            execute_node_timeout_strategy.apply_async(
+                kwargs={"node_id": node_id, "version": version},
+                queue=f"timeout_node_execute_{settings.BKFLOW_MODULE.code}",
+                routing_key=f"timeout_node_execute_{settings.BKFLOW_MODULE.code}",
+            )
+        except Exception as exc:
+            logger.exception("timeout dispatch failed record=%s node=%s version=%s", record_id, node_id, version)
+            error = exc
+    if error is not None:
+        raise error
 
 
 @current_app.task(ignore_result=True)
@@ -244,18 +319,31 @@ def execute_node_timeout_strategy(node_id, version):
     timeout_config = (
         TimeoutNodeConfig.objects.filter(node_id=node_id).only("task_id", "root_pipeline_id", "action").first()
     )
+    if not timeout_config:
+        return {"result": False, "message": "超时配置已删除", "data": None}
     task_id, action, root_pipeline_id = (
         timeout_config.task_id,
         timeout_config.action,
         timeout_config.root_pipeline_id,
     )
-    task_inst = TaskInstance.objects.get(pk=task_id)
+    task_inst = TaskInstance.objects.filter(
+        pk=task_id,
+        instance_id=root_pipeline_id,
+        is_finished=False,
+        is_revoked=False,
+        is_deleted=False,
+        is_expired=False,
+    ).first()
+    if not task_inst:
+        return {"result": False, "message": "任务已结束或不存在", "data": None}
 
     # 判断当前节点是否符合策略执行要求
     is_process_current_node = Process.objects.filter(
         root_pipeline_id=root_pipeline_id, current_node_id=node_id
     ).exists()
-    node_match = State.objects.filter(node_id=node_id, version=version).exists()
+    node_match = State.objects.filter(
+        root_id=root_pipeline_id, node_id=node_id, version=version, name="RUNNING"
+    ).exists()
     if not (node_match and is_process_current_node):
         message = f"超时策略激活失败: 节点[ID: {node_id}], 版本[{version}], 任务[ID: {task_id}] 现已通过"
         logger.error(message)

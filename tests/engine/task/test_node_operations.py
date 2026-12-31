@@ -465,10 +465,29 @@ class TestTaskNodeOperation:
 
         node_id = node_ids[0]
         node_operation = TaskNodeOperation(task_instance, node_id)
-        mocker.patch(
+        from bamboo_engine.eri import NodeType
+
+        gateway = mocker.Mock(
+            type=NodeType.ConditionalParallelGateway,
+            targets={"flow_1": "same", "flow_2": "same"},
+            converge_gateway_id="gateway_123",
+        )
+        mocker.patch.object(node_operation.runtime, "get_node", return_value=gateway)
+        skip = mocker.patch(
             "bamboo_engine.api.skip_conditional_parallel_gateway",
             return_value=EngineAPIResult(result=True, message="success"),
         )
+
+        for params in [
+            {},
+            {"flow_ids": []},
+            {"flow_ids": ["flow_1", "flow_1"]},
+            {"flow_ids": ["bad"]},
+            {"flow_ids": ["flow_1"], "converge_gateway_id": "wrong"},
+        ]:
+            params.setdefault("converge_gateway_id", "gateway_123")
+            assert not node_operation.skip_cpg(operator="test_operator", **params).result
+        skip.assert_not_called()
 
         result = node_operation.skip_cpg(
             operator="test_operator", flow_ids=["flow_1", "flow_2"], converge_gateway_id="gateway_123"
