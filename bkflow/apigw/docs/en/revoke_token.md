@@ -1,8 +1,8 @@
 ### Tenant access constraints
 
-When multi-tenancy is enabled, an all-tenant application must specify the request tenant through `X-Bk-Tenant-Id`. A single-tenant application may omit this header and use the authenticated application tenant in the JWT; any explicit header must match it. The request tenant must match the tenant of the resource's space. An all-tenant application must create separate spaces for each tenant. Existing application-to-space/template bindings still apply. If the JWT contains an authenticated user, that user's tenant must also match. Missing or mismatched tenant information causes the request to be rejected.
+With multi-tenancy enabled, a global application selects the request tenant with `X-Bk-Tenant-Id`. A single-tenant application defaults to its verified tenant. An explicit header and any authenticated user must match the request tenant.
 
-Application-authenticated endpoints do not require an additional user identity. SDK user-authenticated endpoints still require an authenticated user; platform administrators and space administrators cannot cross tenant boundaries. Disabling multi-tenancy preserves single-tenant behavior.
+For a `single` space, the request tenant must own the space. For a `global` space owned by `system`, use its bound global application. Resource access is scoped to the request tenant and existing grants. Space and template bindings still apply.
 
 ### Resource description
 
@@ -22,7 +22,7 @@ Gateway application authentication and resource permissions are required, and th
 
 #### Endpoint parameters
 
-Note: these parameters filter tokens in the specified space. Omitting every filter expires all tokens in that space by setting their expiration to the current time. Make filters as precise as possible.
+To revoke one token, supply its `token` value. An empty object expires all tokens within the current tenant's scope in the specified space. With multi-tenancy disabled, it affects the entire space. The revocation result log records only the match count and omits filter values.
 
 | Field              | Type     | Required      | Description                           |
 |-----------------|--------|---------|------------------------------|
@@ -76,7 +76,7 @@ Space, `token`, and `user` filters are ANDed with resource filters. Resource typ
 - Filtering by `resource_type=TEMPLATE, resource_id=200` does not match the token.
 - Filters match stored grants exactly; they do not expand scope membership, task ancestry, or permission implications.
 
-The response remains `N tokens revoke success`, where N is the number of distinct parent tokens matched and updated. Multiple matching grants count once; expired tokens also count. Without resource conditions, parent records are filtered directly, allowing revocation of composite tokens with damaged grant details. An empty object revokes all tokens only in the URL's space.
+The response remains `N tokens revoke success`, where N is the number of distinct parent tokens matched and updated. Multiple matching grants count once. Expired tokens also count. Without resource conditions, parent records are filtered directly, allowing revocation of composite tokens with damaged grant details.
 
 ### Ordering of revocation and renewal
 

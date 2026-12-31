@@ -36,7 +36,7 @@ class SpaceSerializer(serializers.ModelSerializer):
     update_at = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S%z", read_only=True)
     platform_url = serializers.URLField(help_text=_("平台地址"), required=True, max_length=128)
     tenant_id = TenantIDField(required=False)
-    tenant_mode = serializers.ChoiceField(choices=["single"], required=False, allow_null=True)
+    tenant_mode = serializers.ChoiceField(choices=["single", "global"], required=False, allow_null=True)
 
     def validate(self, attrs):
         if settings.ENABLE_MULTI_TENANT_MODE:
@@ -47,8 +47,23 @@ class SpaceSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError("不允许修改其他租户的空间")
             if not self.instance:
                 attrs["tenant_id"] = tenant_id
-        if not self.instance or "tenant_mode" in attrs:
-            attrs["tenant_mode"] = "single"
+        tenant_mode = attrs.get("tenant_mode")
+        if self.instance:
+            if tenant_mode is not None and tenant_mode != (self.instance.tenant_mode or "single"):
+                raise serializers.ValidationError({"tenant_mode": "不允许修改空间租户模式"})
+            attrs.pop("tenant_mode", None)
+            if self.instance.tenant_mode == "global" and "app_code" in attrs:
+                if attrs["app_code"] != self.instance.app_code:
+                    raise serializers.ValidationError({"app_code": "不允许更换全租户空间的绑定应用"})
+                attrs.pop("app_code")
+            if self.instance.tenant_mode == "global" and "tenant_id" in attrs:
+                if attrs["tenant_id"] != self.instance.tenant_id:
+                    raise serializers.ValidationError({"tenant_id": "不允许修改全租户空间归属"})
+        else:
+            tenant_mode = tenant_mode or "single"
+            if tenant_mode == "global" and not settings.ENABLE_MULTI_TENANT_MODE:
+                raise serializers.ValidationError({"tenant_id": "关闭多租户时不支持创建全租户空间"})
+            attrs["tenant_mode"] = tenant_mode
         return attrs
 
     class Meta:
@@ -76,6 +91,17 @@ class SpaceConfigSerializer(serializers.ModelSerializer):
             )
         except ValidationError as e:
             raise serializers.ValidationError(e)
+        if attrs.get("name") == "superusers":
+            space_id = attrs.get("space_id") or getattr(self.instance, "space_id", None)
+            if settings.ENABLE_MULTI_TENANT_MODE and space_id:
+                from bkflow.space.tenant import validate_global_space_superusers
+
+                space = Space.objects.filter(id=space_id).only("tenant_mode").first()
+                if space is not None and space.tenant_mode == "global":
+                    try:
+                        validate_global_space_superusers(attrs.get("json_value"))
+                    except ValidationError as e:
+                        raise serializers.ValidationError({"json_value": str(e)})
         return attrs
 
 

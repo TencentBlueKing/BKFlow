@@ -1,7 +1,6 @@
 """Engine 只依赖自己的数据库完成回填和旧上下文兼容。"""
 
 import io
-import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,14 +18,12 @@ from bkflow.utils.tenant import get_task_tenant_id
 
 @pytest.mark.django_db
 @override_settings(ENABLE_MULTI_TENANT_MODE=True)
-def test_engine_backfill_is_idempotent_and_keeps_config(tmp_path):
+def test_engine_backfill_is_idempotent_and_keeps_config(signed_mapping):
     task = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
     periodic = PeriodicTask.objects.create(
         name="old", template_id=1, trigger_id=1, config={"space_id": 1, "constants": {"x": "keep"}}, extra_info={}
     )
-    mapping = tmp_path / "mapping.json"
-    mapping.write_text(json.dumps({"1": "tenant-a"}))
-    args = {"mapping": str(mapping), "module": "engine", "stdout": io.StringIO()}
+    args = {"mapping": signed_mapping({"1": "tenant-a"}), "module": "engine", "stdout": io.StringIO()}
     call_command("backfill_tenant_ids", **args)
     task.refresh_from_db()
     periodic.refresh_from_db()
@@ -41,7 +38,7 @@ def test_engine_backfill_is_idempotent_and_keeps_config(tmp_path):
     assert get_task_tenant_id(DataObject(inputs={"task_id": task.id})) == "tenant-a"
     # Explicit new contexts keep their own tenant and do not require DB lookups.
     assert get_task_tenant_id(DataObject(inputs={"tenant_id": "tenant-b"})) == "tenant-b"
-    mapping.write_text(json.dumps({"1": "tenant-b"}))
+    args["mapping"] = signed_mapping({"1": "tenant-b"})
     with pytest.raises(CommandError, match="拒绝覆盖"):
         call_command("backfill_tenant_ids", apply=True, **args)
 
@@ -63,12 +60,20 @@ def test_old_periodic_resolves_tenant_via_interface():
     with patch("bkflow.task.celery.tasks.InterfaceModuleClient") as interface, patch(
         "bkflow.task.celery.tasks.TaskOperation"
     ) as operation, patch("bkflow.task.celery.tasks.prepare_engine_task_extra_info", return_value={}):
-        interface.return_value.get_template_data.return_value = {"result": True, "data": {"pipeline_tree": tree}}
-        interface.return_value.get_space_infos.return_value = {"result": True, "data": {"tenant_id": "tenant-a"}}
+        interface.return_value.get_template_data.return_value = {
+            "result": True,
+            "data": {
+                "pipeline_tree": tree,
+                "tenant_id": "tenant-a",
+                "space_tenant_mode": "single",
+                "space_tenant_id": "tenant-a",
+                "creator": periodic.creator,
+            },
+        }
         operation.return_value.start.return_value = MagicMock(result=True, message="")
         bkflow_periodic_task_start(periodic_task_id=periodic.id)
         assert TaskInstance.objects.get(space_id=1).tenant_id == "tenant-a"
-        interface.return_value.get_space_infos.assert_called_once_with(data={"space_id": 1, "include_tenant": "1"})
+        interface.return_value.get_template_data.assert_called_once_with(template_id=1, data={"space_id": 1})
 
 
 @pytest.mark.django_db

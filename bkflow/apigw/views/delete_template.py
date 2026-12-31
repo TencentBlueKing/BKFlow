@@ -20,6 +20,7 @@ to the current version of the project delivered to anyone in the future.
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
 from django.db import transaction
+from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
@@ -28,7 +29,9 @@ from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.decision_table.models import DecisionTable
 from bkflow.plugin_catalog.services.reference_service import PluginReferenceService
 from bkflow.template.models import Template, TemplateReference, Trigger
+from bkflow.template.tenant import ensure_template_writable
 from bkflow.utils import err_code
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.webhook import clear_scope_webhooks
 
 
@@ -36,10 +39,14 @@ from bkflow.utils.webhook import clear_scope_webhooks
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def delete_template(request, space_id, template_id):
-    template = Template.objects.filter(space_id=space_id, id=template_id).only("is_deleted").first()
+    template = (
+        Template.objects.filter(space_id=space_id, id=template_id)
+        .only("is_deleted", "tenant_id", "space_id")
+        .first()
+    )
     if template is None:
         return {
             "result": False,
@@ -49,6 +56,7 @@ def delete_template(request, space_id, template_id):
         }
     if template.is_deleted:
         return {"result": True, "data": {}, "code": err_code.SUCCESS.code}
+    ensure_template_writable(template, resolve_internal_tenant_id(request))
 
     failed_data = {}
     decision_templates = DecisionTable.objects.filter(space_id=space_id, template_id=template_id, is_deleted=False)
@@ -73,7 +81,10 @@ def delete_template(request, space_id, template_id):
         # 流程删除后清理其插件引用记录
         PluginReferenceService.clear_template_references(space_id=space_id, template_ids=[template_id])
         trigger_ids = Trigger.objects.filter(template_id=template_id).values_list("id", flat=True)
-        Trigger.objects.batch_delete_by_ids(space_id=space_id, trigger_ids=list(trigger_ids))
+        trigger_kwargs = {"space_id": space_id, "trigger_ids": list(trigger_ids)}
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            trigger_kwargs["tenant_id"] = resolve_internal_tenant_id(request)
+        Trigger.objects.batch_delete_by_ids(**trigger_kwargs)
         result = clear_scope_webhooks([str(template_id)])
         if not result.get("result"):
             raise Exception(result.get("message", "Failed to clear webhooks"))

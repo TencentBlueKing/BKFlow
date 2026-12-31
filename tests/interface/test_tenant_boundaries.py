@@ -165,7 +165,9 @@ def test_task_proxy_denies_before_engine_call(tenant_spaces):
 def test_statistics_only_aggregate_current_tenant(tenant_spaces):
     """平台管理员的系统统计只聚合本租户空间。"""
     for i, space in enumerate(tenant_spaces, 1):
-        TemplateStatistics.objects.create(template_id=i, space_id=space.pk, template_name=f"t{i}")
+        TemplateStatistics.objects.create(
+            template_id=i, space_id=space.pk, tenant_id=space.tenant_id, template_name=f"t{i}"
+        )
     response = invoke(SystemStatisticsViewSet, "overview", {"date_range": "30d"}, actor=user(admin=True))
     assert response.data.get("total_templates") == 1, response.data
 

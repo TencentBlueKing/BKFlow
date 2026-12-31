@@ -32,7 +32,7 @@ from bamboo_engine import exceptions as bamboo_exceptions
 from bamboo_engine import states as bamboo_engine_states
 from bamboo_engine.api import EngineAPIResult
 from bamboo_engine.context import Context
-from bamboo_engine.eri import ContextValue, ContextValueType, ScheduleType
+from bamboo_engine.eri import ContextValue, ContextValueType, NodeType, ScheduleType
 from bamboo_engine.template import Template
 from django.conf import settings
 from django.db import transaction
@@ -86,12 +86,19 @@ from bkflow.utils.trace import create_execution_span, start_trace
 logger = logging.getLogger("root")
 
 
+TASK_STATE_NOT_ALLOWED_ERROR_CODE = "task_state_not_allowed"
+NODE_OPERATION_NOT_ALLOWED_ERROR_CODE = "node_operation_not_allowed"
+NODE_FLOW_INVALID_ERROR_CODE = "node_flow_invalid"
+NODE_CONVERGE_INVALID_ERROR_CODE = "node_converge_invalid"
+
+
 class OperationResult(BaseModel):
     result: bool
     data: Optional[Any] = None
     message: str = ""
     exc: str = None
     exc_trace: str = None
+    error_code: Optional[str] = None
 
     @validator("exc", pre=True)
     def parse_exc(cls, value):
@@ -103,21 +110,37 @@ class OperationResult(BaseModel):
         orm_mode = True
 
 
+def _resolve_operation_error_code(exc: Optional[Exception], owner: Any = None) -> Optional[str]:
+    """仅按稳定异常类型和操作归属归类业务错误，未知异常保持通用错误。"""
+    if isinstance(exc, bamboo_engine_exceptions.InvalidOperationError):
+        return getattr(owner, "INVALID_OPERATION_ERROR_CODE", None)
+    return None
+
+
 def uniform_task_operation_result(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
+        owner = args[0] if args else None
         try:
             result = func(*args, **kwargs)
         except Exception as e:
             msg = f"task operation error: {e}"
             logger.exception(msg)
             trace = traceback.format_exc()
-            return OperationResult(result=False, message=msg, exc=str(e), exc_trace=trace)
+            return OperationResult(
+                result=False,
+                message=msg,
+                exc=str(e),
+                exc_trace=trace,
+                error_code=_resolve_operation_error_code(e, owner),
+            )
 
         if isinstance(result, OperationResult):
             operation_result = result
         elif isinstance(result, EngineAPIResult):
             operation_result = OperationResult.from_orm(result)
+            if not operation_result.result:
+                operation_result.error_code = _resolve_operation_error_code(result.exc, owner)
         elif isinstance(result, dict):
             operation_result = OperationResult(**result)
         else:
@@ -191,6 +214,7 @@ def _get_open_plugin_space_configs(task_instance: TaskInstance):
     params = {
         "space_id": task_instance.space_id,
         "config_names": "uniform_api,credential,api_gateway_credential_name",
+        "tenant_id": task_instance.tenant_id,
     }
     if task_instance.scope_type and task_instance.scope_value:
         params["scope"] = f"{task_instance.scope_type}_{task_instance.scope_value}"
@@ -242,10 +266,31 @@ def _get_open_plugin_cancel_credential(task_instance: TaskInstance, space_config
     return None, None
 
 
+def _resolve_open_plugin_cancel_username(task_instance: TaskInstance, operator: str):
+    """自动操作不能把审计标记 system 当真实用户名传给开放插件。"""
+    if operator != "system":
+        return operator
+    execution_identity = task_instance.executor or ""
+    if not execution_identity or execution_identity == "system":
+        return None
+    return execution_identity
+
+
 def _cancel_open_plugin_run(task_instance: TaskInstance, callback_ref, operator: str, space_configs: dict):
     if not callback_ref.cancel_url:
         logger.warning(
             "[open_plugin cancel] missing cancel_url for task(%s) node(%s) run(%s)",
+            task_instance.id,
+            callback_ref.node_id,
+            callback_ref.open_plugin_run_id,
+        )
+        return
+
+    cancel_username = _resolve_open_plugin_cancel_username(task_instance, operator)
+    if not cancel_username:
+        logger.error(
+            "[open_plugin cancel] compensation required, no authorized execution identity for task(%s) "
+            "node(%s) run(%s)",
             task_instance.id,
             callback_ref.node_id,
             callback_ref.open_plugin_run_id,
@@ -267,7 +312,12 @@ def _cancel_open_plugin_run(task_instance: TaskInstance, callback_ref, operator:
         return
 
     client = UniformAPIClient()
-    headers = client.gen_default_apigw_header(app_code=app_code, app_secret=app_secret, username=operator)
+    extra_headers = {}
+    if settings.ENABLE_MULTI_TENANT_MODE and task_instance.tenant_id:
+        extra_headers["X-Bk-Tenant-Id"] = task_instance.tenant_id
+    headers = client.gen_default_apigw_header(
+        app_code=app_code, app_secret=app_secret, username=cancel_username, headers=extra_headers
+    )
 
     try:
         request_result = client.request(
@@ -326,9 +376,45 @@ class TaskOperation:
         "children": {},
     }
 
+    INVALID_OPERATION_ERROR_CODE = TASK_STATE_NOT_ALLOWED_ERROR_CODE
+    PAUSABLE_STATES = frozenset({bamboo_engine_states.READY, bamboo_engine_states.RUNNING})
+    RESUMABLE_STATES = frozenset({bamboo_engine_states.SUSPENDED})
+    REVOCABLE_STATES = frozenset({bamboo_engine_states.RUNNING, bamboo_engine_states.SUSPENDED})
+
     def __init__(self, task_instance: TaskInstance, queue: str = None, *args, **kwargs):
         self.task_instance = task_instance
         self.queue = queue
+
+    def _get_root_state_name(self) -> Optional[str]:
+        """读取根流程状态；无根状态时返回 None，状态存储异常向上抛出。"""
+        runtime = BambooDjangoRuntime()
+        if not runtime.has_state(self.task_instance.instance_id):
+            return None
+        return runtime.get_state(self.task_instance.instance_id).name
+
+    @staticmethod
+    def _state_not_allowed_result(message: str = "fail") -> OperationResult:
+        return OperationResult(result=False, message=message, error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE)
+
+    def _get_task_control_flags(self) -> tuple:
+        """操作前读取数据库最新控制标记，避免旧内存对象绕过终态预检。"""
+        if self.task_instance.pk:
+            row = (
+                TaskInstance.objects.filter(pk=self.task_instance.pk)
+                .values("is_started", "is_finished", "is_revoked")
+                .first()
+            )
+            if row is not None:
+                return row["is_started"], row["is_finished"], row["is_revoked"]
+        return self.task_instance.is_started, self.task_instance.is_finished, self.task_instance.is_revoked
+
+    def _task_state_rejects_operation(self, allowed_states: frozenset) -> bool:
+        is_started, is_finished, is_revoked = self._get_task_control_flags()
+        if not is_started or is_finished or is_revoked:
+            return True
+        state_name = self._get_root_state_name()
+        # 已启动但根状态缺失属于状态异常，保持未知错误而非业务状态拒绝。
+        return state_name is not None and state_name not in allowed_states
 
     def _revoke_debug_descendants(self, operator: str, node_id: str = None):
         """撤销 DEBUG 根任务创建的子画布/子流程任务，最深层子任务优先。"""
@@ -374,6 +460,13 @@ class TaskOperation:
                 is_deleted=False,
             )
         }
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            # 级联撤销也必须限定父任务空间和租户，拒绝错误关联的子任务。
+            active_tasks = {
+                task_id: task
+                for task_id, task in active_tasks.items()
+                if task.space_id == self.task_instance.space_id and task.tenant_id == self.task_instance.tenant_id
+            }
         for task_id, _ in sorted(descendants, key=lambda item: item[1], reverse=True):
             child_task = active_tasks.get(task_id)
             if child_task is None:
@@ -406,6 +499,14 @@ class TaskOperation:
         if not result.get("result"):
             raise ValidationError(result.get("message") or "开放插件启动预检失败")
 
+    def _release_start_acquisition(self, start_time, executor: str) -> None:
+        TaskInstance.objects.filter(
+            id=self.task_instance.id,
+            is_started=True,
+            start_time=start_time,
+            executor=executor,
+        ).update(start_time=None, is_started=False, executor="")
+
     @trace_task_operation("start")
     @record_operation(RecordType.task.name, TaskOperationType.start.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
@@ -416,17 +517,25 @@ class TaskOperation:
             from bkflow.task.decision import check_ready
 
             check_ready(self.task_instance, routes)
-        # CAS
-        update_success = TaskInstance.objects.filter(id=self.task_instance.id, is_started=False).update(
-            start_time=timezone.now(), is_started=True, executor=operator
-        )
-        self.task_instance.calculate_tree_info()
-
-        if not update_success:
-            raise ValidationError("task already started")
+        start_time = timezone.now()
+        with transaction.atomic():
+            update_success = TaskInstance.objects.filter(id=self.task_instance.id, is_started=False).update(
+                start_time=start_time, is_started=True, executor=operator
+            )
+            if not update_success:
+                return OperationResult(
+                    result=False,
+                    message="task operation error: task already started",
+                    exc="task already started",
+                    error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE,
+                )
+            self.task_instance.refresh_from_db(fields=["tree_info_id"])
+            self.task_instance.calculate_tree_info()
+            self.task_instance.refresh_from_db()
+            acquired_start_time = self.task_instance.start_time
+            acquired_executor = self.task_instance.executor
 
         try:
-            self.task_instance.refresh_from_db()
             # convert web pipeline to pipeline
             pipeline = format_web_data_to_pipeline(self.task_instance.execution_data)
             root_pipeline_context = {}
@@ -437,7 +546,9 @@ class TaskOperation:
                 system_obj = SystemObject(root_pipeline_data)
                 root_pipeline_context.update({"${_system}": system_obj})
                 # 获取空间变量
-                space_var = InterfaceModuleClient().get_variable(self.task_instance.space_id)
+                space_var = InterfaceModuleClient().get_variable(
+                    self.task_instance.space_id, tenant_id=self.task_instance.tenant_id
+                )
                 if not space_var.get("result"):
                     logger.error("get space variable failed: %s", space_var.get("message"))
                     space_var_data = {}
@@ -479,19 +590,11 @@ class TaskOperation:
             )
         except Exception as e:
             logger.exception(f"run pipeline failed: {e}")
-            TaskInstance.objects.filter(id=self.task_instance.id, is_started=True).update(
-                start_time=None,
-                is_started=False,
-                executor="",
-            )
+            self._release_start_acquisition(acquired_start_time, acquired_executor)
             raise
 
         if not result.result:
-            TaskInstance.objects.filter(id=self.task_instance.id, is_started=True).update(
-                start_time=None,
-                is_started=False,
-                executor="",
-            )
+            self._release_start_acquisition(acquired_start_time, acquired_executor)
             logger.error("run_pipeline fail: {}, exception: {}".format(result.message, result.exc_trace))
         else:
             taskflow_started.send(sender=self.__class__, task_id=self.task_instance.id)
@@ -502,6 +605,8 @@ class TaskOperation:
     @record_operation(RecordType.task.name, TaskOperationType.pause.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def pause(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._task_state_rejects_operation(self.PAUSABLE_STATES):
+            return self._state_not_allowed_result()
         return bamboo_engine_api.pause_pipeline(
             runtime=BambooDjangoRuntime(), pipeline_id=self.task_instance.instance_id
         )
@@ -510,6 +615,8 @@ class TaskOperation:
     @record_operation(RecordType.task.name, TaskOperationType.resume.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def resume(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._task_state_rejects_operation(self.RESUMABLE_STATES):
+            return self._state_not_allowed_result()
         return bamboo_engine_api.resume_pipeline(
             runtime=BambooDjangoRuntime(), pipeline_id=self.task_instance.instance_id
         )
@@ -518,6 +625,8 @@ class TaskOperation:
     @record_operation(RecordType.task.name, TaskOperationType.revoke.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def revoke(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._task_state_rejects_operation(self.REVOCABLE_STATES):
+            return self._state_not_allowed_result()
         result = bamboo_engine_api.revoke_pipeline(
             runtime=BambooDjangoRuntime(), pipeline_id=self.task_instance.instance_id
         )
@@ -779,6 +888,8 @@ class TaskOperation:
 
 
 class TaskNodeOperation:
+    INVALID_OPERATION_ERROR_CODE = NODE_OPERATION_NOT_ALLOWED_ERROR_CODE
+
     def __init__(self, task_instance: TaskInstance, node_id: str, *args, **kwargs):
         self.task_instance = task_instance
         self.node_id = node_id
@@ -787,6 +898,36 @@ class TaskNodeOperation:
     def _is_decision(self):
         routes = (self.task_instance.extra_info or {}).get(ROUTES, {})
         return self.node_id in routes or self.node_id in routes.values()
+
+    @staticmethod
+    def _invalid_node_flow_result() -> OperationResult:
+        return OperationResult(
+            result=False,
+            message="invalid node flow",
+            error_code=NODE_FLOW_INVALID_ERROR_CODE,
+        )
+
+    @staticmethod
+    def _invalid_node_converge_result() -> OperationResult:
+        return OperationResult(
+            result=False,
+            message="invalid converge gateway",
+            error_code=NODE_CONVERGE_INVALID_ERROR_CODE,
+        )
+
+    @staticmethod
+    def _node_operation_not_allowed_result() -> OperationResult:
+        return OperationResult(
+            result=False,
+            message="node operation not allowed",
+            error_code=NODE_OPERATION_NOT_ALLOWED_ERROR_CODE,
+        )
+
+    def _node(self):
+        return self.runtime.get_node(self.node_id)
+
+    def _node_targets(self):
+        return self._node().targets
 
     @trace_task_operation("retry", operation_type="task_node")
     @record_operation(RecordType.task_node.name, TaskOperationType.retry.name, TaskOperationSource.app.name)
@@ -915,8 +1056,14 @@ class TaskNodeOperation:
     def skip_exg(self, operator: str, *args, **kwargs) -> OperationResult:
         if self._is_decision():
             return OperationResult(result=False, message="AI 决策不支持跳过")
+        flow_id = kwargs.get("flow_id")
+        if not isinstance(flow_id, str) or not flow_id:
+            return self._invalid_node_flow_result()
+        node_targets = self._node_targets()
+        if flow_id not in node_targets:
+            return self._invalid_node_flow_result()
         return bamboo_engine_api.skip_exclusive_gateway(
-            runtime=self.runtime, node_id=self.node_id, flow_id=kwargs["flow_id"]
+            runtime=self.runtime, node_id=self.node_id, flow_id=flow_id
         )
 
     @trace_task_operation("skip_cpg", operation_type="task_node")
@@ -925,11 +1072,28 @@ class TaskNodeOperation:
     def skip_cpg(self, operator: str, *args, **kwargs) -> OperationResult:
         if self._is_decision():
             return OperationResult(result=False, message="AI 决策不支持跳过")
+        flow_ids = kwargs.get("flow_ids")
+        if (
+            not isinstance(flow_ids, list)
+            or not flow_ids
+            or not all(isinstance(flow_id, str) and flow_id for flow_id in flow_ids)
+        ):
+            return self._invalid_node_flow_result()
+        converge_gateway_id = kwargs.get("converge_gateway_id")
+        if not isinstance(converge_gateway_id, str) or not converge_gateway_id:
+            return self._invalid_node_converge_result()
+        node = self._node()
+        if node.type != NodeType.ConditionalParallelGateway:
+            return self._node_operation_not_allowed_result()
+        if converge_gateway_id != node.converge_gateway_id:
+            return self._invalid_node_converge_result()
+        if any(flow_id not in node.targets for flow_id in flow_ids):
+            return self._invalid_node_flow_result()
         return bamboo_engine_api.skip_conditional_parallel_gateway(
             runtime=self.runtime,
             node_id=self.node_id,
-            flow_ids=kwargs["flow_ids"],
-            converge_gateway_id=kwargs["converge_gateway_id"],
+            flow_ids=flow_ids,
+            converge_gateway_id=converge_gateway_id,
         )
 
     @trace_task_operation("forced_fail", operation_type="task_node")
@@ -1176,7 +1340,9 @@ class TaskNodeOperation:
                 system_obj = SystemObject(root_pipeline_data)
                 root_pipeline_context = {"${_system}": {"type": "plain", "value": system_obj}}
                 # 补充空间变量
-                space_var = InterfaceModuleClient().get_variable(self.task_instance.space_id)
+                space_var = InterfaceModuleClient().get_variable(
+                    self.task_instance.space_id, tenant_id=self.task_instance.tenant_id
+                )
                 root_pipeline_context.update(
                     {key: {"type": "plain", "value": value} for key, value in space_var["data"].items()}
                 )

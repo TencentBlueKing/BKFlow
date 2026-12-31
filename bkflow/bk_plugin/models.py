@@ -34,13 +34,14 @@ logger = logging.getLogger("root")
 
 
 class BKPluginManager(models.Manager):
-    def for_space(self, space_id):
+    def for_space(self, space_id, tenant_id=None):
         """统一目录和详情入口的租户范围，system 插件可共享。"""
         if not settings.ENABLE_MULTI_TENANT_MODE:
             return self.all()
         from bkflow.bk_plugin.tenant import get_plugin_tenant_id
 
-        return self.filter(tenant_id__in=[get_plugin_tenant_id(space_id), "system"])
+        tenant = get_plugin_tenant_id(space_id, tenant_id=tenant_id)
+        return self.filter(tenant_id__in=list({tenant, "system"}))
 
     def filter_by_manager(self, queryset, username):
         """按负责人列表精确匹配插件，兼容不同数据库的 JSON 查询语义。"""

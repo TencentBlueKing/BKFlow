@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 import json
+import logging
 import os
 import runpy
 from pathlib import Path
@@ -308,6 +309,19 @@ def test_revoke_by_grant_expires_whole_ticket_preserving_protocol(token_api):
     token.refresh_from_db()
     assert token.has_expired() and token.grants.count() == 2
     assert post(token_api, {"token": token.pk}, "revoke_token")["data"] == "1 tokens revoke success"
+
+
+def test_revoke_logs_count_without_filter_values(token_api, caplog):
+    """精确撤销只记录数量，不把票据和用户名写入日志。"""
+    user = "revoke_log_test_user"
+    grant = Grant(**template_grant(token_api))
+    token = issue_token(token_api[1].id, user, [grant], 3600, False)
+    with caplog.at_level(logging.INFO):
+        response = post(token_api, {"token": token.pk, "user": user}, "revoke_token")
+    assert response["data"] == "1 tokens revoke success"
+    assert "[revoke tokens] matched_count=1" in caplog.messages
+    assert token.pk not in caplog.text
+    assert user not in caplog.text
 
 
 def test_empty_revoke_only_expires_url_space(token_api):

@@ -25,19 +25,20 @@ from django.views.decorators.http import require_GET
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.task import GetTaskPipelineSerializer
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_tasks_pipeline(request, space_id):
     serializer = GetTaskPipelineSerializer(data=request.GET)
     serializer.is_valid(raise_exception=True)
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     data = {"space_id": space_id, **serializer.data}
     result = client.get_tasks_pipeline(data)
 

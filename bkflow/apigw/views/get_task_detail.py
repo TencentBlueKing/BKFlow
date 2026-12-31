@@ -19,12 +19,15 @@ to the current version of the project delivered to anyone in the future.
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
-from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
+from bkflow.apigw.decorators import check_jwt_and_space, is_global_gateway_request, return_json_response
+from bkflow.apigw.utils import global_task_result
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.template.models import Template
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.webhook import get_webhook_delivery_history_by_delivery_id
 
 
@@ -32,15 +35,27 @@ from bkflow.utils.webhook import get_webhook_delivery_history_by_delivery_id
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_task_detail(request, space_id, task_id):
-    client = TaskComponentClient(space_id=space_id)
+    tenant_id = resolve_internal_tenant_id(request)
+    client_kwargs = {"space_id": space_id}
+    if tenant_id:
+        client_kwargs["tenant_id"] = tenant_id
+    client = TaskComponentClient(**client_kwargs)
     result = client.get_task_detail(task_id)
-    if not result.get("result"):
+    if not isinstance(result, dict) or not result.get("result"):
+        if is_global_gateway_request(request):
+            return global_task_result(request, result)
+        result = result if isinstance(result, dict) else {}
         return {"result": False, "data": {}, "code": 500, "message": result.get("message", "Failed to get task detail")}
-    result["data"]["webhook_delivery_history"] = get_webhook_delivery_history_by_delivery_id(str(task_id))
     template_id = result["data"].get("template_id")
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        result["data"]["webhook_delivery_history"] = get_webhook_delivery_history_by_delivery_id(
+            str(task_id), space_id=space_id, template_id=template_id
+        )
+    else:
+        result["data"]["webhook_delivery_history"] = get_webhook_delivery_history_by_delivery_id(str(task_id))
     template = Template.objects.filter(id=template_id, space_id=space_id).first() if template_id else None
     result["data"]["template_name"] = template.name if template else ""
     return result

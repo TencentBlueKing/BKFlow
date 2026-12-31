@@ -41,8 +41,8 @@ logger = logging.getLogger("root")
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def apply_webhook_configs(request, space_id):
     """
     全量应用webhook配置，会覆盖原有配置
@@ -57,6 +57,10 @@ def apply_webhook_configs(request, space_id):
     }
     """
     data = json.loads(request.body)
+
+    from bkflow.space.tenant import ensure_space_management_permission
+
+    ensure_space_management_permission(request, space_id)
 
     ser = WebhookConfigsWithEventsSerializer(data=data)
     ser.is_valid(raise_exception=True)

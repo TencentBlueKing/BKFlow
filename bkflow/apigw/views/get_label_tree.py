@@ -98,8 +98,8 @@ def _paginate_roots(request, roots, offset=None, limit=None):
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_label_tree(request, space_id):
     ser = LabelTreeFilterSerializer(data=request.GET)
     ser.is_valid(raise_exception=True)

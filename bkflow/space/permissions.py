@@ -24,6 +24,7 @@ from rest_framework import permissions
 
 from bkflow.space.configs import SuperusersConfig
 from bkflow.space.models import Space, SpaceConfig
+from bkflow.space.tenant import is_effective_space_admin
 from bkflow.template.models import Template, TemplateSnapshot
 from bkflow.utils.permissions import SPACE_PERMISSION_DENIED_CODE, mark_permission_denied_code
 
@@ -58,9 +59,15 @@ class SpaceSuperuserPermission(permissions.BasePermission):
             return True
 
         if view.basename == "space":
-            superusers = SpaceConfig.objects.filter(name=SuperusersConfig.name).values_list("json_value", flat=True)
-            superusers = list(itertools.chain(*superusers))
-            is_superuser = request.user.username in superusers
+            if not settings.ENABLE_MULTI_TENANT_MODE:
+                superusers = SpaceConfig.objects.filter(name=SuperusersConfig.name).values_list("json_value", flat=True)
+                superusers = list(itertools.chain(*superusers))
+                is_superuser = request.user.username in superusers
+                if not is_superuser:
+                    mark_permission_denied_code(request, self.FAIL_CODE)
+                return is_superuser
+            space_ids = SpaceConfig.objects.get_space_ids_of_superuser(request.user.username)
+            is_superuser = any(is_effective_space_admin(request, space_id) for space_id in space_ids)
             if not is_superuser:
                 mark_permission_denied_code(request, self.FAIL_CODE)
             return is_superuser
@@ -82,8 +89,7 @@ class SpaceSuperuserPermission(permissions.BasePermission):
             mark_permission_denied_code(request, self.FAIL_CODE)
             return False
         space_id = candidate_space_ids.pop()
-        space_superusers = SpaceConfig.get_config(space_id, SuperusersConfig.name)
-        is_space_superuser = request.user.username in space_superusers
+        is_space_superuser = is_effective_space_admin(request, space_id)
         setattr(request, "is_space_superuser", is_space_superuser)
         if not is_space_superuser:
             mark_permission_denied_code(request, self.FAIL_CODE)
@@ -103,8 +109,7 @@ class SpaceSuperuserPermission(permissions.BasePermission):
                 return False
         else:
             space_id = obj.space_id
-        space_superusers = SpaceConfig.get_config(space_id, SuperusersConfig.name)
-        is_space_superuser = request.user.username in space_superusers
+        is_space_superuser = is_effective_space_admin(request, space_id)
         setattr(request, "is_space_superuser", is_space_superuser)
         if not is_space_superuser:
             mark_permission_denied_code(request, self.FAIL_CODE)

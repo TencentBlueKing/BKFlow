@@ -14,7 +14,7 @@ from bkflow.pipeline_plugins.components.collections.subprocess_plugin.v1_0_0 imp
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("latest", [False, True])
 def test_subprocess_query_uses_parent_space_only_in_multi(enabled, latest):
-    """旧版本/最新版本都保持单租户协议，多租户增加可信父任务空间。"""
+    """旧版本/最新版本都保持单租户协议，多租户增加父任务的空间和租户。"""
     data = DataObject(
         inputs={
             "subprocess": {
@@ -30,10 +30,13 @@ def test_subprocess_query_uses_parent_space_only_in_multi(enabled, latest):
         "bkflow.pipeline_plugins.components.collections.subprocess_plugin.v1_0_0.InterfaceModuleClient"
     ) as client:
         client.return_value.get_template_data.return_value = {"result": True, "data": {}}
-        template, _ = SubprocessPluginService()._get_subprocess_template(data, space_id=11)
+        template, _ = SubprocessPluginService()._get_subprocess_template(
+            data, space_id=11, tenant_id="tenant-a"
+        )
     query = {"version": None if latest else "a" * 32}
     if enabled:
         query["space_id"] = 11
+        query["tenant_id"] = "tenant-a"
     client.return_value.get_template_data.assert_called_once_with(template_id="22", data=query)
     assert template["result"] is True
 

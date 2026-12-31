@@ -750,7 +750,7 @@ class TestUniformApiDetailAdapter:
         assert detail["forms"] == uniform_detail_data()["forms"]
         assert detail["response_data_path"] == "data.outputs"
         assert detail["credential_key"] == "sops"
-        get_credential.assert_called_once_with(space_id="245", template_id="2329")
+        get_credential.assert_called_once_with(space_id="245", template_id="2329", tenant_id=None)
         headers_kwargs = client_cls.return_value.gen_default_apigw_header.call_args.kwargs
         assert headers_kwargs == {
             "app_code": "bkflow",

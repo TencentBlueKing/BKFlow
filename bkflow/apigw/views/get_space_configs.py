@@ -32,8 +32,8 @@ from bkflow.utils import err_code
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_space_configs(request, space_id):
     # 获取到所有的配置
     space_config_presentation = get_space_config_presentation(space_id)

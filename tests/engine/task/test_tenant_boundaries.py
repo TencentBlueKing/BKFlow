@@ -12,10 +12,13 @@ from bkflow.task.views import PeriodicTaskViewSet, TaskInstanceViewSet
 from bkflow.utils.pipeline import build_default_pipeline_tree
 
 
-def request(space_id, internal=True, from_superuser="1"):
+def request(space_id, tenant="a", internal=True, from_superuser="1"):
     header = "HTTP_" + settings.APP_INTERNAL_SPACE_ID_HEADER_KEY.upper().replace("-", "_")
+    tenant_header = "HTTP_" + settings.APP_INTERNAL_TENANT_ID_HEADER_KEY.upper().replace("-", "_")
     admin_header = "HTTP_" + settings.APP_INTERNAL_FROM_SUPERUSER_HEADER_KEY.upper().replace("-", "_")
-    req = APIRequestFactory().get("/task/", **{header: str(space_id), admin_header: from_superuser})
+    req = APIRequestFactory().get(
+        "/task/", **{header: str(space_id), tenant_header: tenant, admin_header: from_superuser}
+    )
     req.app_internal_token = settings.APP_INTERNAL_TOKEN if internal else ""
     force_authenticate(
         req, user=SimpleNamespace(username="admin", tenant_id="a", is_superuser=True, is_authenticated=True)
@@ -35,18 +38,23 @@ def test_engine_task_id_cannot_escape_internal_space():
 @pytest.mark.django_db
 @override_settings(ENABLE_MULTI_TENANT_MODE=True)
 def test_periodic_queryset_scoped_by_internal_space():
-    """周期任务配置也必须绑定内部调用空间。"""
-    for space_id in (1, 2):
+    """周期任务配置必须同时绑定内部调用空间与租户。"""
+    for trigger_id, (space_id, tenant) in enumerate([(1, "test"), (1, "other"), (2, "test")], 1):
         PeriodicTask.objects.create(
-            name=str(space_id),
-            template_id=space_id,
-            trigger_id=space_id,
-            config={"space_id": space_id, "tenant_id": str(space_id)},
+            name=str(trigger_id),
+            template_id=trigger_id,
+            trigger_id=trigger_id,
+            config={"space_id": space_id, "tenant_id": tenant},
             extra_info={},
         )
     view = PeriodicTaskViewSet()
     view.action = "list"
-    view.request = SimpleNamespace(headers={settings.APP_INTERNAL_SPACE_ID_HEADER_KEY: "1"})
+    view.request = SimpleNamespace(
+        headers={
+            settings.APP_INTERNAL_SPACE_ID_HEADER_KEY: "1",
+            settings.APP_INTERNAL_TENANT_ID_HEADER_KEY: "test",
+        }
+    )
     assert list(view.get_queryset().values_list("trigger_id", flat=True)) == [1]
 
 
@@ -65,14 +73,21 @@ def test_engine_admin_operation_requires_task_in_internal_space():
 
     task = TaskInstance.objects.create_instance(space_id=2, tenant_id="b", pipeline_tree=build_default_pipeline_tree())
     assert not check_engine_admin_permission(request(1), instance_id=task.instance_id)
-    assert check_engine_admin_permission(request(2), instance_id=task.instance_id)
-    assert not check_engine_admin_permission(request(2, internal=False), instance_id=task.instance_id)
+    assert not check_engine_admin_permission(request(2, tenant="a"), instance_id=task.instance_id)
+    assert check_engine_admin_permission(request(2, tenant="b"), instance_id=task.instance_id)
+    assert not check_engine_admin_permission(request(2, tenant="b", internal=False), instance_id=task.instance_id)
 
 
 @override_settings(ENABLE_MULTI_TENANT_MODE=True)
 def test_periodic_config_cannot_change_internal_space():
     header = "HTTP_" + settings.APP_INTERNAL_SPACE_ID_HEADER_KEY.upper().replace("-", "_")
-    req = APIRequestFactory().post("/periodic/", {"config": {"space_id": 2}}, format="json", **{header: "1"})
+    tenant_header = "HTTP_" + settings.APP_INTERNAL_TENANT_ID_HEADER_KEY.upper().replace("-", "_")
+    req = APIRequestFactory().post(
+        "/periodic/",
+        {"config": {"space_id": 2, "tenant_id": "test"}},
+        format="json",
+        **{header: "1", tenant_header: "test"},
+    )
     req.app_internal_token = settings.APP_INTERNAL_TOKEN
     force_authenticate(req, user=SimpleNamespace(is_superuser=True, is_authenticated=True))
     response = PeriodicTaskViewSet.as_view({"post": "create"})(req)
@@ -145,3 +160,48 @@ def test_engine_config_is_scoped_by_internal_space():
     force_authenticate(req, user=SimpleNamespace(is_superuser=True, is_authenticated=True))
     TaskInstanceViewSet.as_view({"delete": "delete_engine_config"})(req)
     assert EngineSpaceConfig.objects.filter(id=config.id).exists()
+
+
+@pytest.mark.django_db
+@override_settings(ENABLE_MULTI_TENANT_MODE=True)
+def test_engine_same_space_task_isolated_by_tenant():
+    """同一空间不同租户的任务互不可见。"""
+    test_task = TaskInstance.objects.create_instance(
+        space_id=1, tenant_id="test", pipeline_tree=build_default_pipeline_tree()
+    )
+    other_task = TaskInstance.objects.create_instance(
+        space_id=1, tenant_id="other", pipeline_tree=build_default_pipeline_tree()
+    )
+    view = TaskInstanceViewSet.as_view({"get": "retrieve"})
+    assert view(request(1, tenant="test"), pk=test_task.pk).data["data"]["id"] == test_task.pk
+    response = view(request(1, tenant="test"), pk=other_task.pk)
+    assert response.status_code == 404 or response.data.get("result") is False
+
+
+@pytest.mark.django_db
+@override_settings(ENABLE_MULTI_TENANT_MODE=True)
+def test_engine_create_requires_internal_tenant_match():
+    """Internal tenant must match task tenant written on create."""
+    header = "HTTP_" + settings.APP_INTERNAL_SPACE_ID_HEADER_KEY.upper().replace("-", "_")
+    tenant_header = "HTTP_" + settings.APP_INTERNAL_TENANT_ID_HEADER_KEY.upper().replace("-", "_")
+    tree = build_default_pipeline_tree()
+    req = APIRequestFactory().post(
+        "/task/",
+        {
+            "space_id": 1,
+            "name": "t",
+            "creator": "alice",
+            "pipeline_tree": tree,
+            "tenant_id": "other",
+        },
+        format="json",
+        **{header: "1", tenant_header: "test"},
+    )
+    req.app_internal_token = settings.APP_INTERNAL_TOKEN
+    force_authenticate(
+        req,
+        user=SimpleNamespace(username="alice", tenant_id="test", is_superuser=True, is_authenticated=True),
+    )
+    response = TaskInstanceViewSet.as_view({"post": "create"})(req)
+    assert response.status_code == 403 or response.data.get("result") is False
+    assert not TaskInstance.objects.filter(space_id=1, name="t").exists()

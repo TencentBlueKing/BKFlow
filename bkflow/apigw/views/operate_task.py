@@ -21,17 +21,19 @@ import json
 
 from apigw_manager.apigw.decorators import apigw_require
 from blueapps.account.decorators import login_exempt
+from django.conf import settings
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
-from webhook.signals import event_broadcast_signal
 
-from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
+from bkflow.apigw.decorators import check_jwt_and_space, is_global_gateway_request, return_json_response
+from bkflow.apigw.exceptions import GatewayResourceNotFound
 from bkflow.apigw.serializers.task import (
     OperateTaskSerializer,
     UpdateTaskLabelsSerializer,
 )
-from bkflow.constants import OPERATE_EVENT_MAP, WebhookScopeType
+from bkflow.apigw.utils import global_task_result, validate_global_operation
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
 
 
@@ -39,38 +41,47 @@ from bkflow.utils.trace import CallFrom, append_attributes, start_trace
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def operate_task(request, space_id, task_id, operation):
     data = json.loads(request.body)
     ser = OperateTaskSerializer(data=data)
     ser.is_valid(raise_exception=True)
+    ensure_operator_identity(request, ser.validated_data["operator"], space_id)
+    validate_global_operation(request, operation)
     with start_trace(
         "operate_task_interface", True, space_id=space_id, task_id=task_id, call_from=CallFrom.APIGW.value
     ):
         append_attributes({"operation": operation})
-        client = TaskComponentClient(space_id=space_id)
-        result = client.operate_task(task_id, operation, data=ser.data)
-
-        if operation in ["pause", "resume", "revoke"]:
-            event_broadcast_signal.send(
-                sender=OPERATE_EVENT_MAP[operation],
-                scopes=[(WebhookScopeType.SPACE.value, str(space_id))],
-                extra_info={"task_id": task_id, "operation": operation, "username": request.user.username},
-            )
-        return result
+        tenant_id = resolve_internal_tenant_id(request)
+        client = TaskComponentClient(space_id=space_id, tenant_id=tenant_id)
+        attribution_data = {}
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            attribution = client.resolve_task_attribution(task_id, space_id=space_id, tenant_id=tenant_id)
+            if isinstance(attribution, dict) and isinstance(attribution.get("data"), dict):
+                attribution_data = attribution["data"]
+            if is_global_gateway_request(request):
+                if not isinstance(attribution, dict) or attribution.get("result") is not True:
+                    return global_task_result(request, attribution)
+                if (
+                    str(attribution_data.get("id")) != str(task_id)
+                    or str(attribution_data.get("space_id")) != str(space_id)
+                    or attribution_data.get("tenant_id") != tenant_id
+                ):
+                    raise GatewayResourceNotFound()
+        return global_task_result(request, client.operate_task(task_id, operation, data=ser.data))
 
 
 @login_exempt
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def update_task_labels(request, space_id, task_id):
     data = json.loads(request.body or "{}")
     ser = UpdateTaskLabelsSerializer(data=data, context={"space_id": int(space_id)})
     ser.is_valid(raise_exception=True)
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     return client.update_labels(task_id, data={**ser.data, "space_id": space_id})

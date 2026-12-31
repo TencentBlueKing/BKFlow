@@ -15,6 +15,7 @@ class TestTaskStatisticsCollector(TestCase):
         mock.instance_id = "inst_001"
         mock.template_id = 10
         mock.space_id = 100
+        mock.tenant_id = "test"
         mock.scope_type = "project"
         mock.scope_value = "proj_1"
         mock.creator = "admin"

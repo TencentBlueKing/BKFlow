@@ -21,9 +21,13 @@ from unittest import mock
 
 import pytest
 from django.conf import settings
+from django.test import override_settings
 
+from bkflow.constants import WebhookScopeType
 from bkflow.utils.webhook import (
     apply_webhook_configs,
+    build_task_event_scopes,
+    build_template_event_scopes,
     clear_scope_webhooks,
     get_webhook_configs,
     get_webhook_delivery_history_by_delivery_id,
@@ -320,3 +324,64 @@ class TestApplyWebhookConfigs:
 
         # 确认原始配置未被修改
         assert original_config == original_copy
+
+
+class TestTaskEventScopes:
+    """任务/模板事件订阅范围在多租户下的租户隔离。"""
+
+    @staticmethod
+    def _space(tenant_mode, tenant_id):
+        return mock.MagicMock(id=3, tenant_mode=tenant_mode, tenant_id=tenant_id)
+
+    @staticmethod
+    def _template(tenant_id):
+        return mock.MagicMock(id=1, tenant_id=tenant_id)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_multi_tenant_off_keeps_space_scope(self):
+        """关闭多租户保持原有空间级订阅范围。"""
+        scopes = build_task_event_scopes(3, "a", template_id=1, single_template_scope=True)
+        assert scopes == [(WebhookScopeType.SPACE.value, "3"), (WebhookScopeType.TEMPLATE.value, "1")]
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_template_event_scope_multi_tenant_off(self):
+        """关闭多租户的模板事件仅按空间订阅。"""
+        assert build_template_event_scopes(3, "a", 1) == [(WebhookScopeType.SPACE.value, "3")]
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_single_space_keeps_space_and_template_scope(self):
+        """single 空间保持空间级订阅，模板归属一致时追加模板级订阅。"""
+        space = self._space("single", "a")
+        scopes = build_task_event_scopes(3, "a", template_id=1, space=space, template=self._template("a"))
+        assert (WebhookScopeType.SPACE.value, "3") in scopes
+        assert (WebhookScopeType.TEMPLATE.value, "1") in scopes
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_global_space_has_no_space_scope(self):
+        """global 空间无法证明接收租户，不投递空间级订阅。"""
+        space = self._space("global", "system")
+        scopes = build_task_event_scopes(3, "test", template_id=1, space=space, template=self._template("system"))
+        assert (WebhookScopeType.SPACE.value, "3") not in scopes
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_global_shared_template_task_not_leaked(self):
+        """system 共享模板创建的业务任务不向 system 订阅方泄露业务事件。"""
+        space = self._space("global", "system")
+        scopes = build_task_event_scopes(3, "test", template_id=1, space=space, template=self._template("system"))
+        assert scopes == []
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_global_business_private_template_gets_template_scope(self):
+        """业务租户私有模板任务沿模板归属投递模板级事件。"""
+        space = self._space("global", "system")
+        scopes = build_task_event_scopes(3, "test", template_id=1, space=space, template=self._template("test"))
+        assert scopes == [(WebhookScopeType.TEMPLATE.value, "1")]
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_global_template_event_scope_follows_tenant(self):
+        """global 模板事件仅沿模板归属投递，跨租户无订阅。"""
+        space = self._space("global", "system")
+        assert build_template_event_scopes(3, "system", 1, space=space, template=self._template("system")) == [
+            (WebhookScopeType.TEMPLATE.value, "1")
+        ]
+        assert build_template_event_scopes(3, "test", 1, space=space, template=self._template("system")) == []

@@ -40,6 +40,7 @@ from bkflow.permission.models import Token
 from bkflow.permission.services import issue_token, revoke_tokens
 from bkflow.pipeline_plugins.query.uniform_api.utils import check_resource_token
 from bkflow.plugin.permissions import PluginTokenPermissions
+from bkflow.space.models import Space
 from bkflow.template.models import Template, TemplateSnapshot
 from bkflow.template.permissions import ScopePermission as TemplateScopePermission
 from bkflow.template.permissions import (
@@ -113,6 +114,39 @@ def engine():
 
     with patch.object(TaskComponentClient, "get_task_detail", side_effect=detail) as mocked:
         yield mocked
+
+
+@pytest.mark.parametrize("action", ["operate_task", "operate_node"])
+@pytest.mark.parametrize(
+    "mode,permission,method,allowed",
+    [
+        ("global", "MOCK", "API", False),
+        ("global", "MOCK", None, False),
+        ("global", "MOCK", "MOCK", True),
+        ("global", "OPERATE", "API", True),
+        ("global", "VIEW", "API", False),
+        ("single", "MOCK", "API", True),
+    ],
+)
+@override_settings(ENABLE_MULTI_TENANT_MODE=True)
+def test_scope_task_operation_by_space_mode(engine, action, mode, permission, method, allowed):
+    """global 的普通任务及节点要求 OPERATE，single 保持原有 MOCK 操作能力。"""
+    space = Space.objects.create(name=mode, tenant_mode=mode, tenant_id="system" if mode == "global" else "a")
+    token = issue_token(space.pk, "alice", [Grant("SCOPE", "biz_a", permission)], 3600, False, tenant_id="a")
+    request = request_for(token, space_id=space.pk)
+    request.user.tenant_id = "a"
+    data = dict(id=200, tenant_id="a", space_id=space.pk, scope_type="biz", scope_value="a", create_method=method)
+    engine.side_effect = None
+    engine.return_value = {"result": True, "data": data}
+    assert TaskScopePermission().has_permission(request, view_for(action)) is allowed
+    assert TaskScopePermission().has_permission(request, view_for("get_task_detail"))
+
+
+@override_settings(ENABLE_MULTI_TENANT_MODE=False)
+def test_legacy_scope_mock_can_operate_task(engine):
+    """关闭多租户时保留历史作用域 MOCK 操作行为。"""
+    token = issue([Grant("SCOPE", "biz_a", "MOCK")])
+    assert TaskScopePermission().has_permission(request_for(token), view_for("operate_task"))
 
 
 def test_complete_grant_permission_matrix_and_request_cache(template, django_assert_num_queries):

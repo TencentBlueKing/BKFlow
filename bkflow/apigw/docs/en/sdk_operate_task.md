@@ -1,8 +1,10 @@
 ### Tenant access constraints
 
-When multi-tenancy is enabled, an all-tenant application must specify the request tenant through `X-Bk-Tenant-Id`. A single-tenant application may omit this header and use the authenticated application tenant in the JWT; any explicit header must match it. The request tenant must match the tenant of the resource's space. An all-tenant application must create separate spaces for each tenant. Existing application-to-space/template bindings still apply. If the JWT contains an authenticated user, that user's tenant must also match. Missing or mismatched tenant information causes the request to be rejected.
+With multi-tenancy enabled, a global application selects the request tenant with `X-Bk-Tenant-Id`. A single-tenant application defaults to its verified tenant. An explicit header and any authenticated user must match the request tenant.
 
-Application-authenticated endpoints do not require an additional user identity. SDK user-authenticated endpoints still require an authenticated user; platform administrators and space administrators cannot cross tenant boundaries. Disabling multi-tenancy preserves single-tenant behavior.
+For a `single` space, the request tenant must own the space. For a `global` space owned by `system`, use its bound global application. Resource access is scoped to the request tenant and existing grants. Space and template bindings still apply.
+
+This endpoint requires an authenticated user.
 
 ### Resource description
 
@@ -40,7 +42,13 @@ Supported operations:
 
 | Field      | Type     | Required | Description       |
 |---------|--------|----|----------|
-| operator | string | No  | Operator; defaults to the current user |
+| operator | string | No  | Operator; overridden by the server with the authenticated user, callers do not need to specify it |
+
+### Permission notes
+
+- Operating an ordinary task in a `global` space requires the task's `OPERATE` permission (a TASK OPERATE grant via `BKFLOW-TOKEN`); a VIEW-only grant cannot operate the task.
+- The `MOCK` permission can operate ordinary tasks only in `single` spaces; in a `global` space it is limited to MOCK tasks and does not automatically authorize ordinary task operations.
+- `single` spaces keep the legacy `MOCK` compatibility.
 
 ### Request example
 
@@ -48,8 +56,7 @@ Supported operations:
 {
     "bk_app_code": "xxxx",
     "bk_app_secret": "xxxx",
-    "bk_username or bk_token": "xxxx",
-    "operator": "admin"
+    "bk_username or bk_token": "xxxx"
 }
 ```
 

@@ -65,7 +65,7 @@ class TestTaskInterfaceAdminViewSet:
 
         assert response.status_code == 200
         mock_client.task_list.assert_called_once()
-        mock_client_class.assert_called_once_with(space_id=self.space.id, time_zone="Asia/Shanghai")
+        mock_client_class.assert_called_once_with(space_id=self.space.id, time_zone="Asia/Shanghai", tenant_id=None)
 
     @mock.patch("bkflow.interface.task.view.Label.objects.get_labels_map")
     @mock.patch("bkflow.interface.task.view.Label.get_label_ids_by_names")
@@ -474,8 +474,11 @@ class TestTaskInterfaceViewSet:
         request.query_params = {}
         request.data = {}
 
-        with pytest.raises(APIRequestError):
+        with pytest.raises(APIRequestError) as exc_info:
             view.get_space_id(request)
+        message = str(exc_info.value)
+        assert "invalid_token" not in message
+        assert "normaluser" not in message
 
     def test_get_space_id_from_data(self):
         """Test get_space_id when space_id comes from request.data"""
@@ -571,6 +574,89 @@ class TestTaskInterfaceViewSet:
 
         assert response.status_code == 200
         mock_client.get_task_states.assert_called_once()
+
+    @mock.patch("bkflow.interface.task.view.TaskComponentClient")
+    def test_get_task_states_hides_internal_error_code(self, mock_client_class):
+        """SDK 状态查询不暴露内部业务错误码字段。"""
+        create_token(
+            token="test_token_states_internal",
+            space_id=self.space.id,
+            user="normaluser",
+            resource_type=ResourceType.TASK.value,
+            resource_id="123",
+            permission_type=TokenPermissionType.VIEW.value,
+            expired_time=timezone.now() + timezone.timedelta(hours=1),
+        )
+
+        mock_client = mock.Mock()
+        mock_client.get_task_states.return_value = {
+            "result": False,
+            "data": None,
+            "message": "fail",
+            "exc": None,
+            "exc_trace": None,
+            "error_code": "task_state_not_allowed",
+        }
+        mock_client_class.return_value = mock_client
+
+        view = TaskInterfaceViewSet.as_view({"get": "get_task_states"})
+        request = self.factory.get("/tasks/get_task_states/123/")
+        request.user = self.normal_user
+        request.token = "test_token_states_internal"
+        request.query_params = {}
+        request.data = {}
+
+        response = view(request, task_id="123")
+
+        assert response.status_code == 200
+        assert response.data["result"] is False
+        assert response.data["message"] == "fail"
+        assert response.data["data"] is None
+        assert "error_code" not in response.data
+
+    @mock.patch("bkflow.interface.task.view.TaskComponentClient")
+    @mock.patch("bkflow.interface.task.view.start_trace")
+    def test_operate_task_hides_internal_error_code(self, mock_start_trace, mock_client_class):
+        """SDK 任务操作响应不暴露内部业务错误码字段。"""
+        create_token(
+            token="test_token_operate_internal",
+            space_id=self.space.id,
+            user="normaluser",
+            resource_type=ResourceType.TASK.value,
+            resource_id="123",
+            permission_type=TokenPermissionType.OPERATE.value,
+            expired_time=timezone.now() + timezone.timedelta(hours=1),
+        )
+
+        mock_client = mock.Mock()
+        mock_client.operate_task.return_value = {
+            "result": False,
+            "data": None,
+            "message": "fail",
+            "exc": None,
+            "exc_trace": None,
+            "error_code": "task_state_not_allowed",
+        }
+        mock_client_class.return_value = mock_client
+        mock_start_trace.return_value.__enter__ = MagicMock()
+        mock_start_trace.return_value.__exit__ = MagicMock(return_value=False)
+
+        view = TaskInterfaceViewSet.as_view({"post": "operate_task"})
+        request = self.factory.post(
+            "/tasks/operate_task/123/pause/?space_id={}".format(self.space.id), {}, format="json"
+        )
+        request.user = self.normal_user
+        request.token = "test_token_operate_internal"
+        request.query_params = {"space_id": str(self.space.id)}
+        request.data = {}
+
+        response = view(request, task_id="123", operation="pause")
+
+        assert response.status_code == 200
+        assert response.data["result"] is False
+        assert response.data["message"] == "fail"
+        assert response.data["data"] is None
+        assert "error_code" not in response.data
 
     @mock.patch("bkflow.interface.task.view.TaskComponentClient")
     def test_get_task_mock_data(self, mock_client_class):

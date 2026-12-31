@@ -26,12 +26,14 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
+from bkflow.apigw.exceptions import GatewayResourceNotFound
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.space.models import Space
 from bkflow.template.models import Template
+from bkflow.template.tenant import is_template_readable
 from bkflow.utils import err_code
 from bkflow.utils.drf_error_handler import format_drf_serializers_exception
-from bkflow.utils.tenant import get_apigw_request_tenant_id
+from bkflow.utils.tenant import get_apigw_request_tenant_id, verified_gateway_username, verify_global_gateway_app
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,8 @@ def return_json_response(view_func):
     def _wrapped_view(request, *args, **kwargs):
         try:
             result = view_func(request, *args, **kwargs)
+        except GatewayResourceNotFound:
+            result = {"result": False, "message": str(_("资源不存在或不可见")), "code": "not_found", "data": None}
         except PermissionDenied as e:
             return JsonResponse({"result": False, "message": str(e), "code": 403, "data": None}, status=403)
         except serializers.ValidationError as e:
@@ -60,15 +64,19 @@ def return_json_response(view_func):
             }
         except Exception as e:
             logger.exception(f"[return_json_response] exception: {e}")
+            # global 请求不向调用方透传未识别异常的内部细节，仅保留脱敏提示；single 保持原有协议。
+            message = str(_("任务服务请求失败")) if is_global_gateway_request(request) else str(e)
             result = {
                 "result": False,
-                "message": str(e),
+                "message": message,
                 # 需要定义返回code
                 "code": 500,
                 "data": None,
             }
-        # 如果返回的是dict且request中有trace_id，则在响应中加上
+        # 内部业务错误码仅在服务间传递，任何对外响应均不暴露该字段。
         if isinstance(result, dict):
+            result = dict(result)
+            result.pop("error_code", None)
             if hasattr(request, "trace_id"):
                 result["trace_id"] = request.trace_id
             result = JsonResponse(result)
@@ -77,13 +85,33 @@ def return_json_response(view_func):
     return _wrapped_view
 
 
-def check_apigw_space_tenant(request, space_id):
-    """租户约束独立于应用授权及本地鉴权豁免；应用态不要求用户身份。"""
+def is_global_gateway_request(request):
+    """仅对已经过网关与空间校验的 global 请求应用新协议。"""
+    space = getattr(request, "verified_gateway_space", None)
+    return settings.ENABLE_MULTI_TENANT_MODE and getattr(space, "tenant_mode", None) == "global"
+
+
+def check_apigw_space_tenant(request, space_id, *, require_user=False):
+    """租户约束独立于应用授权及本地鉴权豁免；应用态不要求用户身份。
+
+    global 空间允许任意已认证请求租户进入，资源归属由后续查询与授权判断；
+    single 空间保持请求租户与空间所有者等值检查。
+    """
     if not settings.ENABLE_MULTI_TENANT_MODE:
         return
     tenant_id = get_apigw_request_tenant_id(request)
-    if not Space.objects.filter(id=space_id, tenant_id=tenant_id, is_deleted=False).exists():
+    space = Space.objects.filter(id=space_id, is_deleted=False).first()
+    if space is None:
         raise PermissionDenied("空间不存在或不属于本次请求租户")
+    if space.tenant_mode == "global":
+        if space.tenant_id != "system":
+            raise PermissionDenied("全租户空间归属不合法")
+        verify_global_gateway_app(request, space.app_code)
+        if require_user:
+            verified_gateway_username(request, tenant_id)
+    elif space.tenant_id != tenant_id:
+        raise PermissionDenied("空间不存在或不属于本次请求租户")
+    request.verified_gateway_space = space
 
 
 def check_jwt_and_space(view_func):
@@ -108,7 +136,7 @@ def check_jwt_and_space(view_func):
             return view_func(request, *args, **kwargs)
 
         if space_id is not None:
-            space = Space.objects.filter(id=space_id).first()
+            space = getattr(request, "verified_gateway_space", None) or Space.objects.filter(id=space_id).first()
             if space is None:
                 return JsonResponse(
                     status=403,
@@ -166,10 +194,14 @@ def check_template_bk_app_code(view_func):
         # 将 template 和 space_id 挂载到 request 上，方便后续使用
         request.template = template
         request.space_id = template.space_id
-        check_apigw_space_tenant(request, template.space_id)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            request_tenant = get_apigw_request_tenant_id(request)
+            if not is_template_readable(template, request_tenant):
+                raise PermissionDenied(_("模板不存在或不属于当前租户"))
+        check_apigw_space_tenant(request, template.space_id, require_user=True)
 
         # 如果 exempt，跳过权限检查，直接执行视图函数
-        if exempt:
+        if exempt and not settings.ENABLE_MULTI_TENANT_MODE:
             return view_func(request, *args, **kwargs)
 
         # 检查模板是否绑定了 bk_app_code
@@ -211,8 +243,9 @@ def check_task_bk_app_code(view_func):
         exempt = getattr(settings, "BK_APIGW_REQUIRE_EXEMPT", False)
         if exempt and not settings.ENABLE_MULTI_TENANT_MODE:
             return view_func(request, *args, **kwargs)
+        request_tenant = None
         if settings.ENABLE_MULTI_TENANT_MODE:
-            get_apigw_request_tenant_id(request)
+            request_tenant = get_apigw_request_tenant_id(request)
 
         task_id = request.resolver_match.kwargs.get("task_id")
         if task_id is None:
@@ -224,10 +257,14 @@ def check_task_bk_app_code(view_func):
                 },
             )
 
-        # 通过 TaskComponentClient 获取任务详情（使用默认的 space_id=0 配置）
+        # 多租户仅按请求租户定位任务最小归属，单租户保持原任务详情查询
         try:
-            client = TaskComponentClient(space_id=0)
-            task_result = client.get_task_detail(task_id)
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                client = TaskComponentClient(space_id=0, tenant_id=request_tenant)
+                task_result = client.resolve_task_attribution(task_id, tenant_id=request_tenant)
+            else:
+                client = TaskComponentClient(space_id=0)
+                task_result = client.get_task_detail(task_id)
         except Exception as e:
             logger.exception(f"[check_task_bk_app_code] get task detail error: {e}")
             return JsonResponse(
@@ -250,7 +287,9 @@ def check_task_bk_app_code(view_func):
         task_data = task_result.get("data", {})
         task_template_id = task_data.get("template_id")
         task_space_id = task_data.get("space_id")
-        check_apigw_space_tenant(request, task_space_id)
+        if settings.ENABLE_MULTI_TENANT_MODE and task_data.get("tenant_id") != request_tenant:
+            raise PermissionDenied(_("任务不属于当前租户"))
+        check_apigw_space_tenant(request, task_space_id, require_user=True)
 
         # 获取任务关联的模板
         if not task_template_id:
@@ -274,6 +313,8 @@ def check_task_bk_app_code(view_func):
 
         if settings.ENABLE_MULTI_TENANT_MODE and template.space_id != task_space_id:
             raise PermissionDenied("任务与关联模板的空间不一致")
+        if settings.ENABLE_MULTI_TENANT_MODE and not is_template_readable(template, request_tenant):
+            raise PermissionDenied("任务关联模板不可读或尚未发布共享正式版本")
 
         # 检查模板是否绑定了 bk_app_code
         if not template.bk_app_code:

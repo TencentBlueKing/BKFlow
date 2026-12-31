@@ -36,8 +36,8 @@ from bkflow.utils import err_code
 @csrf_exempt
 @require_POST
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_plugin_outputs(request, space_id):
     data = json.loads(request.body)
     plugin_id = data["plugin_id"]

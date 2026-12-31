@@ -163,8 +163,16 @@ class OpenPluginSnapshotService:
         return references
 
     @classmethod
-    def build_schema_snapshot(cls, space_id, pipeline_tree, username=None, scope_type=None, scope_id=None):
-        service = PluginSchemaService(space_id=space_id, username=username, scope_type=scope_type, scope_id=scope_id)
+    def build_schema_snapshot(
+        cls, space_id, pipeline_tree, username=None, scope_type=None, scope_id=None, tenant_id=None
+    ):
+        service = PluginSchemaService(
+            space_id=space_id,
+            username=username,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            tenant_id=tenant_id,
+        )
         snapshots = {}
         for ref in cls.collect_plugin_references(
             space_id=space_id, pipeline_tree=pipeline_tree, include_unmatched=False
@@ -197,6 +205,7 @@ class OpenPluginSnapshotService:
         username=None,
         scope_type=None,
         scope_id=None,
+        tenant_id=None,
     ):
         """校验开放插件引用并为新任务生成不可变快照。"""
         cls.validate_pipeline_tree(space_id=space_id, pipeline_tree=pipeline_tree)
@@ -207,6 +216,7 @@ class OpenPluginSnapshotService:
             username=username,
             scope_type=scope_type,
             scope_id=scope_id,
+            tenant_id=tenant_id,
         )
         return cls.merge_snapshots(
             extra_info=extra_info,
@@ -228,7 +238,7 @@ class OpenPluginSnapshotService:
 
     @classmethod
     def backfill_extra_info(
-        cls, space_id, pipeline_tree, extra_info=None, username=None, scope_type=None, scope_id=None
+        cls, space_id, pipeline_tree, extra_info=None, username=None, scope_type=None, scope_id=None, tenant_id=None
     ):
         merged = dict(extra_info or {})
         changed = False
@@ -248,6 +258,7 @@ class OpenPluginSnapshotService:
                 username=username,
                 scope_type=scope_type,
                 scope_id=scope_id,
+                tenant_id=tenant_id,
             )
             if schema_snapshot:
                 merged[cls.SCHEMA_SNAPSHOT_KEY] = schema_snapshot

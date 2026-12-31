@@ -23,14 +23,15 @@ from django.views.decorators.http import require_GET
 
 from bkflow.apigw.decorators import check_task_bk_app_code, return_json_response
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_task_bk_app_code
 @return_json_response
+@check_task_bk_app_code
 def get_task_states_by_app(request, task_id):
     """
     通过 bk_app_code 权限校验获取任务状态
@@ -39,7 +40,7 @@ def get_task_states_by_app(request, task_id):
     # space_id 已经在装饰器中挂载到 request 上
     space_id = request.space_id
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     data = {"space_id": space_id}
     result = client.get_task_states(task_id, data=data)
     return result

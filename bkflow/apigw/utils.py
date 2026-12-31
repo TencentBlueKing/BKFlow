@@ -19,10 +19,68 @@ to the current version of the project delivered to anyone in the future.
 import logging
 import traceback
 
-from bkflow.apigw.exceptions import PaginateParamsException
+from django.utils.translation import gettext_lazy as _
+from rest_framework.exceptions import ValidationError
+
+from bkflow.apigw.decorators import is_global_gateway_request
+from bkflow.apigw.exceptions import GatewayResourceNotFound, PaginateParamsException
 from bkflow.space.models import SpaceConfig
+from bkflow.utils import err_code
 
 logger = logging.getLogger("root")
+
+GLOBAL_NODE_OPERATIONS = frozenset({"retry", "skip", "callback", "forced_fail", "skip_exg", "skip_cpg"})
+GLOBAL_TASK_BUSINESS_ERROR_MESSAGES = {
+    "task_state_not_allowed": _("当前任务状态不允许该操作"),
+    "node_operation_not_allowed": _("当前节点状态或类型不允许该操作"),
+    "node_flow_invalid": _("指定的节点出线不存在或不属于当前节点"),
+    "node_converge_invalid": _("指定的汇聚网关与当前节点不匹配"),
+}
+
+
+def strip_internal_task_error_code(result):
+    """移除仅在 Interface 与 Engine 之间传递的内部业务错误码字段。"""
+    if isinstance(result, dict) and "error_code" in result:
+        result = dict(result)
+        result.pop("error_code")
+    return result
+
+
+def global_task_result(request, result):
+    """统一全租户任务不可见与业务错误响应，避免暴露 Engine 的模型名和内部请求信息。"""
+    if not is_global_gateway_request(request):
+        return strip_internal_task_error_code(result)
+    if not isinstance(result, dict):
+        result = {"result": False, "code": 500}
+    if result.get("result") is True:
+        return strip_internal_task_error_code(result)
+    if result.get("code") in ("not_found", "404", 404) or result.get("status_code") == 404:
+        raise GatewayResourceNotFound()
+    business_error_message = GLOBAL_TASK_BUSINESS_ERROR_MESSAGES.get(result.get("error_code"))
+    if business_error_message is not None:
+        return {
+            "result": False,
+            "data": None,
+            "code": err_code.VALIDATION_ERROR.code,
+            "message": str(business_error_message),
+        }
+    if result.get("error_type") or result.get("code") in (500, "500") or result.get("exc") or result.get("exc_trace"):
+        return {"result": False, "data": None, "code": 500, "message": str(_("任务服务请求失败"))}
+    # 其余失败响应（未命中 not_found 与内部错误分类，如 Engine 返回的业务失败或无 code 的
+    # result=False）同样统一脱敏，避免向 global 调用方透传业务 data 及可能含内部地址/模型名的 message。
+    return {"result": False, "data": None, "code": 500, "message": str(_("任务服务请求失败"))}
+
+
+def validate_global_operation(request, operation):
+    """全租户非法操作在发送 Engine 指令前拒绝。"""
+    if is_global_gateway_request(request) and operation not in {"start", "pause", "resume", "revoke"}:
+        raise ValidationError({"operation": [_("不支持的任务操作")]})
+
+
+def validate_global_node_operation(request, operation):
+    """全租户非法节点操作在发送 Engine 指令前拒绝，动作集合与节点接口保持一致。"""
+    if is_global_gateway_request(request) and operation not in GLOBAL_NODE_OPERATIONS:
+        raise ValidationError({"operation": [_("不支持的任务操作")]})
 
 
 def get_space_config_presentation(space_id: int):

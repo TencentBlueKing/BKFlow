@@ -1,8 +1,14 @@
 ### Tenant access constraints
 
-When multi-tenancy is enabled, an all-tenant application must specify the request tenant through `X-Bk-Tenant-Id`. A single-tenant application may omit this header and use the authenticated application tenant in the JWT; any explicit header must match it. The request tenant must match the tenant of the resource's space. An all-tenant application must create separate spaces for each tenant. Existing application-to-space/template bindings still apply. If the JWT contains an authenticated user, that user's tenant must also match. Missing or mismatched tenant information causes the request to be rejected.
+With multi-tenancy enabled, a global application selects the request tenant with `X-Bk-Tenant-Id`. A single-tenant application defaults to its verified tenant. An explicit header and any authenticated user must match the request tenant.
 
-Application-authenticated endpoints do not require an additional user identity. SDK user-authenticated endpoints still require an authenticated user; platform administrators and space administrators cannot cross tenant boundaries. Disabling multi-tenancy preserves single-tenant behavior.
+For a `single` space, the request tenant must own the space. For a `global` space owned by `system`, use its bound global application. Resource access is scoped to the request tenant and existing grants. Space and template bindings still apply.
+
+Global spaces require a verified user. The creator or operator must match that user. Open plugin callbacks retain their callback authentication.
+
+For global spaces, non-callback node operations accept retry, skip, callback, forced_fail, skip_exg and skip_cpg. Invalid actions return business code 400 before dispatching an execution command. `skip_exg` requires `flow_id`; `skip_cpg` requires `flow_ids` and `converge_gateway_id`. Missing required parameters return business code 400 without dispatching. Flow IDs must be strings belonging to the current node, and `skip_cpg`'s `converge_gateway_id` must match the gateway configured on the current node; otherwise business code 400 is returned. Operations disallowed by the current task or node state or type return a sanitized business error (business code 400, `data=null`) without internal engine details.
+
+Failed application, tenant or required user identity checks return HTTP 403.
 
 ### Resource description
 
@@ -27,6 +33,8 @@ Additional parameters for the operation
 | retry       | inputs  | json        | Node retry inputs   | {"param1": "value1"}    |
 | callback    | data    | json/string | Callback data     | "this is callback data" |
 | forced_fail | ex_data | str         | Forced failure error message | "forced fail by xxx"    |
+| skip_exg    | flow_id | string      | ID of the exclusive gateway outgoing flow to skip | {"flow_id": "flow_123"} |
+| skip_cpg    | flow_ids, converge_gateway_id | list[string], string | IDs of the parallel gateway outgoing flows to skip and the converge gateway node ID | {"flow_ids": ["flow_1", "flow_2"], "converge_gateway_id": "gw_123"} |
 
 ### Special parameters
 
@@ -63,7 +71,7 @@ Path parameters:
 
 | Field        | Type     | Required | Description                                       |
 |-----------|--------|----|------------------------------------------|
-| operation | string | Yes  | Operation: retry, skip, callback, or forced_fail |
+| operation | string | Yes  | Operation: retry, skip, callback, forced_fail, skip_exg, or skip_cpg |
 
 ### Request example
 ```json

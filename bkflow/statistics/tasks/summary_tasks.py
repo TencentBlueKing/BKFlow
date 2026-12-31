@@ -17,6 +17,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import calendar
 import logging
 from datetime import date, timedelta
 
@@ -55,13 +56,23 @@ def generate_daily_summary_task(self, target_date: str = None):
 
 
 def _generate_daily_summary(summary_date: date):
+    summaries = DailyStatisticsSummary.objects.using(StatisticsSettings.get_db_alias())
+    for key, values in daily_rows(summary_date):
+        if values:
+            summaries.update_or_create(**key, defaults=values)
+        else:
+            summaries.get_or_create(**key)
+
+
+def daily_rows(summary_date: date):
+    """按确定性范围顺序分配节点数，供日常汇总及历史重建共用。"""
     db_alias = StatisticsSettings.get_db_alias()
     day_start, day_end = date_to_datetime_range(summary_date)
 
     task_stats = (
         TaskflowStatistics.objects.using(db_alias)
         .filter(create_time__gte=day_start, create_time__lt=day_end)
-        .values("space_id", "scope_type", "scope_value")
+        .values("space_id", "tenant_id", "scope_type", "scope_value")
         .annotate(
             task_created=Count("id"),
             task_finished=Count("id", filter=Q(is_finished=True)),
@@ -71,64 +82,61 @@ def _generate_daily_summary(summary_date: date):
             avg_elapsed=Avg("elapsed_time", filter=Q(elapsed_time__isnull=False)),
             max_elapsed=Max("elapsed_time"),
         )
+        .order_by("space_id", "tenant_id", "scope_type", "scope_value")
     )
 
     node_stats_by_space = {}
     for ns in (
         TaskflowExecutedNodeStatistics.objects.using(db_alias)
         .filter(started_time__gte=day_start, started_time__lt=day_end, is_retry=False)
-        .values("space_id")
+        .values("space_id", "tenant_id")
         .annotate(
             node_executed=Count("id"),
             node_success=Count("id", filter=Q(status=True)),
             node_failed=Count("id", filter=Q(status=False)),
         )
     ):
-        node_stats_by_space[ns["space_id"]] = ns
+        node_stats_by_space[(ns["space_id"], ns["tenant_id"])] = ns
 
-    processed_spaces = set()
+    def key(space, tenant, scope_type="", scope_value=""):
+        return dict(date=summary_date, space_id=space, tenant_id=tenant, scope_type=scope_type, scope_value=scope_value)
 
+    def nodes(counts):
+        return {
+            "node_executed_count": counts.get("node_executed", 0),
+            "node_success_count": counts.get("node_success", 0),
+            "node_failed_count": counts.get("node_failed", 0),
+        }
+
+    processed = set()
     for stat in task_stats:
-        space_id = stat["space_id"]
-        node_stats = node_stats_by_space.get(space_id, {})
-        space_key = (space_id, stat["scope_type"] or "", stat["scope_value"] or "")
+        pair = (stat["space_id"], stat["tenant_id"])
+        scope = (*pair, stat["scope_type"] or "", stat["scope_value"] or "")
+        processed.add(scope)
+        yield key(*scope), {
+            "task_created_count": stat["task_created"],
+            "task_finished_count": stat["task_finished"],
+            "task_success_count": stat["task_success"],
+            "task_failed_count": stat["task_failed"],
+            "task_revoked_count": stat["task_revoked"],
+            "avg_task_elapsed_time": stat["avg_elapsed"] or 0,
+            "max_task_elapsed_time": stat["max_elapsed"] or 0,
+            **nodes(node_stats_by_space.pop(pair, {})),
+        }
 
-        is_first_scope_for_space = space_id not in {k[0] for k in processed_spaces}
-        processed_spaces.add(space_key)
+    # 跨日运行时，即使当天没有创建任务也要统计节点。
+    for pair, counts in node_stats_by_space.items():
+        processed.add((*pair, "", ""))
+        yield key(*pair), nodes(counts)
 
-        DailyStatisticsSummary.objects.using(db_alias).update_or_create(
-            date=summary_date,
-            space_id=space_id,
-            scope_type=stat["scope_type"] or "",
-            scope_value=stat["scope_value"] or "",
-            defaults={
-                "task_created_count": stat["task_created"],
-                "task_finished_count": stat["task_finished"],
-                "task_success_count": stat["task_success"],
-                "task_failed_count": stat["task_failed"],
-                "task_revoked_count": stat["task_revoked"],
-                "avg_task_elapsed_time": stat["avg_elapsed"] or 0,
-                "max_task_elapsed_time": stat["max_elapsed"] or 0,
-                "node_executed_count": (node_stats.get("node_executed") or 0) if is_first_scope_for_space else 0,
-                "node_success_count": (node_stats.get("node_success") or 0) if is_first_scope_for_space else 0,
-                "node_failed_count": (node_stats.get("node_failed") or 0) if is_first_scope_for_space else 0,
-            },
-        )
-
-    # 为当天没有任务的活跃空间填充零值记录，确保趋势图数据连续
     active_spaces = (
-        TemplateStatistics.objects.using(db_alias).values_list("space_id", "scope_type", "scope_value").distinct()
+        TemplateStatistics.objects.using(db_alias)
+        .values_list("space_id", "tenant_id", "scope_type", "scope_value")
+        .distinct()
     )
-
-    for space_id, scope_type, scope_value in active_spaces:
-        space_key = (space_id, scope_type or "", scope_value or "")
-        if space_key not in processed_spaces:
-            DailyStatisticsSummary.objects.using(db_alias).get_or_create(
-                date=summary_date,
-                space_id=space_id,
-                scope_type=scope_type or "",
-                scope_value=scope_value or "",
-            )
+    for scope in active_spaces:
+        if scope not in processed:
+            yield key(*scope), {}
 
 
 @shared_task(bind=True, ignore_result=True)
@@ -143,29 +151,42 @@ def generate_plugin_summary_task(self, period_type: str = "day", target_date: st
         period_start = date.today() - timedelta(days=1)
 
     try:
+        period_start = period_boundary(period_type, period_start)
         _generate_plugin_summary(period_type, period_start)
         logger.info(f"[plugin_summary] {period_type}={period_start} generated successfully")
     except Exception as e:
         logger.exception(f"[plugin_summary] {period_type}={period_start} error: {e}")
 
 
-def _generate_plugin_summary(period_type: str, period_start: date):
-    db_alias = StatisticsSettings.get_db_alias()
-
+def period_boundary(period_type, day):
+    """自然周从星期一开始。"""
+    if period_type == "week":
+        return day - timedelta(days=day.weekday())
+    if period_type == "month":
+        return day.replace(day=1)
     if period_type == "day":
-        period_end_date = period_start + timedelta(days=1)
-    elif period_type == "week":
-        period_end_date = period_start + timedelta(weeks=1)
-    else:
-        period_end_date = period_start + timedelta(days=30)
+        return day
+    raise ValueError(f"未知插件周期 {period_type}")
 
+
+def _generate_plugin_summary(period_type: str, period_start: date):
+    summaries = PluginExecutionSummary.objects.using(StatisticsSettings.get_db_alias())
+    for key, values in plugin_rows(period_type, period_start):
+        summaries.update_or_create(**key, defaults=values)
+
+
+def plugin_rows(period_type, period_start):
+    """按自然月天数汇总，包含闰日。"""
+    db_alias = StatisticsSettings.get_db_alias()
+    days = {"day": 1, "week": 7, "month": calendar.monthrange(period_start.year, period_start.month)[1]}
+    period_end_date = period_start + timedelta(days=days[period_type])
     range_start, _ = date_to_datetime_range(period_start)
     _, range_end = date_to_datetime_range(period_end_date - timedelta(days=1))
 
     node_stats = (
         TaskflowExecutedNodeStatistics.objects.using(db_alias)
         .filter(started_time__gte=range_start, started_time__lt=range_end, is_retry=False)
-        .values("space_id", "plugin_source", "component_code", "version", "plugin_type")
+        .values("space_id", "tenant_id", "plugin_source", "component_code", "version", "plugin_type")
         .annotate(
             execution=Count("id"),
             success=Count("id", filter=Q(status=True)),
@@ -176,22 +197,22 @@ def _generate_plugin_summary(period_type: str, period_start: date):
     )
 
     for stat in node_stats:
-        PluginExecutionSummary.objects.using(db_alias).update_or_create(
-            period_type=period_type,
-            period_start=period_start,
-            space_id=stat["space_id"],
-            plugin_source=stat["plugin_source"],
-            component_code=stat["component_code"],
-            version=stat["version"],
-            defaults={
-                "plugin_type": stat["plugin_type"],
-                "execution_count": stat["execution"],
-                "success_count": stat["success"],
-                "failed_count": stat["failed"],
-                "avg_elapsed_time": stat["avg_elapsed"] or 0,
-                "max_elapsed_time": stat["max_elapsed"] or 0,
-            },
-        )
+        yield {
+            "period_type": period_type,
+            "period_start": period_start,
+            "space_id": stat["space_id"],
+            "tenant_id": stat["tenant_id"],
+            "plugin_source": stat["plugin_source"],
+            "component_code": stat["component_code"],
+            "version": stat["version"],
+        }, {
+            "plugin_type": stat["plugin_type"],
+            "execution_count": stat["execution"],
+            "success_count": stat["success"],
+            "failed_count": stat["failed"],
+            "avg_elapsed_time": stat["avg_elapsed"] or 0,
+            "max_elapsed_time": stat["max_elapsed"] or 0,
+        }
 
 
 @shared_task(bind=True, ignore_result=True)

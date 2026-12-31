@@ -19,7 +19,7 @@ from bkflow.contrib.api import http as api_http
 from bkflow.contrib.api.client import BaseComponentClient, BKComponentClient
 from bkflow.interface.views import is_admin_or_current_space_superuser
 from bkflow.pipeline_plugins.query.select import variable_select_source_data_proxy
-from bkflow.space.configs import SuperusersConfig
+from bkflow.space.configs import SpaceConfigValueType, SuperusersConfig
 from bkflow.space.models import Space, SpaceConfig
 from bkflow.utils.api_client import HttpRequestMixin
 from bkflow.utils.crypt import BaseCrypt, CredentialCrypt
@@ -33,7 +33,12 @@ class TestExactMemberMatching:
 
     def test_space_superuser_exact_matching(self):
         space = Space.objects.create(name="exact-match-space", app_code="test")
-        SpaceConfig.objects.create(space_id=space.id, name=SuperusersConfig.name, json_value=["alice_admin"])
+        SpaceConfig.objects.create(
+            space_id=space.id,
+            name=SuperusersConfig.name,
+            value_type=SpaceConfigValueType.JSON.value,
+            json_value=["alice_admin"],
+        )
 
         assert SpaceConfig.objects.get_space_ids_of_superuser("alice") == []
         assert SpaceConfig.objects.get_space_ids_of_superuser("alice_admin") == [space.id]

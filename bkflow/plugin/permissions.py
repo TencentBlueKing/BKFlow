@@ -2,8 +2,6 @@ from rest_framework import permissions
 from rest_framework.exceptions import PermissionDenied
 
 from bkflow.permission.services import get_valid_token
-from bkflow.space.configs import SuperusersConfig
-from bkflow.space.models import SpaceConfig
 from bkflow.utils.permissions import SPACE_PERMISSION_DENIED_CODE, mark_permission_denied_code
 
 
@@ -46,8 +44,9 @@ class PluginSpaceSuperuserPermission(permissions.BasePermission):
         if not space_id:
             mark_permission_denied_code(request, self.FAIL_CODE)
             return False
-        space_superusers = SpaceConfig.get_config(space_id, SuperusersConfig.name)
-        is_space_superuser = request.user.username in space_superusers
+        from bkflow.space.tenant import is_effective_space_admin
+
+        is_space_superuser = is_effective_space_admin(request, space_id)
         setattr(request, "is_space_superuser", is_space_superuser)
         if not is_space_superuser:
             mark_permission_denied_code(request, self.FAIL_CODE)

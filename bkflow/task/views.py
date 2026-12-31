@@ -22,6 +22,7 @@ from functools import wraps
 from blueapps.account.decorators import login_exempt
 from django.conf import settings
 from django.db.models import Count, Subquery
+from django.http import JsonResponse
 from django.utils.decorators import method_decorator
 from django_filters import CharFilter, FilterSet
 from django_filters.rest_framework import DjangoFilterBackend
@@ -30,6 +31,7 @@ from rest_framework import mixins, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from bkflow.ai_decision.graph import OUTPUTS, ROUTES
 from bkflow.constants import (
@@ -88,6 +90,14 @@ from bkflow.utils.renderers import get_node_detail_renderer_classes
 from bkflow.utils.tenant import EngineTenantScopeMixin
 from bkflow.utils.trace import start_trace
 from bkflow.utils.views import SimpleGenericViewSet
+
+
+def _operation_result_payload(operation_result):
+    """仅内部传递业务错误码，成功及无码响应保持既有字段不变。"""
+    payload = dict(operation_result)
+    if payload.get("error_code") is None:
+        payload.pop("error_code", None)
+    return payload
 
 
 class TaskInstanceFilterSet(FilterSet):
@@ -167,6 +177,42 @@ def decision_outputs(info):
 
 
 @method_decorator(login_exempt, name="dispatch")
+class TaskAttributionView(APIView):
+    """仅向可信模块返回按空间或租户定位到的最小任务归属信息。
+
+    用于回调、按应用操作等只持有 task_id 的内部入口；不返回流程内容或用户数据。
+    """
+
+    permission_classes = [AppInternalPermission]
+
+    def get(self, request, *args, **kwargs):
+        task_id = request.query_params.get("task_id")
+        if not isinstance(task_id, str) or not task_id.isdigit():
+            return JsonResponse({"result": False, "data": None, "message": "task_id is invalid"}, status=400)
+
+        queryset = TaskInstance.objects.filter(id=int(task_id), is_deleted=False)
+        space_id = request.query_params.get("space_id")
+        tenant_id = request.query_params.get("tenant_id")
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            if not space_id and not tenant_id:
+                return JsonResponse(
+                    {"result": False, "data": None, "message": "无法唯一定位任务归属"}, status=403
+                )
+        if space_id is not None:
+            if not str(space_id).isdigit():
+                return JsonResponse({"result": False, "data": None, "message": "space_id is invalid"}, status=400)
+            queryset = queryset.filter(space_id=int(space_id))
+        if tenant_id is not None:
+            queryset = queryset.filter(tenant_id=tenant_id)
+
+        try:
+            attribution = queryset.values("id", "space_id", "tenant_id", "template_id").get()
+        except TaskInstance.DoesNotExist:
+            return JsonResponse({"result": False, "data": None, "message": "任务不存在或不属于当前范围"}, status=404)
+        return JsonResponse({"result": True, "data": attribution, "message": "success"})
+
+
+@method_decorator(login_exempt, name="dispatch")
 class TaskInstanceViewSet(
     EngineTenantScopeMixin,
     BKFLOWCommonMixin,
@@ -200,9 +246,11 @@ class TaskInstanceViewSet(
         return super().get_serializer_class()
 
     def _engine_config_space_id(self):
-        """返回内部调用空间；space_id=0/缺省表示平台级默认配置查询。"""
+        """返回内部调用空间；单租户下 space_id=0 表示平台级默认配置查询。"""
         space_id = self.request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
         if not space_id or space_id == "0":
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                raise PermissionDenied("模块调用缺少有效的空间 ID")
             return None
         if not str(space_id).isdigit():
             raise PermissionDenied("space_id is invalid")
@@ -272,6 +320,8 @@ class TaskInstanceViewSet(
 
         # 仅统计属于当前空间、且流程作用域匹配的任务，避免统计到其他空间或作用域的引用
         space_task_filter = {"space_id": space_id}
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            space_task_filter["tenant_id"] = self._internal_tenant_id(request)
         scope_applied = False
         if scope_type is not None and scope_value is not None:
             space_task_filter["scope_type"] = scope_type
@@ -301,13 +351,23 @@ class TaskInstanceViewSet(
         ser.is_valid(raise_exception=True)
         validated_params = ser.validated_data
         label_ids = validated_params["label_ids"]
-        TaskLabelRelation.objects.filter(label_id__in=label_ids).delete()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+            tenant_id = self._internal_tenant_id(request)
+            task_ids = TaskInstance.objects.filter(space_id=space_id, tenant_id=tenant_id).values("id")
+            TaskLabelRelation.objects.filter(label_id__in=label_ids, task_id__in=task_ids).delete()
+        else:
+            TaskLabelRelation.objects.filter(label_id__in=label_ids).delete()
         return Response({"label_ids": label_ids})
 
     @record_operation(RecordType.task.name, TaskOperationType.create.name, TaskOperationSource.api.name)
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            internal_tenant = self._internal_tenant_id(request)
+            if serializer.validated_data.get("tenant_id") != internal_tenant:
+                raise PermissionDenied("任务租户与内部调用租户不一致")
         label_ids = serializer.validated_data.pop("label_ids", [])
         instance = TaskInstance.objects.create_instance(**serializer.validated_data)
         TaskLabelRelation.objects.set_labels(instance.id, label_ids)
@@ -326,14 +386,21 @@ class TaskInstanceViewSet(
         serializer.is_valid(raise_exception=True)
         space_id = serializer.validated_data["space_id"]
         is_full = serializer.validated_data["is_full"]
+        scoped_tasks = TaskInstance.objects.filter(space_id=space_id, is_deleted=False)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            scoped_tasks = scoped_tasks.filter(tenant_id=self._internal_tenant_id(request))
         if is_full:
-            qs = TaskInstance.objects.filter(space_id=space_id, is_deleted=False)
+            qs = scoped_tasks
             if serializer.validated_data["is_mock"]:
                 qs = qs.filter(create_method="MOCK")
             qs.update(is_deleted=True)
         else:
             task_ids = serializer.validated_data["task_ids"]
-            TaskInstance.objects.filter(space_id=space_id, id__in=task_ids, is_deleted=False).update(is_deleted=True)
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                matched_ids = set(scoped_tasks.filter(id__in=task_ids).values_list("id", flat=True))
+                if matched_ids != set(task_ids):
+                    raise PermissionDenied("批量任务包含不属于当前租户或空间的任务")
+            scoped_tasks.filter(id__in=task_ids, is_deleted=False).update(is_deleted=True)
             TaskLabelRelation.objects.filter(task_id__in=task_ids).delete()
         return Response({"result": True, "data": None, "message": "success"})
 
@@ -359,22 +426,37 @@ class TaskInstanceViewSet(
                 raise ValidationError("task operation not found")
             data = request.data
             operator = data.pop("operator", request.user.username)
+            if operator == "system":
+                action_source = request.headers.get(settings.APP_INTERNAL_ACTION_SOURCE_HEADER_KEY)
+                if (
+                    action_source != "debug_stale_lock"
+                    or operation != "revoke"
+                    or task_instance.create_method != "DEBUG"
+                ):
+                    raise PermissionDenied("自动操作来源无效")
             operation_result = operation_method(operator=operator, **data)
 
-            if operation in ["pause", "resume", "revoke"]:
+            if operation_result.result and operation in OPERATE_EVENT_MAP:
                 interface_client = InterfaceModuleClient()
-                interface_client.broadcast_task_events(
-                    data={
-                        "space_id": task_instance.space_id,
-                        "event": OPERATE_EVENT_MAP[operation],
-                        "extra_info": {
+                event_data = {
+                    "space_id": task_instance.space_id,
+                    "event": OPERATE_EVENT_MAP[operation],
+                    "extra_info": {
+                        "task_id": task_instance.id,
+                        "operation": operation,
+                        "username": operator,
+                    },
+                }
+                if settings.ENABLE_MULTI_TENANT_MODE:
+                    event_data.update(
+                        {
+                            "tenant_id": task_instance.tenant_id,
+                            "template_id": task_instance.template_id,
                             "task_id": task_instance.id,
-                            "operation": operation,
-                            "username": request.user.username,
-                        },
-                    }
-                )
-            return Response(dict(operation_result))
+                        }
+                    )
+                interface_client.broadcast_task_events(data=event_data)
+            return Response(_operation_result_payload(operation_result))
 
     @swagger_auto_schema(methods=["post"], operation_description="节点操作", request_body=EmptyBodySerializer)
     @action(detail=True, methods=["post"], url_path="node_operate/(?P<node_id>\\w+)/(?P<operation>\\w+)")
@@ -419,8 +501,16 @@ class TaskInstanceViewSet(
                 raise ValidationError("node operation not found")
             data = request.data
             operator = data.pop("operator", request.user.username)
+            if operator == "system":
+                callback_data = data.get("data") if isinstance(data, dict) else None
+                if (
+                    operation != "callback"
+                    or not isinstance(callback_data, dict)
+                    or not callback_data.get("_callback_token")
+                ):
+                    raise PermissionDenied("自动操作来源无效")
             operation_result = operation_method(operator=operator, **data)
-            return Response(dict(operation_result))
+            return Response(_operation_result_payload(operation_result))
 
     @swagger_auto_schema(methods=["get"], operation_description="任务状态查询")
     @action(detail=True, methods=["get"], url_path="get_states")
@@ -433,7 +523,7 @@ class TaskInstanceViewSet(
             with_ex_data=str(request.query_params.get("with_ex_data", "")).lower() in truthy,
             include_schedule=str(request.query_params.get("include_schedule", "")).lower() in truthy,
         )
-        return Response(dict(states))
+        return Response(_operation_result_payload(states))
 
     @action(detail=False, methods=["get"], url_path="batch_get_task_states")
     def batch_get_task_states(self, request, *args, **kwargs):
@@ -447,6 +537,8 @@ class TaskInstanceViewSet(
             return Response({"result": False, "message": "无合法的任务ID", "data": {}}, status=400)
 
         tasks = TaskInstance.objects.filter(id__in=task_id_list, space_id=space_id)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            tasks = tasks.filter(tenant_id=self._internal_tenant_id(request))
         states_result = {}
         for task in tasks:
             task_operation = TaskOperation(task_instance=task, queue=settings.BKFLOW_MODULE.code)
@@ -463,7 +555,12 @@ class TaskInstanceViewSet(
         ser.is_valid(raise_exception=True)
         task_ids = ser.validated_data["task_ids"]
         space_id = ser.validated_data["space_id"]
-        task_instances = TaskInstance.objects.filter(id__in=task_ids, space_id=space_id)
+        scoped_tasks = TaskInstance.objects.filter(id__in=task_ids, space_id=space_id)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            scoped_tasks = scoped_tasks.filter(tenant_id=self._internal_tenant_id(request))
+            if scoped_tasks.count() != len(set(task_ids)):
+                raise PermissionDenied("批量任务包含不属于当前租户或空间的任务")
+        task_instances = scoped_tasks
         task_operations = [
             {"task_id": task_instance.id, "operation": TaskOperation(task_instance=task_instance).get_task_states()}
             for task_instance in task_instances
@@ -508,7 +605,7 @@ class TaskInstanceViewSet(
         task_instance = self.get_object()
         task_operation = TaskOperation(task_instance=task_instance, queue=settings.BKFLOW_MODULE.code)
         states = task_operation.render_current_constants()
-        return Response(dict(states))
+        return Response(_operation_result_payload(states))
 
     @action(detail=True, methods=["post"], url_path="render_context_with_node_outputs")
     @validate_task_info
@@ -519,7 +616,7 @@ class TaskInstanceViewSet(
         to_render_constants = request.data.get("to_render_constants", [])
         to_render_constants_dict = {item: item for item in to_render_constants}
         constants = task_operation.render_context_with_node_outputs(node_ids, to_render_constants_dict)
-        return Response(dict(constants))
+        return Response(_operation_result_payload(constants))
 
     @action(methods=["GET"], detail=False, url_path="list_children_taskflow")
     def list_children_taskflow(self, request, *args, **kwargs):
@@ -534,10 +631,19 @@ class TaskInstanceViewSet(
         children_task_ids = [info["task_id"] for info in children_task_info]
         if not children_task_ids:
             return Response({"tasks": [], "relations": {}}, status=status.HTTP_200_OK)
-        queryset = TaskInstance.objects.filter(
+        scoped_children = TaskInstance.objects.filter(
             id__in=children_task_ids, is_deleted=False, trigger_method=TaskTriggerMethod.subprocess.name
         )
-        queryset = self.filter_queryset(queryset)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            tenant_id = self._internal_tenant_id(request)
+            space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+            root_visible = TaskInstance.objects.filter(
+                id=root_task_id, tenant_id=tenant_id, space_id=space_id, is_deleted=False
+            ).exists()
+            if not root_visible:
+                return Response({"tasks": [], "relations": {}}, status=status.HTTP_200_OK)
+            scoped_children = scoped_children.filter(tenant_id=tenant_id, space_id=space_id)
+        queryset = self.filter_queryset(scoped_children)
         serializer = self.get_serializer(queryset, many=True)
         task_ids = [task["id"] for task in serializer.data]
         tasks_labels = TaskLabelRelation.objects.fetch_tasks_labels(task_ids)
@@ -566,6 +672,16 @@ class TaskInstanceViewSet(
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        visible_task_ids = set(task_ids)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            tenant_id = self._internal_tenant_id(request)
+            space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+            visible_task_ids = set(
+                TaskInstance.objects.filter(id__in=task_ids, tenant_id=tenant_id, space_id=space_id)
+                .values_list("id", flat=True)
+            )
+            if visible_task_ids != set(task_ids):
+                raise PermissionDenied("批量任务包含不属于当前租户或空间的任务")
         tasks_with_children = set(
             TaskFlowRelation.objects.filter(root_task_id__in=task_ids)
             .exclude(extra_info__trigger_method=TaskTriggerMethod.sub_canvas.name)
@@ -584,7 +700,10 @@ class TaskInstanceViewSet(
         task_id_list = task_ids.split(",")
         tasks = TaskInstance.objects.filter(
             id__in=task_id_list, space_id=space_id, is_deleted=False, is_expired=False
-        ).values("id", "execution_snapshot_id")
+        )
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            tasks = tasks.filter(tenant_id=self._internal_tenant_id(request))
+        tasks = tasks.values("id", "execution_snapshot_id")
         snapshot_ids = [task["execution_snapshot_id"] for task in tasks if task["execution_snapshot_id"]]
 
         snapshot_map = (
@@ -615,7 +734,10 @@ class TaskInstanceViewSet(
         space_id = ser.validated_data["space_id"]
         node_ids = ser.validated_data["node_ids"]
         try:
-            task_instance = TaskInstance.objects.get(id=task_id, space_id=space_id, is_deleted=False, is_expired=False)
+            task_filter = {"id": task_id, "space_id": space_id, "is_deleted": False, "is_expired": False}
+            if settings.ENABLE_MULTI_TENANT_MODE:
+                task_filter["tenant_id"] = self._internal_tenant_id(request)
+            task_instance = TaskInstance.objects.get(**task_filter)
         except TaskInstance.DoesNotExist:
             return Response({"result": False, "data": None, "message": "task not found"})
 
@@ -683,7 +805,7 @@ class TaskInstanceViewSet(
                 include_loop_outputs=query_ser.validated_data["include_loop_outputs"],
             )
             if not node_data_result.result:
-                return Response(dict(node_data_result))
+                return Response(_operation_result_payload(node_data_result))
             node_data = node_data_result.data
 
         node_detail_result = node_operation.get_node_detail(
@@ -692,11 +814,11 @@ class TaskInstanceViewSet(
             loop=query_ser.validated_data.get("loop"),
         )
         if not node_detail_result.result:
-            return Response(dict(node_detail_result))
+            return Response(_operation_result_payload(node_detail_result))
 
         node_detail_result.data.update(node_data)
 
-        return Response(dict(node_detail_result))
+        return Response(_operation_result_payload(node_detail_result))
 
     @swagger_auto_schema(methods=["get"], operation_description="任务节点执行日志", query_serializer=GetNodeLogDetailSerializer)
     @action(detail=True, methods=["get"], url_path="get_task_node_log/(?P<node_id>\\w+)/(?P<version>\\w+)")
@@ -884,6 +1006,13 @@ class PeriodicTaskViewSet(
     def create(self, request, *args, **kwargs):
         serializer = CreatePeriodicTaskSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            config = serializer.validated_data["config"]
+            space_id = request.headers.get(settings.APP_INTERNAL_SPACE_ID_HEADER_KEY)
+            if str(config.get("space_id")) != str(space_id):
+                raise PermissionDenied("周期任务空间与内部调用空间不一致")
+            if config.get("tenant_id") != self._internal_tenant_id(request):
+                raise PermissionDenied("周期任务租户与内部调用租户不一致")
         instance = PeriodicTask.objects.create_task(**serializer.validated_data)
         return Response(instance, status=status.HTTP_201_CREATED)
 
@@ -906,6 +1035,11 @@ class PeriodicTaskViewSet(
         serializer = BatchDeletePeriodicTaskSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         trigger_ids = serializer.validated_data["trigger_ids"]
-        for instance in self.get_queryset().filter(trigger_id__in=trigger_ids).select_related("celery_task"):
+        queryset = self.get_queryset()
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            matched_ids = set(queryset.filter(trigger_id__in=trigger_ids).values_list("trigger_id", flat=True))
+            if matched_ids != set(trigger_ids):
+                raise PermissionDenied("批量周期任务包含不属于当前租户或空间的任务")
+        for instance in queryset.filter(trigger_id__in=trigger_ids).select_related("celery_task"):
             instance.delete()
         return Response(status=status.HTTP_200_OK)

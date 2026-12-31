@@ -27,6 +27,7 @@ from django.views.decorators.http import require_POST
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.task import BatchTaskSerializer
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, trace_view
 
 
@@ -35,8 +36,8 @@ from bkflow.utils.trace import CallFrom, trace_view
 @require_POST
 @apigw_require
 @trace_view(attr_keys=["space_id"], call_from=CallFrom.APIGW.value)
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def delete_task(request, space_id):
     """删除任务"""
     data = json.loads(request.body)
@@ -51,7 +52,7 @@ def delete_task(request, space_id):
     if ser.validated_data["is_full"]:
         data["is_mock"] = ser.validated_data["is_mock"]
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     result = client.batch_delete_tasks(data)
 
     return result

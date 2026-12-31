@@ -21,6 +21,7 @@ import datetime
 import logging
 from copy import deepcopy
 
+from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -59,6 +60,7 @@ class TemplateManager(models.Manager):
         copy_subprocess=False,
         version=None,
         is_draft=True,
+        tenant_id=None,
         created_template_ids=None,
     ):
         """
@@ -70,11 +72,25 @@ class TemplateManager(models.Manager):
             本模块不依赖 bkflow.plugin_catalog，保持依赖方向单一（plugin_catalog -> template），
             避免 template <-> plugin_catalog 的循环导入。
         """
+        from bkflow.template.tenant import (
+            get_template_read_pipeline_tree,
+            is_template_readable,
+        )
+
         template = self.get(id=template_id, space_id=space_id)
+        if tenant_id and settings.ENABLE_MULTI_TENANT_MODE and not is_template_readable(template, tenant_id):
+            raise ValidationError("源模板不存在或不属于当前可达范围")
         # 复制逻辑 snapshot 需要深拷贝
-        template_pipeline_tree = template.get_pipeline_tree_by_version(version)
+        if tenant_id and settings.ENABLE_MULTI_TENANT_MODE:
+            template_pipeline_tree = get_template_read_pipeline_tree(template, tenant_id, version)
+        else:
+            template_pipeline_tree = template.get_pipeline_tree_by_version(version)
         if not template_pipeline_tree or "activities" not in template_pipeline_tree:
             raise ValidationError("该模板暂无流程数据，无法复制")
+        if tenant_id and settings.ENABLE_MULTI_TENANT_MODE:
+            from bkflow.template.tenant import validate_template_references
+
+            validate_template_references(space_id, template_pipeline_tree, tenant_id=tenant_id)
 
         # 校验流程树中的网关表达式语言是否与空间配置一致
         space_gateway_expression = SpaceConfig.get_config(space_id, GatewayExpressionConfig.name)
@@ -89,6 +105,7 @@ class TemplateManager(models.Manager):
                         copy_subprocess=True,
                         version=node["version"],
                         is_draft=False,
+                        tenant_id=tenant_id,
                         created_template_ids=created_template_ids,
                     )
                     node["template_id"] = new_sub_template.id
@@ -122,6 +139,8 @@ class TemplateManager(models.Manager):
             template.snapshot_id = copyed_snapshot.id
             template.updated_by = operator
             template.creator = operator
+            if tenant_id is not None:
+                template.tenant_id = tenant_id
             template.save()
             copyed_snapshot.template_id = template.id
             copyed_snapshot.save(update_fields=["template_id"])
@@ -143,6 +162,7 @@ class Template(CommonModel):
 
     id = models.BigAutoField(_("模版ID"), primary_key=True)
     space_id = models.IntegerField(_("空间ID"))
+    tenant_id = models.CharField(_("租户ID"), max_length=32, null=True, blank=False)
     snapshot_id = models.BigIntegerField(_("模板对应的数据ID"))
     name = models.CharField(_("模版名称"), max_length=128)
     desc = models.CharField(_("描述"), max_length=256, null=True, blank=True)
@@ -160,6 +180,9 @@ class Template(CommonModel):
         verbose_name = _("流程模板")
         verbose_name_plural = _("流程模板信息表")
         index_together = ["space_id", "scope_type", "scope_value"]
+        indexes = [
+            models.Index(fields=["space_id", "tenant_id", "is_deleted", "id"], name="tmpl_sp_tid_del_id_idx"),
+        ]
 
     def to_json(self, with_pipeline_tree=True):
         result = {
@@ -180,6 +203,8 @@ class Template(CommonModel):
             "update_at": self.update_at,
             "updated_by": self.updated_by,
         }
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            result["tenant_id"] = self.tenant_id
         if with_pipeline_tree:
             result["pipeline_tree"] = self.pipeline_tree
         return result
@@ -213,7 +238,9 @@ class Template(CommonModel):
         from bkflow.template.tenant import validate_template_references
 
         pipeline_tree = self.snapshot.data
-        validate_template_references(self.space_id, pipeline_tree, allow_deleted=allow_deleted)
+        validate_template_references(
+            self.space_id, pipeline_tree, tenant_id=self.tenant_id, allow_deleted=allow_deleted
+        )
         return pipeline_tree
 
     def build_callback_data(self, operate_type):
@@ -248,7 +275,7 @@ class Template(CommonModel):
             raise ValidationError(f"Template snapshot with version {version} not found for template {self.id}")
         from bkflow.template.tenant import validate_template_references
 
-        validate_template_references(self.space_id, snapshot.data)
+        validate_template_references(self.space_id, snapshot.data, tenant_id=self.tenant_id)
         return snapshot.data
 
     @property
@@ -602,6 +629,27 @@ class TemplateMockScheme(models.Model):
         index_together = ["space_id", "template_id"]
 
 
+def _template_tenant_id(template):
+    """周期配置沿用模板固化的归属，禁止从空间重新推导。"""
+    tenant_id = getattr(template, "tenant_id", None)
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        if not tenant_id:
+            raise ValidationError("模板缺少租户归属，请先完成存量数据回填")
+        return tenant_id
+    return tenant_id or "default"
+
+
+def _space_or_template_tenant_id(space_id, template_id=None):
+    if not settings.ENABLE_MULTI_TENANT_MODE:
+        return None
+    if template_id is not None:
+        template = Template.objects.filter(id=template_id).only("tenant_id").first()
+        if template and template.tenant_id:
+            return template.tenant_id
+    space = Space.objects.filter(id=space_id).first()
+    return space.tenant_id if space else None
+
+
 class BaseTriggerHandler:
     """触发器操作基类"""
 
@@ -620,7 +668,7 @@ class PeriodicTriggerHandler(BaseTriggerHandler):
         return {"timezone": config["timezone"]} if config.get("timezone") else {}
 
     def create(self, trigger, template):
-        client = TaskComponentClient(space_id=trigger.space_id)
+        client = TaskComponentClient(space_id=trigger.space_id, tenant_id=_template_tenant_id(template))
         data = {
             "name": template.name,
             "trigger_id": trigger.id,
@@ -631,7 +679,7 @@ class PeriodicTriggerHandler(BaseTriggerHandler):
                 "constants": trigger.config.get("constants"),
                 "scope_type": template.scope_type,
                 "scope_value": template.scope_value,
-                "tenant_id": Space.objects.get(id=template.space_id).tenant_id,
+                "tenant_id": _template_tenant_id(template),
             },
             "creator": template.creator,
             "extra_info": {"notify_config": template.notify_config},
@@ -641,7 +689,7 @@ class PeriodicTriggerHandler(BaseTriggerHandler):
             raise APIResponseError(f"create periodic_task error: {result.get('message')}")
 
     def update(self, trigger, data, template):
-        client = TaskComponentClient(space_id=trigger.space_id)
+        client = TaskComponentClient(space_id=trigger.space_id, tenant_id=_template_tenant_id(template))
         update_data = {
             "name": template.name,
             "trigger_id": trigger.id,
@@ -651,7 +699,7 @@ class PeriodicTriggerHandler(BaseTriggerHandler):
                 "constants": data["config"].get("constants"),
                 "scope_type": template.scope_type,
                 "scope_value": template.scope_value,
-                "tenant_id": Space.objects.get(id=template.space_id).tenant_id,
+                "tenant_id": _template_tenant_id(template),
             },
             "extra_info": {"notify_config": template.notify_config},
             "is_enabled": trigger.is_enabled,
@@ -702,18 +750,28 @@ class TriggerManager(models.Manager):
             handler.update(trigger, data, template)
         return trigger
 
-    def batch_delete_by_ids(self, space_id, trigger_ids, is_full=False):
-        if is_full:
-            trigger_ids = list(self.filter(space_id=space_id).values_list("id", flat=True))
-        else:
-            trigger_ids = list(trigger_ids)
+    def batch_delete_by_ids(self, space_id, trigger_ids, is_full=False, tenant_id=None):
+        queryset = self.filter(space_id=space_id)
+        if not is_full:
+            queryset = queryset.filter(id__in=trigger_ids)
+        if settings.ENABLE_MULTI_TENANT_MODE:
+            if not tenant_id:
+                raise ValidationError("批量删除触发器需要明确租户")
+            # 模板可能已在同一事务中软删除，仍须核实空间与归属。
+            templates = Template._base_manager.filter(space_id=space_id)
+            space = Space.objects.get(pk=space_id, is_deleted=False)
+            owned = models.Q(tenant_id=tenant_id)
+            if space.tenant_mode != "global" and space.tenant_id == tenant_id:
+                owned |= models.Q(tenant_id__isnull=True)
+            queryset = queryset.filter(template_id__in=templates.filter(owned).values("id"))
+        trigger_ids = list(queryset.values_list("id", flat=True))
         if not trigger_ids:
             return
-        client = TaskComponentClient(space_id=space_id)
+        client = TaskComponentClient(space_id=space_id, tenant_id=tenant_id)
         result = client.batch_delete_periodic_task(data={"trigger_ids": trigger_ids})
         if not result.get("result"):
             raise APIResponseError(f"delete periodic_task error: {result.get('message')}")
-        self.filter(id__in=trigger_ids).delete()
+        queryset.filter(id__in=trigger_ids).delete()
 
     def _get_handler(self, trigger_type):
         handlers = {
@@ -775,7 +833,9 @@ class TriggerManager(models.Manager):
 
         # 批量删除触发器以及其对应的周期任务
         if to_delete_trigger_ids:
-            self.batch_delete_by_ids(template.space_id, to_delete_trigger_ids)
+            self.batch_delete_by_ids(
+                template.space_id, to_delete_trigger_ids, tenant_id=_template_tenant_id(template)
+            )
 
 
 class Trigger(CommonModel):

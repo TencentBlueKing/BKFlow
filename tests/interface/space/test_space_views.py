@@ -6,6 +6,8 @@ from unittest import mock
 
 import pytest
 from blueapps.account.models import User
+from django.conf import settings
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, force_authenticate
 from webhook.base_models import Scope
@@ -14,6 +16,7 @@ from bkflow.constants import WebhookScopeType
 from bkflow.plugin.models import OpenPluginCatalogIndex, SpaceOpenPluginAvailability
 from bkflow.space.configs import (
     ApiGatewayCredentialConfig,
+    FlowVersioning,
     SuperusersConfig,
     UniformApiConfig,
 )
@@ -275,6 +278,47 @@ class TestSpaceInternalViewSet:
         assert calls[1].kwargs["sender"] == "task_created"
         assert calls[1].kwargs["scopes"] == [Scope(type=WebhookScopeType.TEMPLATE.value, code="1")]
         assert calls[1].kwargs["extra_info"]["delivery_id"] == 123
+
+    @mock.patch("bkflow.space.views.event_broadcast_signal")
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_broadcast_task_events_requires_trusted_tenant(self, mock_signal):
+        """多租户下缺少可信租户归属的事件广播必须拒绝。"""
+        view = SpaceInternalViewSet.as_view({"post": "broadcast_task_events"})
+        data = {
+            "space_id": self.space.id,
+            "template_id": 1,
+            "task_id": 123,
+            "event": "task_paused",
+            "extra_info": {},
+        }
+        request = self.factory.post("/spaces/broadcast_task_events/", data, format="json")
+        force_authenticate(request, user=self.user)
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
+        response = view(request)
+        assert response.data["result"] is False
+        assert "事件缺少可信租户归属" in str(response.data)
+        assert mock_signal.send.call_count == 0
+
+    @mock.patch("bkflow.space.views.event_broadcast_signal")
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True)
+    def test_broadcast_task_events_rejects_cross_tenant(self, mock_signal):
+        """single 空间拒绝与空间归属不一致的租户事件。"""
+        space = Space.objects.create(name="single-scoped", app_code="test_app", tenant_mode="single", tenant_id="a")
+        view = SpaceInternalViewSet.as_view({"post": "broadcast_task_events"})
+        data = {
+            "space_id": space.id,
+            "template_id": 1,
+            "event": "task_paused",
+            "tenant_id": "b",
+            "extra_info": {},
+        }
+        request = self.factory.post("/spaces/broadcast_task_events/", data, format="json")
+        force_authenticate(request, user=self.user)
+        request.app_internal_token = settings.APP_INTERNAL_TOKEN
+        response = view(request)
+        assert response.data["result"] is False
+        assert "事件租户与空间归属不一致" in str(response.data)
+        assert mock_signal.send.call_count == 0
 
     def test_get_credential_config(self):
         """Test get_credential_config with existing and non-existing credentials"""
@@ -1901,3 +1945,51 @@ class TestSpaceOpenPluginAdminActions:
         }
         assert availability_map["open_plugin_001"] is False
         assert availability_map["open_plugin_002"] is False
+
+
+@pytest.mark.django_db
+class TestSpaceCreateViaWeb:
+    def setup_method(self):
+        self.factory = APIRequestFactory()
+        self.superuser, _ = User.objects.get_or_create(
+            username="quota_admin", defaults={"is_superuser": True, "is_staff": True}
+        )
+
+    def test_web_create_writes_server_side_fields(self):
+        """Web 创建由服务端写入来源、创建人、模式与默认配置。"""
+        view = SpaceViewSet.as_view({"post": "create"})
+        data = {"name": "web_create_fields", "app_code": "web_fields_app", "platform_url": "http://example.com"}
+        request = self.factory.post("/spaces/", data, format="json")
+        force_authenticate(request, user=self.superuser)
+
+        response = view(request)
+
+        assert response.status_code == status.HTTP_201_CREATED
+        space = Space.objects.get(name="web_create_fields")
+        assert space.create_type == SpaceCreateType.WEB.value
+        assert space.creator == self.superuser.username
+        assert space.updated_by == self.superuser.username
+        assert space.tenant_mode == "single"
+        assert SpaceConfig.get_config(space.id, SuperusersConfig.name) == [self.superuser.username]
+        assert SpaceConfig.get_config(space.id, FlowVersioning.name) == "true"
+
+    def test_web_create_rejects_when_quota_reached(self, monkeypatch):
+        """Web 创建同样在达到上限时拒绝，且不写入空间与默认配置。"""
+        from bkflow.space.models import SpaceManager
+
+        monkeypatch.setattr(SpaceManager, "MAX_SPACE_NUM_PER_APP", 1)
+        app_code = "web_quota_app"
+        Space.objects.create(name="web_quota_first", app_code=app_code, platform_url="http://example.com")
+        space_count = Space.objects.count()
+        config_count = SpaceConfig.objects.count()
+        view = SpaceViewSet.as_view({"post": "create"})
+        data = {"name": "web_quota_second", "app_code": app_code, "platform_url": "http://example.com"}
+        request = self.factory.post("/spaces/", data, format="json")
+        force_authenticate(request, user=self.superuser)
+
+        response = view(request)
+
+        assert response.status_code != status.HTTP_201_CREATED
+        assert Space.objects.count() == space_count
+        assert SpaceConfig.objects.count() == config_count
+        assert not Space.objects.filter(name="web_quota_second").exists()

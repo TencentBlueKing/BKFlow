@@ -24,14 +24,15 @@ from django.views.decorators.http import require_GET
 from bkflow.apigw.decorators import check_jwt_and_space, return_json_response
 from bkflow.apigw.serializers.task import GetTaskNodeDetailSerializer
 from bkflow.contrib.api.collections.task import TaskComponentClient
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 
 @login_exempt
 @csrf_exempt
 @require_GET
 @apigw_require
-@check_jwt_and_space
 @return_json_response
+@check_jwt_and_space
 def get_task_node_detail(request, space_id, task_id, node_id):
     ser = GetTaskNodeDetailSerializer(data=request.GET)
     ser.is_valid(raise_exception=True)
@@ -39,7 +40,7 @@ def get_task_node_detail(request, space_id, task_id, node_id):
     data = dict(ser.data)
     include_snapshot_config = data.pop("include_snapshot_config", False)
 
-    client = TaskComponentClient(space_id=space_id)
+    client = TaskComponentClient(space_id=space_id, tenant_id=resolve_internal_tenant_id(request))
     result = client.get_task_node_detail(task_id, node_id, data=data)
 
     if include_snapshot_config and result.get("result"):

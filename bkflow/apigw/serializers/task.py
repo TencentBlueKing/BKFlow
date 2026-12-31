@@ -21,6 +21,7 @@ import base64
 import binascii
 import json
 
+from django.conf import settings
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from pipeline.exceptions import PipelineException
@@ -42,6 +43,13 @@ def _validate_task_label_ids(label_ids, space_id):
 
     if not Label.objects.check_label_ids(label_ids):
         raise serializers.ValidationError(_("标签不存在，请检查 label_ids"))
+
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        invalid_space_labels = Label.objects.filter(id__in=label_ids).exclude(
+            Q(space_id=-1) | Q(space_id=int(space_id))
+        )
+        if invalid_space_labels.exists():
+            raise serializers.ValidationError(_("标签不存在或不属于当前空间"))
 
     invalid_scope_label_ids = list(
         Label.objects.filter(id__in=label_ids)
@@ -246,6 +254,29 @@ class OperateTaskSerializer(serializers.Serializer):
 
 class OperateTaskNodeSerializer(serializers.Serializer):
     operator = serializers.CharField(help_text=_("操作人"), max_length=USER_NAME_MAX_LENGTH, required=True)
+
+
+class StrictStringField(serializers.CharField):
+    default_error_messages = {"invalid_type": _("必须是字符串类型")}
+
+    def to_internal_value(self, data):
+        if not isinstance(data, str):
+            self.fail("invalid_type")
+        return super().to_internal_value(data)
+
+
+class SkipExgOperationSerializer(serializers.Serializer):
+    flow_id = StrictStringField(help_text=_("跳过的互斥网关连线 ID"), required=True)
+
+
+class SkipCpgOperationSerializer(serializers.Serializer):
+    flow_ids = serializers.ListField(
+        help_text=_("跳过的并行网关连线 ID 列表"),
+        child=StrictStringField(),
+        required=True,
+        allow_empty=False,
+    )
+    converge_gateway_id = StrictStringField(help_text=_("汇聚网关节点 ID"), required=True)
 
 
 class OpenPluginCallbackSerializer(serializers.Serializer):

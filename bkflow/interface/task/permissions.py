@@ -21,6 +21,7 @@ import logging
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.permission.permissions import BaseMockTokenPermission, BaseTokenPermission
 from bkflow.permission.services import get_valid_token
+from bkflow.utils.tenant import resolve_internal_tenant_id
 
 logger = logging.getLogger("root")
 
@@ -76,6 +77,7 @@ class ScopePermission(BaseTokenPermission):
             request.token,
             request=request,
             target_resource_type="TASK",
+            for_task_operation=view.action in view.OPERATE_ABOVE_ACTIONS,
         )
         if view.action in view.MOCK_ABOVE_ACTIONS:
             return has_mock_permission
@@ -116,13 +118,16 @@ class TaskMockTokenPermission(BaseMockTokenPermission):
         if get_valid_token(request.token, request.user.username, space_id, request) is None:
             return False
         try:
-            client = TaskComponentClient(space_id=space_id, from_superuser=request.user.is_superuser)
+            client = TaskComponentClient(
+                space_id=space_id,
+                from_superuser=request.user.is_superuser,
+                tenant_id=resolve_internal_tenant_id(request),
+            )
             result = client.get_task_detail(task_id)
         except Exception:
             logger.warning("[TaskMockTokenPermission] get_task_detail failed, task_id=%s", task_id)
             return False
         if not result.get("result") or result.get("data", {}).get("create_method") != "MOCK":
-            logger.error(f"[TaskMockTokenPermission] get_task_detail failed: {result}")
             return False
         template_id = result["data"].get("template_id")
         return self.has_mock_permission(

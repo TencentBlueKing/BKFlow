@@ -1,8 +1,14 @@
 ### 租户访问约束
 
-开启多租户时，全租户应用必须通过 `X-Bk-Tenant-Id` 指定本次请求租户；单租户应用可省略该头，使用 JWT 中已认证的应用租户，显式传入时必须一致。本次请求租户必须与资源所属空间租户一致；同一个全租户应用应在各租户分别创建空间。原有应用与空间/模板绑定仍需满足。若 JWT 包含已认证用户，其租户也必须一致。缺少或不匹配时拒绝请求。
+开启多租户时，全租户应用须用 `X-Bk-Tenant-Id` 选择请求租户。单租户应用默认使用已认证的应用租户，显式传入时须与其一致。已认证用户须属于请求租户。
 
-应用态接口不要求额外用户身份。SDK 用户态接口仍要求已认证用户，平台管理员和空间管理员同样不能跨租户。关闭多租户模式时保持单租户行为。
+访问 `single` 空间时，请求租户须与空间归属一致。访问 `global` 空间时，须使用绑定的全租户应用。空间归属 `system`，资源按请求租户和已有授权隔离，空间及模板绑定仍须匹配。
+
+global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。
+
+global 空间非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400，不下发执行指令；skip_exg 必须提供 `flow_id`，skip_cpg 必须提供 `flow_ids` 和 `converge_gateway_id`，缺参返回业务码 400 且不下发。出线 ID 必须是字符串并属于当前节点，`skip_cpg` 的 `converge_gateway_id` 必须与当前节点配置的汇聚网关一致，否则返回业务码 400。任务或节点状态、类型不允许该操作时返回脱敏业务错误（业务码 400、`data=null`），不暴露内部引擎信息。
+
+应用、请求租户或所需的用户身份校验失败时返回 HTTP 403。
 
 ### 资源描述
 
@@ -27,6 +33,8 @@
 | retry       | inputs  | json        | 重试节点输入   | {"param1": "value1"}    |
 | callback    | data    | json/string | 回调数据     | "this is callback data" |
 | forced_fail | ex_data | str         | 强制失败报错信息 | "forced fail by xxx"    |
+| skip_exg    | flow_id | string      | 跳过的互斥网关连线 ID | {"flow_id": "flow_123"} |
+| skip_cpg    | flow_ids、converge_gateway_id | list[string]、string | 跳过的并行网关连线 ID 列表、汇聚网关节点 ID | {"flow_ids": ["flow_1", "flow_2"], "converge_gateway_id": "gw_123"} |
 
 ### 特殊参数说明
 
@@ -63,7 +71,7 @@ Header 示例：
 
 | 字段        | 类型     | 必选 | 描述                                       |
 |-----------|--------|----|------------------------------------------|
-| operation | string | 是  | 操作，支持 retry, skip, callback, forced_fail |
+| operation | string | 是  | 操作，支持 retry, skip, callback, forced_fail, skip_exg, skip_cpg |
 
 ### 请求参数示例
 ```json
