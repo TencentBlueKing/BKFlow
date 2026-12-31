@@ -26,7 +26,6 @@ from django.db import transaction
 from django.utils import timezone
 
 from bkflow.exceptions import APIRequestError, APIResponseError
-from bkflow.plugin.models import SpaceOpenPluginAvailability
 from bkflow.plugin_catalog.cache import FILTER_OPTIONS_CACHE
 from bkflow.plugin_catalog.constants import (
     SYNC_METADATA_FIELD_LABELS,
@@ -351,22 +350,12 @@ class PluginSyncService:
                 continue
 
             plugins = plugins_by_source.get(source_key, {})
-            # 首次按 api_key 同步的适配分支：老链路多个 api_key 共用老 source_key（如 "sops"），
-            # 初始化按老 source_key 落库，首轮按 api_key 同步时身份对不上会走待审核。
-            # 仅该来源首轮（SourceSyncState 尚无成功同步时间）查一次存量开关表做状态继承，
-            # 其余轮次与其它来源不查、不改原有逻辑。
-            legacy_enabled_map = (
-                cls._load_legacy_api_enabled_map(space_id)
-                if cls._is_first_api_sync(space_id, source_key)
-                else None
-            )
             stat = cls._sync_plugin_type(
                 space_id=space_id,
                 plugin_type=PluginType.API,
                 source_key=source_key,
                 plugins=plugins,
                 ai_collector=ai_collector,
-                legacy_enabled_map=legacy_enabled_map,
             )
             total_created += stat["created"]
             total_invalidated += stat["invalidated"]
@@ -413,40 +402,13 @@ class PluginSyncService:
         return invalidated
 
     @classmethod
-    def _is_first_api_sync(cls, space_id, source_key):
-        """判断某 API 来源是否首次同步（尚无成功同步记录）。
-
-        `_collect_api_sources` 在拉取前已通过 `begin_collect` 建好 `SourceSyncState`
-        并把 `collect_generation` +1，因此首轮到此处时记录已存在、代次为 1，
-        而 `last_synced_at` 仍为 None（仅采集成功后 `mark_success` 会写入）。
-        用 `last_synced_at is None` 判定，可覆盖首轮采集失败后快速重试的场景。
-        """
-        state = SourceSyncState.objects.filter(space_id=space_id, source_key=source_key).first()
-        return state is None or state.last_synced_at is None
-
-    @classmethod
-    def _load_legacy_api_enabled_map(cls, space_id):
-        """读取存量开关表 `SpaceOpenPluginAvailability` 的 `{plugin_id: enabled}`。
-
-        仅在 API 来源首轮同步时调用一次，用于把迁移前的启用状态继承到按 api_key
-        """
-        return {
-            item.plugin_id: item.enabled
-            for item in SpaceOpenPluginAvailability.objects.filter(space_id=space_id).only(
-                "plugin_id", "enabled"
-            )
-        }
-
-    @classmethod
-    def _sync_plugin_type(cls, space_id, plugin_type, source_key, plugins, ai_collector=None, legacy_enabled_map=None):
+    def _sync_plugin_type(cls, space_id, plugin_type, source_key, plugins, ai_collector=None):
         """
         同步单一来源类型的插件目录条目。
 
         :param plugins: `{plugin_code: (name, desc)}` 或 `{plugin_code: (name, desc, version_info)}`
         :param ai_collector: 可选的收集器（`{scope: [plugin_key, ...]}`），用于把本次新发现、
             且策略判定为「AI 自动决定分类」的插件收集起来，由调用方统一投递 AI 分类任务。
-        :param legacy_enabled_map: `{plugin_id: enabled}`，仅 API 类型使用；新建条目命中时
-            继承存量启用状态，不走准入策略的待审核。
         """
         existing = {
             entry.plugin_code: entry
@@ -472,7 +434,6 @@ class PluginSyncService:
                 now,
                 metadata.get(code, ("", "")),
                 ai_collector=ai_collector,
-                legacy_enabled=legacy_enabled_map.get(code) if legacy_enabled_map else None,
             )
             created += 1
 
@@ -566,28 +527,16 @@ class PluginSyncService:
     @classmethod
     def _create_entry(
         cls, space_id, plugin_type, source_key, plugin_code, now, metadata=("", ""), ai_collector=None,
-        legacy_enabled=None,
     ):
         """新建一条目录条目。
         1.需要ai判定目录，先落待审核，后面统一让ai进行分类
         2.`metadata` 为 `(name, desc)` 或 `(name, desc, version_info)`；版本信息对 API 来源
           （V4 给完整版本集合，V2/V3 归一成"仅当前版本"）与内置组件（全部版本）有意义，
           蓝鲸标准插件没有本地版本模型，保持留空。
-        3.`legacy_enabled` 不为 None 时（仅 API 存量继承场景），直接沿用旧开关的启用状态，
-          跳过准入策略，避免迁移前已启用插件首轮同步变成待审核。
         """
-        deciding = legacy_enabled is None
-        decision = (
-            AdmissionStrategyService.decide(space_id=space_id, plugin_type=plugin_type, source_key=source_key)
-            if deciding
-            else None
-        )
-        status = (
-            decision.status
-            if deciding
-            else (PluginCatalogStatus.ENABLE if legacy_enabled else PluginCatalogStatus.DISABLED)
-        )
-        directory_id = decision.directory_id if deciding else None
+        decision = AdmissionStrategyService.decide(space_id=space_id, plugin_type=plugin_type, source_key=source_key)
+        status = decision.status
+        directory_id = decision.directory_id
         plugin_name, plugin_desc = metadata[0], metadata[1]
         version_info = metadata[2] if len(metadata) > 2 else None
         entry = SpacePluginCatalogEntry.objects.create(
@@ -606,7 +555,7 @@ class PluginSyncService:
             last_synced_at=now,
             updated_by=SYSTEM_OPERATOR,
         )
-        if deciding and decision.need_ai and ai_collector is not None:
+        if decision.need_ai and ai_collector is not None:
             plugin_key = f"{entry.plugin_type}:{entry.source_key}:{entry.plugin_code}"
             ai_collector.setdefault(decision.ai_scope or "increment", []).append(plugin_key)
         return entry

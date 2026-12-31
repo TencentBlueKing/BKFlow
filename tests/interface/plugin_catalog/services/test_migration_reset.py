@@ -241,7 +241,7 @@ class TestSyncTasksRequireMigrationReady:
 
 @pytest.mark.django_db
 class TestInitializeApiSeed:
-    """初始化纳入 API 插件开关，避免原已启用插件迁移后消失或进入待审核。"""
+    """`_seed_api` 读取老开关表；初始化已不再调用它，API 插件统一交给定时同步发现。"""
 
     def test_seed_api_translates_availability_switches(self):
         SpaceOpenPluginAvailability.objects.create(
@@ -271,7 +271,8 @@ class TestInitializeApiSeed:
         assert enabled["plugin_desc"] == "描述"
         assert enabled["source_key"] == "sops"
 
-    def test_initialize_space_includes_api_seed_in_preview(self):
+    def test_initialize_space_does_not_seed_api_plugins(self):
+        """API 插件不再纳入初始化播种，统一由定时同步按 api_key 发现。"""
         SpaceOpenPluginAvailability.objects.create(
             space_id=SPACE_ID, source_key="sops", plugin_id="api1", enabled=True
         )
@@ -281,8 +282,8 @@ class TestInitializeApiSeed:
             result = PluginMigrationService.initialize_space(SPACE_ID, dry_run=True)
 
         assert result["dry_run"] is True
-        assert result["preview"]["by_type"][PluginType.API] == 1
-        assert result["preview"]["enable"] == 1
+        assert result["preview"]["by_type"][PluginType.API] == 0
+        assert result["preview"]["enable"] == 0
 
 
 @pytest.mark.django_db

@@ -48,6 +48,12 @@ from bkflow.plugin.serializers.comonent import (
 from bkflow.plugin.serializers.plugin_detail import PluginDetailRequestSerializer
 from bkflow.plugin.services.plugin_detail import PluginDetailService
 from bkflow.plugin.space_plugin_config_parser import SpacePluginConfigParser
+from bkflow.plugin_catalog.models import (
+    PluginCatalogStatus,
+    PluginType as CatalogPluginType,
+    SpacePluginCatalogEntry,
+)
+from bkflow.plugin_catalog.services.migration_service import PluginMigrationService
 from bkflow.space.configs import SpacePluginConfig
 from bkflow.space.models import SpaceConfig
 from bkflow.space.tenant import TenantScopeMixin
@@ -117,6 +123,18 @@ class ComponentModelSetViewSet(TenantScopeMixin, BKFLOWCommonMixin, ReadOnlyView
         space_plugins = set(settings.SPACE_PLUGIN_LIST) - set(system_allow_list)
         if space_plugins:
             queryset = queryset.exclude(code__in=list(space_plugins))
+
+        if PluginMigrationService.is_ready(space_id):
+            # 已迁移空间：内置插件可见性统一由插件目录 status 决定，
+            # 与 PluginSchemaService.list_plugins / PluginCanvasService.list_pickable_plugins 保持一致，
+            # 不再套用旧的 SpacePluginConfig 黑白名单，也不允许 skip_space_config 绕过目录状态。
+            enabled_builtin_codes = SpacePluginCatalogEntry.objects.filter(
+                space_id=space_id,
+                plugin_type=CatalogPluginType.BUILTIN,
+                status=PluginCatalogStatus.ENABLE,
+                is_deleted=False,
+            ).values_list("plugin_code", flat=True)
+            return queryset.filter(code__in=enabled_builtin_codes)
 
         if validated.get("skip_space_config", False):
             # skip_space_config 仅允许系统管理员或空间管理员使用，防止普通 Token 绕过插件过滤

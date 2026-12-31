@@ -218,7 +218,10 @@ class PluginMigrationService:
 
         builtin_seed = cls._seed_builtin(space_id)
         bk_plugin_seed = cls._seed_bk_plugin(space_id)
-        api_seed = cls._seed_api(space_id)
+        # API 插件不再从老开关表（SpaceOpenPluginAvailability）播种初始化条目，
+        # 统一交给定时同步按 api_key 发现并走准入策略，再由人工判断启用。
+        # api_seed = cls._seed_api(space_id)
+        api_seed = []
         seeds = builtin_seed + bk_plugin_seed + api_seed
 
         # 存量流程的插件引用同样属于初始化范围：目录条目 + 统一引用一起提交，
