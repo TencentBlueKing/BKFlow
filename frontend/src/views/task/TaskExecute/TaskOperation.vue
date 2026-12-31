@@ -93,13 +93,19 @@
     </div>
     <bk-sideslider
       :is-show.sync="isNodeInfoPanelShow"
-      :width="960"
+      :width="drawerWidth"
       :quick-close="true"
       :before-close="onBeforeClose"
       @hidden="onHiddenSideslider">
       <div slot="header">
         <div class="header">
           <span>{{ sideSliderTitle }}</span>
+          <bk-button
+            v-if="decisionDrawer"
+            text
+            @click="showDecisionTree = !showDecisionTree">
+            {{ showDecisionTree ? $t('收起节点导航') : $t('节点导航') }}
+          </bk-button>
         </div>
       </div>
       <div
@@ -122,6 +128,7 @@
         <ExecuteInfo
           v-if="nodeInfoType === 'executeInfo' || nodeInfoType === 'viewNodeDetails'"
           ref="executeInfo"
+          :hide-node-tree="decisionDrawer && !showDecisionTree"
           :state="state"
           :node-data="nodeData"
           :node-nav="nodeNav"
@@ -150,7 +157,21 @@
           @onModifyTimeClick="onModifyTimeClick"
           @onTaskNodeResumeClick="onTaskNodeResumeClick"
           @onApprovalClick="onApprovalClick"
-          @onClickTreeNode="onClickTreeNode" />
+          @onClickTreeNode="onClickTreeNode">
+          <DecisionRecord
+            v-if="decisionGate.ai_decision"
+            slot="decision"
+            :key="decisionNode"
+            :gate="decisionGate"
+            :pipeline="pipelineData"
+            :step="(instanceStatus.children || {})[decisionNode] || {}"
+            :node-config="nodeDetailConfig"
+            :phase="decisionPhase"
+            :busy="decisionBusy"
+            :can-retry="hasOperatePerm && state !== 'REVOKED'"
+            @force="operateDecision(true)"
+            @retry="operateDecision(false)" />
+        </ExecuteInfo>
         <RetryNode
           v-if="nodeInfoType === 'retryNode'"
           ref="retryNode"
@@ -250,6 +271,7 @@
   import tools from '@/utils/tools.js';
   import { TASK_STATE_DICT, NODE_DICT } from '@/constants/index.js';
   import ModifyParams from './ModifyParams.vue';
+  import DecisionRecord from './DecisionRecord.vue';
   import ExecuteInfo from './SideDrawerExecuteInfo.vue';
   import RetryNode from './RetryNode.vue';
   import ModifyTime from './ModifyTime.vue';
@@ -306,6 +328,7 @@
   export default {
     name: 'TaskOperation',
     components: {
+      DecisionRecord,
       ModifyParams,
       ExecuteInfo,
       RetryNode,
@@ -410,11 +433,13 @@
         taskId: this.instanceId,
         isNodeInfoPanelShow: false,
         nodeInfoType: '',
+        showDecisionTree: false,
         state: '', // 当前流程状态，画布切换时会更新
         rootState: '', // 根流程状态
         selectedNodeId: '',
         selectedFlowPath: path, // 选择面包屑路径
         cacheStatus: undefined, // 总任务缓存状态信息；只有总任务完成、终止时才存在
+        decisionBusy: false,
         instanceStatus: {},
         taskParamsType: '',
         timer: null,
@@ -494,6 +519,25 @@
       };
     },
     computed: {
+      decisionDrawer() {
+        return !!this.decisionGate.ai_decision && this.nodeInfoType === 'executeInfo';
+      },
+      drawerWidth() {
+        if (!this.decisionDrawer) return 960;
+        return this.showDecisionTree ? 'min(960px, 100vw)' : 'min(720px, 100vw)';
+      },
+      decisionNode() {
+        return this.nodeDetailConfig.node_id;
+      },
+      decisionGate() {
+        return this.pipelineData?.gateways?.[this.decisionNode] || {};
+      },
+      decisionInfo() {
+        return (this.instanceStatus.children?.[this.decisionNode] || {}).ai_decision || {};
+      },
+      decisionPhase() {
+        return this.decisionPhaseText(this.decisionInfo.phase);
+      },
       ...mapState({
         view_mode: state => state.view_mode,
         isIframe: state => state.isIframe,
@@ -527,6 +571,7 @@
           return { ...item, mode, checked: true, code, ready: true };
         });
         return graphToJson({
+          gateways: this.pipelineData.gateways,
           locations,
           lines: line,
           activities,
@@ -647,6 +692,19 @@
       this.isTaskOperationDestroyed = true;
     },
     methods: {
+      decisionPhaseText(phase) {
+        return ({
+          paused: this.$t('已暂停'),
+          revoked: this.$t('已撤销'),
+          syncing: this.$t('正在同步决策结果'),
+          analyzing: this.$t('分析中'),
+          routing: this.$t('选路中'),
+          routed: this.$t('选路成功'),
+          analysis_failed: this.$t('分析失败'),
+          route_failed: this.$t('选路失败'),
+          inconsistent: this.$t('决策结果与分支不一致'),
+        })[phase] || this.$t('未执行');
+      },
       ...mapActions('task/', [
         'getTaskMockData',
         'getInstanceStatus',
@@ -796,7 +854,9 @@
               }
             }
             if (this.state === 'RUNNING' || (!this.isTopTask && this.state === 'FINISHED' && !['FINISHED', 'REVOKED', 'FAILED'].includes(this.rootState)) || suspendedRunning) {
-              if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
+              if (this.isNodeInfoPanelShow && this.decisionInfo.phase === 'analyzing') {
+                this.setTaskStatusTimer(500);
+              } else if (this.isExecRecordOpen && this.nodeExecRecordInfo.state) { // 节点执行中一秒查一次
                 this.setTaskStatusTimer(1000);
               } else {
                 this.setTaskStatusTimer();
@@ -1002,7 +1062,8 @@
           });
           if (res.result) {
             this.state = 'RUNNING';
-            this.setTaskStatusTimer();
+            const hasDecision = Object.values(this.pipelineData?.gateways || {}).some(gate => gate.ai_decision);
+            this.setTaskStatusTimer(hasDecision ? 250 : undefined);
             this.$bkMessage({
               message: i18n.t('任务开始执行'),
               theme: 'success',
@@ -1276,6 +1337,8 @@
       updateNodeInfo() {
         if (this.useCanvasEditor) return;
         const nodes = this.instanceStatus.children;
+        const gateways = this.pipelineData.gateways || {};
+        const hasDecision = Object.values(gateways).some(gate => gate.ai_decision);
         const allActivities = Object.assign({}, this.pipelineData.activities);
         Object.keys(this.pipelineData.activities || {}).forEach((key) => {
           const activity = this.pipelineData.activities[key];
@@ -1307,12 +1370,17 @@
             error_ignored: currentNode.error_ignored,
             error_ignorable: errorIgnorable,
             auto_retry: autoRetry,
-            ready: false,
+            ready: !!(gateways[id] || {}).ai_decision && ['CREATED', 'READY'].includes(currentNode.state),
             task_state: this.state, // 任务状态
           };
 
+          if (currentNode.ai_decision) {
+            data.isDecision = true;
+            data.decisionPhase = this.decisionPhaseText(currentNode.ai_decision.phase);
+          }
           this.setTaskNodeStatus(id, data);
         });
+        if (hasDecision && nodes) this.$refs.processCanvas?.updateDecisionPath?.(nodes, gateways);
       },
       setTaskNodeStatus(id, data) {
         this.$refs.processCanvas && this.$refs.processCanvas.onUpdateNodeInfo(id, data);
@@ -1436,6 +1504,7 @@
       },
       // eslint-disable-next-line no-unused-vars
       async onRetryClick(id, subflowInfo, isTopSubflow = false, isLoopOperate) {
+        if ((this.pipelineData?.gateways?.[id] || {}).ai_decision) return this.onNodeClick(id);
         try {
           const h = this.$createElement;
           this.$bkInfo({
@@ -1824,10 +1893,10 @@
           if (gateway) {
             const gatewayClone = tools.deepClone(gateway);
             copyOrdered.push(gatewayClone);
-            const name = NODE_DICT[gateway.type.toLowerCase()];
+            const name = gateway.ai_decision ? gateway.name : NODE_DICT[gateway.type.toLowerCase()];
             gateway.title = name;
             gateway.name = name;
-            gateway.expanded = false;
+            gateway.expanded = !!gateway.ai_decision;
             gateway.children = [];
             // 条件网关处理（包含条件分支和默认分支）
             if (isAt && (gateway.conditions || gateway.default_condition)) {
@@ -2143,7 +2212,52 @@
         const nodeType = location?.type;
         this.onNodeClick(nodeId, nodeType);
       },
-      // type表示第一个节点的类型
+      operateDecision(force) {
+        const { action, version, force_version: forceVersion } = this.decisionInfo;
+        const redecide = action === 'redecide';
+        const id = this.decisionNode;
+        const confirmation = force ? {
+          title: this.$t('确认强制失败？'),
+          subTitle: this.$t('本轮将停止选路，已发出的模型请求可能仍会完成。'),
+          confirmFnText: this.$t('强制失败'),
+        } : {
+          title: redecide ? this.$t('确认重新决策？') : this.$t('确认重试选路？'),
+          subTitle: redecide ? this.$t('将使用相同输入再次调用 BKFlow 智能体，结果可能变化。')
+            : this.$t('保留本次分析结果，仅重试选路，不会再次调用智能体。'),
+          confirmFnText: redecide ? this.$t('重新决策') : this.$t('重试选路'),
+        };
+        this.$bkInfo({
+          ...confirmation,
+          confirmFn: async () => {
+            if (force && (id !== this.decisionNode || forceVersion !== this.decisionInfo.force_version)) {
+              this.$bkMessage({ theme: 'warning', message: this.$t('决策状态已变化，无法强制失败') });
+              this.setTaskStatusTimer(0);
+              return;
+            }
+            this.decisionBusy = true;
+            try {
+              const res = await this.instanceNodeOperate({
+                node_id: id, instance_id: this.instanceId, operation: force ? 'forced_fail' : 'retry',
+                businessErrorFormatter: force ? ({ data }) => {
+                  const reason = data?.message || data?.error;
+                  if (!['任务不可操作', '决策状态已变化，请刷新', '本轮决策已结束，无法强制失败'].includes(reason)) return undefined;
+                  const title = this.$t('决策状态已变化，无法强制失败');
+                  return { title, message: title, singleLine: true };
+                } : undefined,
+                data: force ? { decision_version: forceVersion } : { decision_action: action, decision_version: version },
+              });
+              if (res.result) {
+                this.isNodeInfoPanelShow = false;
+                this.$bkMessage({ theme: 'success', message: force ? this.$t('已强制失败') : this.$t('已开始重试') });
+              }
+            } finally {
+              // 失败提示由请求拦截器统一处理，状态过期或抽屉关闭后也需刷新画布。
+              this.decisionBusy = false;
+              this.setTaskStatusTimer(0);
+            }
+          },
+        });
+      },
       async onNodeClick(id, type, conditionData) {
         this.defaultActiveId = id;
         await this.setNodeDetailConfig(id, null, null, this.translateNodeType[type] ?? type, conditionData);
@@ -2393,6 +2507,7 @@
         }
       },
       onHiddenSideslider() {
+        this.showDecisionTree = false;
         this.nodeInfoType = '';
         const { node_id: nodeId } = this.nodeDetailConfig;
         if (!nodeId) return;

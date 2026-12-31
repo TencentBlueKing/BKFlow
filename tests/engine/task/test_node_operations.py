@@ -212,6 +212,30 @@ class TestTaskNodeOperation:
         assert isinstance(result, OperationResult)
         assert result.result is True
 
+    def test_retry_ordinary_gateway_without_activity_data(self, mocker):
+        """普通网关仍返回原有引擎错误，不进入决策重试。"""
+        from bamboo_engine.exceptions import NotFoundError
+
+        from tests.decision_canvas import canvas
+
+        tree = canvas()
+        del tree["gateways"]["d"]["ai_decision"]
+        task = TaskInstance.objects.create_instance(
+            space_id=1, pipeline_tree=tree, extra_info={"ai_decision": "legacy metadata"}
+        )
+        gate = next(g["id"] for g in task.execution_data["gateways"].values() if g["type"] == "ExclusiveGateway")
+        mocker.patch(
+            "bamboo_engine.api.get_data",
+            return_value=EngineAPIResult(result=False, exc=NotFoundError("missing"), message="missing"),
+        )
+        retry = mocker.patch("bamboo_engine.api.retry_node", return_value=EngineAPIResult(result=True, message="ok"))
+        op = TaskNodeOperation(task, gate)
+        assert not op.retry(operator="test_operator").result
+        assert not op.retry(operator="test_operator", inputs={"x": 1}).result
+        activity = next(iter(task.execution_data["activities"]))
+        assert not TaskNodeOperation(task, activity).retry(operator="test_operator").result
+        retry.assert_not_called()
+
     def test_skip_node(self, mocker):
         """测试跳过节点"""
         space_id = 1

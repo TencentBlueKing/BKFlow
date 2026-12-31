@@ -2,6 +2,7 @@
   <div
     class="node-item task-node"
     :class="[
+      { 'decision-node': node.isDecision },
       node.mode === 'execute' ? 'default' : '',
       { 'fail-skip': node.status === 'FINISHED' && (node.skip || node.error_ignored) },
       { 'ready': node.ready },
@@ -9,12 +10,19 @@
       { 'unchecked ': node.mode === 'select' && node.optional && !node.checked }
     ]">
     <div class="node-status-block">
+      <DecisionIcon
+        v-if="node.isDecision"
+        class="ai-symbol"
+        aria-hidden="true"
+        width="16"
+        height="16" />
       <i
+        v-else
         :class="['node-icon-font', getIconCls(node)]" />
       <div
-        v-if="node.stage_name"
+        v-if="header"
         class="stage-name">
-        {{ node.stage_name }}
+        {{ header }}
       </div>
     </div>
     <div class="node-name">
@@ -32,8 +40,10 @@
 <script>
   import i18n from '@/config/i18n/index.js';
   import { SYSTEM_GROUP_ICON, BK_PLUGIN_ICON } from '@/constants/index.js';
+  import DecisionIcon from '../DecisionIcon.vue';
   export default {
     name: 'Task',
+    components: { DecisionIcon },
     props: {
       node: {
         type: Object,
@@ -49,6 +59,12 @@
       };
     },
     computed: {
+      header() {
+        if (!this.node.isDecision) return this.node.stage_name;
+        if (this.node.decisionPhase && this.node.status !== 'CREATED') return this.node.decisionPhase;
+        const label = i18n.t('AI 决策');
+        return this.node.name === label ? '' : label;
+      },
       isOpenTooltip() {
         if (this.node.mode === 'execute') {
           if (this.node.status === 'RUNNING') {
@@ -98,6 +114,10 @@
     text-align: center;
     background: #ffffff;
     border-radius: 4px;
+    .ai-symbol {
+      flex: none;
+      color: #fff;
+    }
     .node-status-block {
       display: flex;
       align-items: center;

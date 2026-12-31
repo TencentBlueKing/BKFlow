@@ -416,7 +416,7 @@ const task = {
       return axios.post(`task/operate_node/${instanceId}/node/${nodeId}/${operation}/`, {
         ...data,
         space_id: store.state.spaceId,
-      }).then(response => response.data);
+      }, { businessErrorFormatter: params.businessErrorFormatter }).then(response => response.data);
     },
     /**
      * 节点强制失败
