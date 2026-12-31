@@ -327,6 +327,41 @@ class TestGlobalTaskResponses(TestCase):
         self.assertEqual(result["trace_id"], "test-trace")
         self.assertNotIn("engine.internal", str(result))
 
+    @patch("bkflow.apigw.views.operate_task.TaskComponentClient")
+    def test_upstream_fault_shapes_are_sanitized(self, client):
+        """超时、空响应、非 JSON 与异常形态均统一脱敏为 500 并保留 trace_id。"""
+        engine = client.return_value
+        engine.resolve_task_attribution.return_value = {
+            "result": True, "data": {"tenant_id": "a", "space_id": self.space.pk, "id": 123}
+        }
+        failures = (
+            {
+                "result": False,
+                "message": "Request API error, exception: Timeout http://engine.internal",
+                "error_type": "request",
+                "retryable": True,
+            },
+            {"result": False, "message": "API return is not a valid json", "error_type": "invalid_response"},
+            {
+                "result": False,
+                "message": "Request API error, status_code: 500, url: http://engine.internal",
+                "error_type": "http",
+                "status_code": 500,
+            },
+            None,
+            "not-a-dict",
+        )
+        for failure in failures:
+            with self.subTest(failure=failure):
+                engine.operate_task.return_value = failure
+                result = self._request("operate_task/pause")
+                self.assertIs(result["result"], False)
+                self.assertEqual(result["code"], 500)
+                self.assertIsNone(result["data"])
+                self.assertEqual(result["trace_id"], "test-trace")
+                self.assertNotIn("engine.internal", str(result))
+                self.assertNotIn("Timeout", str(result))
+
     @patch("bkflow.apigw.views.get_task_states.TaskComponentClient")
     def test_states_downstream_business_failure_is_sanitized(self, client):
         """状态查询同样不向 global 调用方透传 Engine 业务数据与原始 message。"""
