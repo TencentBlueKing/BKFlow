@@ -381,7 +381,7 @@ class TemplateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(message)
         elif enable_webhook is False:
             clear_scope_webhooks([str(instance.id)])
-
+        self.saved_snapshot_id = snapshot.id
         send_callback(instance.space_id, "template", instance.build_callback_data(operate_type="update"))
         event_broadcast_signal.send(
             sender=WebhookEventType.TEMPLATE_UPDATE.value,

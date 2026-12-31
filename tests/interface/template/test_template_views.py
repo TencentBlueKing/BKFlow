@@ -197,7 +197,9 @@ def test_template_serializer_writes_schema_snapshot(mock_is_circular_reference, 
     ), mock.patch(
         "bkflow.template.serializers.template.SpaceConfig.get_config",
         side_effect=_space_config_get_config,
-    ), mock.patch("bkflow.template.serializers.template.event_broadcast_signal.send"):
+    ), mock.patch(
+        "bkflow.template.serializers.template.event_broadcast_signal.send"
+    ):
         assert serializer.is_valid(), serializer.errors
         template = serializer.save()
 
@@ -911,6 +913,7 @@ class TestTemplateViewSet:
             assert TemplateSnapshot.objects.filter(template_id=template.id).count() == 2
             saved_snapshot = TemplateSnapshot.objects.filter(template_id=template.id).latest("id")
             assert saved_snapshot.data["activities"]["node1"]["name"] == "updated_node"
+            assert response.data["saved_snapshot_id"] == saved_snapshot.id
             if flow_versioning:
                 assert saved_snapshot.draft is True
                 assert template.snapshot_id == snapshot.id
