@@ -6,7 +6,7 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 Global spaces require a verified user. The creator or operator must match that user. Open plugin callbacks retain their callback authentication.
 
-For global spaces, non-callback node operations accept retry, skip, callback, forced_fail, skip_exg and skip_cpg. Invalid actions return business code 400 before dispatching an execution command. `skip_exg` requires `flow_id`; `skip_cpg` requires `flow_ids` and `converge_gateway_id`. Missing required parameters return business code 400 without dispatching. Flow IDs must be strings belonging to the current node; otherwise business code 400 is returned. Operations disallowed by the current task or node state or type return a sanitized business error (business code 400, `data=null`) without internal engine details.
+For global spaces, non-callback node operations accept retry, skip, callback, forced_fail, skip_exg and skip_cpg. Invalid actions return business code 400 before dispatching an execution command. `skip_exg` requires `flow_id`; `skip_cpg` requires `flow_ids` and `converge_gateway_id`. Missing required parameters return business code 400 without dispatching. Flow IDs must be strings belonging to the current node, and `skip_cpg`'s `converge_gateway_id` must match the gateway configured on the current node; otherwise business code 400 is returned. Operations disallowed by the current task or node state or type return a sanitized business error (business code 400, `data=null`) without internal engine details.
 
 Failed application, tenant or required user identity checks return HTTP 403.
 

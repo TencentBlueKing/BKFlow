@@ -592,6 +592,28 @@ class TestGlobalTaskResponses(TestCase):
         self.assertIsNone(body["data"])
         self.assertNotIn("error_code", body)
 
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_mismatched_converge_gateway_maps_to_business_error(self, client):
+        """汇聚节点与当前节点配置不匹配时返回独立业务 400 文案。"""
+        client.return_value.node_operate.return_value = {
+            "result": False,
+            "data": None,
+            "message": "invalid converge gateway",
+            "error_code": "node_converge_invalid",
+        }
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/skip_cpg/"
+        body_payload = {
+            "operator": "alice",
+            "flow_ids": ["flow_1"],
+            "converge_gateway_id": "wrong_gateway",
+        }
+        req = RequestFactory().post(url, body_payload, content_type="application/json")
+        body = json.loads(self._dispatch(req).content)
+        self.assertEqual(body["code"], 400)
+        self.assertEqual(body["message"], "指定的汇聚网关与当前节点不匹配")
+        self.assertIsNone(body["data"])
+        self.assertNotIn("error_code", body)
+
     def test_generic_exception_is_sanitized_for_global(self):
         """global 请求的未识别异常不向调用方透传原始异常消息。"""
         url = f"/apigw/space/{self.space.pk}/task/123/operate_task/start/"

@@ -6,7 +6,7 @@
 
 global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。
 
-global 空间非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400，不下发执行指令；skip_exg 必须提供 `flow_id`，skip_cpg 必须提供 `flow_ids` 和 `converge_gateway_id`，缺参返回业务码 400 且不下发。出线 ID 必须是字符串并属于当前节点，否则返回业务码 400。任务或节点状态、类型不允许该操作时返回脱敏业务错误（业务码 400、`data=null`），不暴露内部引擎信息。
+global 空间非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400，不下发执行指令；skip_exg 必须提供 `flow_id`，skip_cpg 必须提供 `flow_ids` 和 `converge_gateway_id`，缺参返回业务码 400 且不下发。出线 ID 必须是字符串并属于当前节点，`skip_cpg` 的 `converge_gateway_id` 必须与当前节点配置的汇聚网关一致，否则返回业务码 400。任务或节点状态、类型不允许该操作时返回脱敏业务错误（业务码 400、`data=null`），不暴露内部引擎信息。
 
 应用、请求租户或所需的用户身份校验失败时返回 HTTP 403。
 

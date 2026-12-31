@@ -24,6 +24,7 @@ from unittest import mock
 import pytest
 from bamboo_engine import states as bamboo_engine_states
 from bamboo_engine.api import EngineAPIResult
+from bamboo_engine.eri import NodeType
 from django.conf import settings
 from django.utils import timezone
 
@@ -523,7 +524,11 @@ class TestTaskNodeOperation:
         )
         node_operation = TaskNodeOperation(task_instance, "gateway_1")
         node_operation.runtime = mock.MagicMock()
-        node_operation.runtime.get_node.return_value = SimpleNamespace(targets={"flow_1": "target_1"})
+        node_operation.runtime.get_node.return_value = SimpleNamespace(
+            type=NodeType.ConditionalParallelGateway,
+            targets={"flow_1": "target_1"},
+            converge_gateway_id="join_1",
+        )
         skip_api = mocker.patch("bamboo_engine.api.skip_conditional_parallel_gateway")
 
         for flow_ids in (["flow_unknown"], [7], [], "flow_1", ["flow_1", " 7 "]):
@@ -534,6 +539,51 @@ class TestTaskNodeOperation:
             )
             assert result.result is False
             assert result.error_code == "node_flow_invalid"
+        skip_api.assert_not_called()
+
+    def test_skip_cpg_rejects_mismatched_or_invalid_converge_gateway(self, mocker):
+        task_instance = TaskInstance.objects.create_instance(
+            space_id=1, pipeline_tree=build_default_pipeline_tree()
+        )
+        node_operation = TaskNodeOperation(task_instance, "gateway_1")
+        node_operation.runtime = mock.MagicMock()
+        node_operation.runtime.get_node.return_value = SimpleNamespace(
+            type=NodeType.ConditionalParallelGateway,
+            targets={"flow_1": "target_1"},
+            converge_gateway_id="join_1",
+        )
+        skip_api = mocker.patch("bamboo_engine.api.skip_conditional_parallel_gateway")
+
+        for converge_gateway_id in ("wrong", "", 7):
+            result = node_operation.skip_cpg(
+                operator="test_operator",
+                flow_ids=["flow_1"],
+                converge_gateway_id=converge_gateway_id,
+            )
+            assert result.result is False
+            assert result.error_code == "node_converge_invalid"
+        skip_api.assert_not_called()
+
+    def test_skip_cpg_rejects_wrong_node_type(self, mocker):
+        task_instance = TaskInstance.objects.create_instance(
+            space_id=1, pipeline_tree=build_default_pipeline_tree()
+        )
+        node_operation = TaskNodeOperation(task_instance, "gateway_1")
+        node_operation.runtime = mock.MagicMock()
+        node_operation.runtime.get_node.return_value = SimpleNamespace(
+            type=NodeType.ExclusiveGateway,
+            targets={"flow_1": "target_1"},
+            converge_gateway_id="join_1",
+        )
+        skip_api = mocker.patch("bamboo_engine.api.skip_conditional_parallel_gateway")
+
+        result = node_operation.skip_cpg(
+            operator="test_operator",
+            flow_ids=["flow_1"],
+            converge_gateway_id="join_1",
+        )
+        assert result.result is False
+        assert result.error_code == "node_operation_not_allowed"
         skip_api.assert_not_called()
 
     def test_skip_cpg(self, mocker):
@@ -551,7 +601,9 @@ class TestTaskNodeOperation:
         node_operation = TaskNodeOperation(task_instance, node_id)
         node_operation.runtime = mock.MagicMock()
         node_operation.runtime.get_node.return_value = SimpleNamespace(
-            targets={"flow_1": "target_1", "flow_2": "target_2"}
+            type=NodeType.ConditionalParallelGateway,
+            targets={"flow_1": "target_1", "flow_2": "target_2"},
+            converge_gateway_id="gateway_123",
         )
         mocker.patch(
             "bamboo_engine.api.skip_conditional_parallel_gateway",

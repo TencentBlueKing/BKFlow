@@ -274,6 +274,59 @@ class TestTaskOperation:
         assert TaskTreeInfo.objects.count() == tree_count_before
         mock_run.assert_not_called()
 
+    def test_start_retry_with_same_object_after_rollback_persists_tree(self, mocker):
+        """旧 Python 对象在失败回滚后重试时重新读取关联并写入任务树。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        tree_count_before = TaskTreeInfo.objects.count()
+        original_calculate = TaskInstance.calculate_tree_info
+        attempts = {"count": 0}
+
+        def failing_once(self):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                tree = TaskTreeInfo.objects.create(data={"node_id_set": []})
+                self.tree_info_id = tree.id
+                self.save(update_fields=["tree_info_id"])
+                raise RuntimeError("tree calc failed")
+            return original_calculate(self)
+
+        mocker.patch.object(TaskInstance, "calculate_tree_info", failing_once)
+        mocker.patch("bamboo_engine.api.run_pipeline", return_value=EngineAPIResult(result=True, message="success"))
+        mock_client = mocker.patch("bkflow.task.operations.InterfaceModuleClient")
+        mock_client.return_value.get_variable.return_value = {"result": True, "data": {}}
+        task_operation = TaskOperation(task_instance)
+
+        first = task_operation.start("test_user")
+        assert first.result is False
+        assert task_instance.tree_info_id is not None
+        second = task_operation.start("test_user")
+
+        assert second.result is True
+        task_instance.refresh_from_db()
+        assert task_instance.tree_info_id is not None
+        assert TaskTreeInfo.objects.filter(id=task_instance.tree_info_id).exists()
+        assert TaskTreeInfo.objects.count() == tree_count_before + 1
+
+    def test_start_with_stale_object_reuses_existing_tree_info(self, mocker):
+        """旧对象在另一请求建树并释放启动权后重试时复用现有任务树。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        stale_object = TaskInstance.objects.get(pk=task_instance.pk)
+        existing_tree = TaskTreeInfo.objects.create(data={"node_id_set": []})
+        TaskInstance.objects.filter(pk=task_instance.pk).update(tree_info_id=existing_tree.id)
+        tree_count_before = TaskTreeInfo.objects.count()
+        mocker.patch("bamboo_engine.api.run_pipeline", return_value=EngineAPIResult(result=True, message="success"))
+        mock_client = mocker.patch("bkflow.task.operations.InterfaceModuleClient")
+        mock_client.return_value.get_variable.return_value = {"result": True, "data": {}}
+
+        result = TaskOperation(stale_object).start("test_user")
+
+        assert result.result is True
+        assert TaskTreeInfo.objects.count() == tree_count_before
+        stale_object.refresh_from_db()
+        assert stale_object.tree_info_id == existing_tree.id
+        existing_tree.refresh_from_db()
+        assert existing_tree.data.get("node_id_set")
+
     def test_start_method_raises_validation_error_if_task_already_started(self, mocker):
         space_id = 1
         task_instance = TaskInstance.objects.create(name="test_task", space_id=space_id, is_started=True)

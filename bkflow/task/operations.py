@@ -32,7 +32,7 @@ from bamboo_engine import exceptions as bamboo_exceptions
 from bamboo_engine import states as bamboo_engine_states
 from bamboo_engine.api import EngineAPIResult
 from bamboo_engine.context import Context
-from bamboo_engine.eri import ContextValue, ContextValueType, ScheduleType
+from bamboo_engine.eri import ContextValue, ContextValueType, NodeType, ScheduleType
 from bamboo_engine.template import Template
 from django.conf import settings
 from django.db import transaction
@@ -89,6 +89,7 @@ logger = logging.getLogger("root")
 TASK_STATE_NOT_ALLOWED_ERROR_CODE = "task_state_not_allowed"
 NODE_OPERATION_NOT_ALLOWED_ERROR_CODE = "node_operation_not_allowed"
 NODE_FLOW_INVALID_ERROR_CODE = "node_flow_invalid"
+NODE_CONVERGE_INVALID_ERROR_CODE = "node_converge_invalid"
 
 
 class OperationResult(BaseModel):
@@ -528,6 +529,7 @@ class TaskOperation:
                     exc="task already started",
                     error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE,
                 )
+            self.task_instance.refresh_from_db(fields=["tree_info_id"])
             self.task_instance.calculate_tree_info()
             self.task_instance.refresh_from_db()
             acquired_start_time = self.task_instance.start_time
@@ -905,8 +907,27 @@ class TaskNodeOperation:
             error_code=NODE_FLOW_INVALID_ERROR_CODE,
         )
 
+    @staticmethod
+    def _invalid_node_converge_result() -> OperationResult:
+        return OperationResult(
+            result=False,
+            message="invalid converge gateway",
+            error_code=NODE_CONVERGE_INVALID_ERROR_CODE,
+        )
+
+    @staticmethod
+    def _node_operation_not_allowed_result() -> OperationResult:
+        return OperationResult(
+            result=False,
+            message="node operation not allowed",
+            error_code=NODE_OPERATION_NOT_ALLOWED_ERROR_CODE,
+        )
+
+    def _node(self):
+        return self.runtime.get_node(self.node_id)
+
     def _node_targets(self):
-        return self.runtime.get_node(self.node_id).targets
+        return self._node().targets
 
     @trace_task_operation("retry", operation_type="task_node")
     @record_operation(RecordType.task_node.name, TaskOperationType.retry.name, TaskOperationSource.app.name)
@@ -1058,14 +1079,21 @@ class TaskNodeOperation:
             or not all(isinstance(flow_id, str) and flow_id for flow_id in flow_ids)
         ):
             return self._invalid_node_flow_result()
-        node_targets = self._node_targets()
-        if any(flow_id not in node_targets for flow_id in flow_ids):
+        converge_gateway_id = kwargs.get("converge_gateway_id")
+        if not isinstance(converge_gateway_id, str) or not converge_gateway_id:
+            return self._invalid_node_converge_result()
+        node = self._node()
+        if node.type != NodeType.ConditionalParallelGateway:
+            return self._node_operation_not_allowed_result()
+        if converge_gateway_id != node.converge_gateway_id:
+            return self._invalid_node_converge_result()
+        if any(flow_id not in node.targets for flow_id in flow_ids):
             return self._invalid_node_flow_result()
         return bamboo_engine_api.skip_conditional_parallel_gateway(
             runtime=self.runtime,
             node_id=self.node_id,
             flow_ids=flow_ids,
-            converge_gateway_id=kwargs["converge_gateway_id"],
+            converge_gateway_id=converge_gateway_id,
         )
 
     @trace_task_operation("forced_fail", operation_type="task_node")
