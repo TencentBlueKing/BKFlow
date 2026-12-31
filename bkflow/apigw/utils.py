@@ -25,12 +25,18 @@ from rest_framework.exceptions import ValidationError
 from bkflow.apigw.decorators import is_global_gateway_request
 from bkflow.apigw.exceptions import GatewayResourceNotFound, PaginateParamsException
 from bkflow.space.models import SpaceConfig
+from bkflow.utils import err_code
 
 logger = logging.getLogger("root")
 
+GLOBAL_NODE_OPERATIONS = frozenset({"retry", "skip", "callback", "forced_fail", "skip_exg", "skip_cpg"})
+GLOBAL_TASK_BUSINESS_ERROR_MESSAGES = {
+    "task_state_not_allowed": _("当前任务状态不允许该操作"),
+}
+
 
 def global_task_result(request, result):
-    """统一全租户任务不可见响应，避免暴露 Engine 的模型名和内部请求信息。"""
+    """统一全租户任务不可见与业务错误响应，避免暴露 Engine 的模型名和内部请求信息。"""
     if not is_global_gateway_request(request):
         return result
     if not isinstance(result, dict):
@@ -39,6 +45,14 @@ def global_task_result(request, result):
         return result
     if result.get("code") in ("not_found", "404", 404) or result.get("status_code") == 404:
         raise GatewayResourceNotFound()
+    business_error_message = GLOBAL_TASK_BUSINESS_ERROR_MESSAGES.get(result.get("error_code"))
+    if business_error_message is not None:
+        return {
+            "result": False,
+            "data": None,
+            "code": err_code.VALIDATION_ERROR.code,
+            "message": str(business_error_message),
+        }
     if result.get("error_type") or result.get("code") in (500, "500") or result.get("exc") or result.get("exc_trace"):
         return {"result": False, "data": None, "code": 500, "message": str(_("任务服务请求失败"))}
     # 其余失败响应（未命中 not_found 与内部错误分类，如 Engine 返回的业务失败或无 code 的
@@ -49,6 +63,12 @@ def global_task_result(request, result):
 def validate_global_operation(request, operation):
     """全租户非法操作在发送 Engine 指令前拒绝。"""
     if is_global_gateway_request(request) and operation not in {"start", "pause", "resume", "revoke"}:
+        raise ValidationError({"operation": [_("不支持的任务操作")]})
+
+
+def validate_global_node_operation(request, operation):
+    """全租户非法节点操作在发送 Engine 指令前拒绝，动作集合与节点接口保持一致。"""
+    if is_global_gateway_request(request) and operation not in GLOBAL_NODE_OPERATIONS:
         raise ValidationError({"operation": [_("不支持的任务操作")]})
 
 

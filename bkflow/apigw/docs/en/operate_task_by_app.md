@@ -6,7 +6,7 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 In global spaces, the verified user, global application, space binding and template binding must all match.
 
-Global spaces accept start, pause, resume and revoke. After application and resource checks, invalid actions return business code 400 without dispatching the action.
+Global spaces accept start, pause, resume and revoke. After application and resource checks, invalid actions return business code 400 without dispatching the action. Operations disallowed by the current task state return a sanitized business error (business code 400, `data=null`) without internal engine details.
 
 Failed application, tenant or required user identity checks return HTTP 403.
 

@@ -29,7 +29,7 @@ from bkflow.apigw.serializers.task import (
     OpenPluginCallbackSerializer,
     OperateTaskNodeSerializer,
 )
-from bkflow.apigw.utils import global_task_result
+from bkflow.apigw.utils import global_task_result, validate_global_node_operation
 from bkflow.contrib.api.collections.task import TaskComponentClient
 from bkflow.utils.tenant import ensure_operator_identity, resolve_internal_tenant_id
 from bkflow.utils.trace import CallFrom, append_attributes, start_trace
@@ -67,6 +67,7 @@ def operate_task_node(request, space_id, task_id, node_id, operation):
         ser = OperateTaskNodeSerializer(data=data)
         ser.is_valid(raise_exception=True)
         ensure_operator_identity(request, ser.validated_data["operator"], space_id)
+        validate_global_node_operation(request, operation)
 
     with start_trace(
         "operate_task_node_interface",

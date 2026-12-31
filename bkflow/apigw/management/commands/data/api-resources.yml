@@ -3560,13 +3560,13 @@ paths:
   /space/{space_id}/task/{task_id}/operate_task/{operation}/:
     post:
       operationId: operate_task
-      description: 操作任务（start 操作会在运行前再次校验开放插件是否仍可执行）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。
+      description: 操作任务（start 操作会在运行前再次校验开放插件是否仍可执行）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。任务当前状态不允许该操作时返回脱敏业务错误（业务码 400）。
       tags: []
       responses:
         '403':
           description: 应用、请求租户或所需的用户身份校验失败。
         '200':
-          description: global 空间仅支持 start、pause、resume、revoke。非法动作返回业务码 400，任务不可见时返回 not_found。拒绝时不下发操作，不发送成功事件。
+          description: global 空间仅支持 start、pause、resume、revoke。非法动作返回业务码 400，任务不可见时返回 not_found。任务当前状态不允许该操作时返回脱敏业务错误（业务码 400）。拒绝时不下发操作，不发送成功事件。
           content:
             application/json:
               schema:
@@ -3651,7 +3651,7 @@ paths:
   /space/{space_id}/task/{task_id}/node/{node_id}/operate_node/{operation}/:
     post:
       operationId: operate_task_node
-      description: 操作任务节点（开放插件 callback 需携带 X-Callback-Token，并校验回调字段）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。
+      description: 操作任务节点（开放插件 callback 需携带 X-Callback-Token，并校验回调字段）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。global 非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400；状态不允许的操作返回脱敏业务错误（业务码 400）。
       tags: []
       responses:
         '403':
@@ -6546,13 +6546,13 @@ paths:
   /task/{task_id}/operate_task_by_app/{operation}/:
     post:
       operationId: operate_task_by_app
-      description: 通过 bk_app_code 权限校验执行任务操作（start 时校验开放插件治理状态）。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。
+      description: 通过 bk_app_code 权限校验执行任务操作（start 时校验开放插件治理状态）。global 空间须同时验证用户身份、全租户应用及空间和流程的应用绑定。任务当前状态不允许该操作时返回脱敏业务错误（业务码 400）。
       tags: []
       responses:
         '403':
           description: 应用、请求租户或所需的用户身份校验失败。
         '200':
-          description: global 空间仅支持 start、pause、resume、revoke。通过应用及资源检查后，非法动作返回业务码 400，不下发操作。
+          description: global 空间仅支持 start、pause、resume、revoke。通过应用及资源检查后，非法动作返回业务码 400，不下发操作。任务当前状态不允许该操作时返回脱敏业务错误（业务码 400）。
           content:
             application/json:
               schema:

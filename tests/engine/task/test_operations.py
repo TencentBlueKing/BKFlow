@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 
 import pytest
 from bamboo_engine.api import EngineAPIResult
+from bamboo_engine.exceptions import InvalidOperationError
 
 from bkflow.task.models import TaskInstance
 from bkflow.task.operations import OperationResult, TaskOperation
@@ -99,6 +100,53 @@ class TestTaskOperation:
         task_instance.refresh_from_db()
         assert task_instance.is_started is True
         assert task_instance.is_finished is False
+
+    def test_pause_rejects_archived_task_with_business_error_code(self, mocker):
+        """已结束任务暂停返回稳定业务错误码，且不再下发暂停指令。"""
+        from types import SimpleNamespace
+
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        runtime = mocker.patch("bkflow.task.operations.BambooDjangoRuntime").return_value
+        runtime.has_state.return_value = True
+        runtime.get_state.return_value = SimpleNamespace(name="FINISHED")
+        mock_pause = mocker.patch("bamboo_engine.api.pause_pipeline")
+
+        result = TaskOperation(task_instance).pause("test_operator")
+
+        assert result.result is False
+        assert result.error_code == "task_state_not_allowed"
+        assert result.message == "task state does not allow pause"
+        mock_pause.assert_not_called()
+
+    def test_pause_maps_invalid_operation_exception_to_state_business_error(self, mocker):
+        """下游状态机拒绝时通过异常类型归类，不依赖异常文本猜测。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        runtime = mocker.patch("bkflow.task.operations.BambooDjangoRuntime").return_value
+        runtime.has_state.return_value = False
+        mocker.patch(
+            "bamboo_engine.api.pause_pipeline",
+            return_value=EngineAPIResult(result=False, message="fail", exc=InvalidOperationError("bad state")),
+        )
+
+        result = TaskOperation(task_instance).pause("test_operator")
+
+        assert result.result is False
+        assert result.error_code == "task_state_not_allowed"
+
+    def test_pause_unknown_failure_keeps_generic_error(self, mocker):
+        """未识别异常不得获得业务错误码，保持通用脱敏错误。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        runtime = mocker.patch("bkflow.task.operations.BambooDjangoRuntime").return_value
+        runtime.has_state.return_value = False
+        mocker.patch(
+            "bamboo_engine.api.pause_pipeline",
+            return_value=EngineAPIResult(result=False, message="fail", exc=RuntimeError("internal detail")),
+        )
+
+        result = TaskOperation(task_instance).pause("test_operator")
+
+        assert result.result is False
+        assert result.error_code is None
 
     def test_start_method_raises_validation_error_if_task_already_started(self, mocker):
         space_id = 1

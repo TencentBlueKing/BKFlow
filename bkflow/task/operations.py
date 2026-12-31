@@ -86,12 +86,16 @@ from bkflow.utils.trace import create_execution_span, start_trace
 logger = logging.getLogger("root")
 
 
+TASK_STATE_NOT_ALLOWED_ERROR_CODE = "task_state_not_allowed"
+
+
 class OperationResult(BaseModel):
     result: bool
     data: Optional[Any] = None
     message: str = ""
     exc: str = None
     exc_trace: str = None
+    error_code: Optional[str] = None
 
     @validator("exc", pre=True)
     def parse_exc(cls, value):
@@ -103,6 +107,13 @@ class OperationResult(BaseModel):
         orm_mode = True
 
 
+def _resolve_operation_error_code(exc: Optional[Exception]) -> Optional[str]:
+    """仅归类具有稳定类型的引擎业务异常，未知异常保持通用错误。"""
+    if isinstance(exc, bamboo_engine_exceptions.InvalidOperationError):
+        return TASK_STATE_NOT_ALLOWED_ERROR_CODE
+    return None
+
+
 def uniform_task_operation_result(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
@@ -112,12 +123,20 @@ def uniform_task_operation_result(func):
             msg = f"task operation error: {e}"
             logger.exception(msg)
             trace = traceback.format_exc()
-            return OperationResult(result=False, message=msg, exc=str(e), exc_trace=trace)
+            return OperationResult(
+                result=False,
+                message=msg,
+                exc=str(e),
+                exc_trace=trace,
+                error_code=_resolve_operation_error_code(e),
+            )
 
         if isinstance(result, OperationResult):
             operation_result = result
         elif isinstance(result, EngineAPIResult):
             operation_result = OperationResult.from_orm(result)
+            if not operation_result.result:
+                operation_result.error_code = _resolve_operation_error_code(result.exc)
         elif isinstance(result, dict):
             operation_result = OperationResult(**result)
         else:
@@ -357,6 +376,20 @@ class TaskOperation:
         self.task_instance = task_instance
         self.queue = queue
 
+    def _is_task_archived(self) -> bool:
+        """根流程进入终态后不允许再变更运行状态。"""
+        if self.task_instance.is_finished or self.task_instance.is_revoked:
+            return True
+        runtime = BambooDjangoRuntime()
+        if not runtime.has_state(self.task_instance.instance_id):
+            return False
+        state = runtime.get_state(self.task_instance.instance_id)
+        return state.name in {
+            bamboo_engine_states.FINISHED,
+            bamboo_engine_states.FAILED,
+            bamboo_engine_states.REVOKED,
+        }
+
     def _revoke_debug_descendants(self, operator: str, node_id: str = None):
         """撤销 DEBUG 根任务创建的子画布/子流程任务，最深层子任务优先。"""
         if self.task_instance.create_method != "DEBUG":
@@ -538,6 +571,12 @@ class TaskOperation:
     @record_operation(RecordType.task.name, TaskOperationType.pause.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
     def pause(self, operator: str, *args, **kwargs) -> OperationResult:
+        if self._is_task_archived():
+            return OperationResult(
+                result=False,
+                message="task state does not allow pause",
+                error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE,
+            )
         return bamboo_engine_api.pause_pipeline(
             runtime=BambooDjangoRuntime(), pipeline_id=self.task_instance.instance_id
         )

@@ -6,6 +6,8 @@
 
 global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。
 
+global 空间非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400，不下发执行指令。节点或任务当前状态不允许该操作时返回脱敏业务错误（业务码 400、`data=null`），不暴露内部引擎信息。
+
 应用、请求租户或所需的用户身份校验失败时返回 HTTP 403。
 
 ### 资源描述
@@ -67,7 +69,7 @@ Header 示例：
 
 | 字段        | 类型     | 必选 | 描述                                       |
 |-----------|--------|----|------------------------------------------|
-| operation | string | 是  | 操作，支持 retry, skip, callback, forced_fail |
+| operation | string | 是  | 操作，支持 retry, skip, callback, forced_fail, skip_exg, skip_cpg |
 
 ### 请求参数示例
 ```json

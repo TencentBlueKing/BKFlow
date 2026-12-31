@@ -248,6 +248,85 @@ class TestGlobalTaskResponses(TestCase):
         self.assertNotIn("engine.internal", str(result))
         self.assertNotIn("TaskInstance", str(result))
 
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_node_invalid_action_rejected_before_engine(self, client):
+        """全租户非法节点动作在身份校验后、下发 Engine 前按业务码 400 拒绝。"""
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/invalid/"
+        req = RequestFactory().post(url, {"operator": "alice"}, content_type="application/json")
+        response = self._dispatch(req)
+        body = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(body["result"], False)
+        self.assertEqual(body["code"], 400)
+        self.assertIsNone(body["data"])
+        self.assertEqual(json.loads(body["message"])["operation"], "不支持的任务操作")
+        client.assert_not_called()
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_valid_node_action_forwarded(self, client):
+        """全租户合法节点动作保持原转发行为。"""
+        client.return_value.node_operate.return_value = {"result": True, "data": None, "message": "success"}
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/retry/"
+        req = RequestFactory().post(url, {"operator": "alice"}, content_type="application/json")
+        body = json.loads(self._dispatch(req).content)
+        self.assertIs(body["result"], True)
+        client.return_value.node_operate.assert_called_once_with("123", "n1", "retry", {"operator": "alice"})
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_node_identity_failure_precedes_action_validation(self, client):
+        """身份校验失败仍优先返回 403，不暴露动作校验结果。"""
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/invalid/"
+        req = RequestFactory().post(url, {"operator": "alice"}, content_type="application/json")
+        response = self._dispatch(req, verified=False)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(json.loads(response.content)["code"], 403)
+        client.assert_not_called()
+
+    @patch("bkflow.apigw.views.operate_task.TaskComponentClient")
+    def test_finished_task_pause_returns_state_business_error(self, client):
+        """已结束任务暂停按稳定错误码映射为脱敏业务错误，不透传异常细节。"""
+        engine = client.return_value
+        engine.resolve_task_attribution.return_value = {
+            "result": True, "data": {"tenant_id": "a", "space_id": self.space.pk, "id": 123}
+        }
+        engine.operate_task.return_value = {
+            "result": False,
+            "data": {"id": 123, "name": "secret-business-data"},
+            "message": "task operation error: state transition FINISHED -> SUSPENDED http://engine.internal",
+            "exc": "InvalidOperationError",
+            "exc_trace": "Traceback (most recent call last): TaskInstance",
+            "error_code": "task_state_not_allowed",
+        }
+        result = self._request("operate_task/pause")
+        self.assertIs(result["result"], False)
+        self.assertIsNone(result["data"])
+        self.assertEqual(result["code"], 400)
+        self.assertEqual(result["message"], "当前任务状态不允许该操作")
+        self.assertEqual(result["trace_id"], "test-trace")
+        self.assertNotIn("secret-business-data", str(result))
+        self.assertNotIn("engine.internal", str(result))
+        self.assertNotIn("Traceback", str(result))
+
+    @patch("bkflow.apigw.views.operate_task.TaskComponentClient")
+    def test_unknown_business_error_code_stays_sanitized(self, client):
+        """未识别的机器标识仍按未知故障脱敏，不能借 error_code 透传业务信息。"""
+        engine = client.return_value
+        engine.resolve_task_attribution.return_value = {
+            "result": True, "data": {"tenant_id": "a", "space_id": self.space.pk, "id": 123}
+        }
+        engine.operate_task.return_value = {
+            "result": False,
+            "data": None,
+            "message": "internal http://engine.internal",
+            "error_code": "unknown_error",
+        }
+        result = self._request("operate_task/pause")
+        self.assertIs(result["result"], False)
+        self.assertIsNone(result["data"])
+        self.assertEqual(result["code"], 500)
+        self.assertEqual(result["trace_id"], "test-trace")
+        self.assertNotIn("engine.internal", str(result))
+
     @patch("bkflow.apigw.views.get_task_states.TaskComponentClient")
     def test_states_downstream_business_failure_is_sanitized(self, client):
         """状态查询同样不向 global 调用方透传 Engine 业务数据与原始 message。"""

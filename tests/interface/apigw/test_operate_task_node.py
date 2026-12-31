@@ -112,6 +112,31 @@ class TestOperateTaskNode(TestCase):
         BK_APIGW_REQUIRE_EXEMPT=True, MIDDLEWARE=("tests.interface.apigw.middlewares.OverrideMiddleware",)
     )
     @mock.patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_single_tenant_invalid_action_keeps_forwarding_to_engine(self, mock_client_class):
+        """关闭多租户时保持原行为，非法动作仍交由 Engine 处理。"""
+        mock_client = mock.Mock()
+        mock_client.node_operate.return_value = {"result": True, "data": None, "message": "success"}
+        mock_client_class.return_value = mock_client
+
+        body = {"operator": "admin"}
+        url = "/apigw/space/{}/task/{}/node/{}/operate_node/invalid/".format(
+            self.space.id, self.task_id, self.node_id
+        )
+        resp = self.client.post(
+            path=url,
+            data=json.dumps(body),
+            content_type="application/json",
+        )
+
+        resp_data = json.loads(resp.content)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp_data["result"], True)
+        mock_client.node_operate.assert_called_once_with(str(self.task_id), self.node_id, "invalid", body)
+
+    @override_settings(
+        BK_APIGW_REQUIRE_EXEMPT=True, MIDDLEWARE=("tests.interface.apigw.middlewares.OverrideMiddleware",)
+    )
+    @mock.patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
     def test_callback_rejects_missing_status_before_engine_request(self, mock_client_class):
         body = {
             "open_plugin_run_id": self.open_plugin_run_id,

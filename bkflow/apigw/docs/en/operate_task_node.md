@@ -6,6 +6,8 @@ For a `single` space, the request tenant must own the space. For a `global` spac
 
 Global spaces require a verified user. The creator or operator must match that user. Open plugin callbacks retain their callback authentication.
 
+For global spaces, non-callback node operations accept retry, skip, callback, forced_fail, skip_exg and skip_cpg. Invalid actions return business code 400 before dispatching an execution command. Operations disallowed by the current node or task state return a sanitized business error (business code 400, `data=null`) without internal engine details.
+
 Failed application, tenant or required user identity checks return HTTP 403.
 
 ### Resource description
@@ -67,7 +69,7 @@ Path parameters:
 
 | Field        | Type     | Required | Description                                       |
 |-----------|--------|----|------------------------------------------|
-| operation | string | Yes  | Operation: retry, skip, callback, or forced_fail |
+| operation | string | Yes  | Operation: retry, skip, callback, forced_fail, skip_exg, or skip_cpg |
 
 ### Request example
 ```json
