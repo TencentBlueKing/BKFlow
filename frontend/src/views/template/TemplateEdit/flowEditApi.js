@@ -145,7 +145,7 @@ export const fetchCustomVariableTypes = () => axios.get('api/template/variable/'
  */
 export const fetchFlowOperateRecord = id => axios.get(`/api/template/${id}/get_template_operation_record/`, {
   params: { space_id: store.state.spaceId },
-}).then(response => response.data.data);
+}).then(response => response.data);
 
 /**
  * 创建流程任务
@@ -216,7 +216,6 @@ export const fetchTaskNodeOperationHistory = (params) => {
 
 /**
  * 获取任务所有全局变量当前渲染后的值
- * 后端返回 { data: { key: value } } 字典结构，调用方按 SDK 契约转为 [{ key, value }] 数组
  */
 export const fetchTaskGlobalVariables = (params) => {
   const { task_id: taskId } = params;
