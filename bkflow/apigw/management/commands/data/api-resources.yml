@@ -3651,7 +3651,7 @@ paths:
   /space/{space_id}/task/{task_id}/node/{node_id}/operate_node/{operation}/:
     post:
       operationId: operate_task_node
-      description: 操作任务节点（开放插件 callback 需携带 X-Callback-Token，并校验回调字段）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。global 非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400；skip_exg 必填 flow_id，skip_cpg 必填 flow_ids 与 converge_gateway_id，缺参返回业务码 400；任务或节点状态、类型不允许的操作返回脱敏业务错误（业务码 400）。
+      description: 操作任务节点（开放插件 callback 需携带 X-Callback-Token，并校验回调字段）。global 空间须携带已认证的当前用户，创建人或操作人须与其一致。开放插件回调沿用回调认证。global 非回调节点操作仅支持 retry、skip、callback、forced_fail、skip_exg、skip_cpg，非法动作返回业务码 400；skip_exg 必填 flow_id，skip_cpg 必填 flow_ids 与 converge_gateway_id，缺参或出线 ID 非字符串/不属于当前节点返回业务码 400；任务或节点状态、类型不允许的操作返回脱敏业务错误（业务码 400）。
       tags: []
       responses:
         '403':

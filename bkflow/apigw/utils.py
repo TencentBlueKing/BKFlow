@@ -33,6 +33,7 @@ GLOBAL_NODE_OPERATIONS = frozenset({"retry", "skip", "callback", "forced_fail", 
 GLOBAL_TASK_BUSINESS_ERROR_MESSAGES = {
     "task_state_not_allowed": _("当前任务状态不允许该操作"),
     "node_operation_not_allowed": _("当前节点状态或类型不允许该操作"),
+    "node_flow_invalid": _("指定的节点出线不存在或不属于当前节点"),
 }
 
 

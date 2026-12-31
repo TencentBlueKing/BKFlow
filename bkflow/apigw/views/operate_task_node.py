@@ -44,12 +44,13 @@ NODE_OPERATION_PAYLOAD_SERIALIZERS = {
 
 def _validate_global_node_operation_payload(request, operation, data):
     if not is_global_gateway_request(request):
-        return
+        return data
     serializer_class = NODE_OPERATION_PAYLOAD_SERIALIZERS.get(operation)
     if serializer_class is None:
-        return
+        return data
     serializer = serializer_class(data=data)
     serializer.is_valid(raise_exception=True)
+    return {**data, **serializer.validated_data}
 
 
 def _build_open_plugin_callback_payload(data):
@@ -85,7 +86,7 @@ def operate_task_node(request, space_id, task_id, node_id, operation):
         ser.is_valid(raise_exception=True)
         ensure_operator_identity(request, ser.validated_data["operator"], space_id)
         validate_global_node_operation(request, operation)
-        _validate_global_node_operation_payload(request, operation, data)
+        data = _validate_global_node_operation_payload(request, operation, data)
 
     with start_trace(
         "operate_task_node_interface",

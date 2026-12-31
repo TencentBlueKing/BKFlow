@@ -256,18 +256,27 @@ class OperateTaskNodeSerializer(serializers.Serializer):
     operator = serializers.CharField(help_text=_("操作人"), max_length=USER_NAME_MAX_LENGTH, required=True)
 
 
+class StrictStringField(serializers.CharField):
+    default_error_messages = {"invalid_type": _("必须是字符串类型")}
+
+    def to_internal_value(self, data):
+        if not isinstance(data, str):
+            self.fail("invalid_type")
+        return super().to_internal_value(data)
+
+
 class SkipExgOperationSerializer(serializers.Serializer):
-    flow_id = serializers.CharField(help_text=_("跳过的互斥网关连线 ID"), required=True)
+    flow_id = StrictStringField(help_text=_("跳过的互斥网关连线 ID"), required=True)
 
 
 class SkipCpgOperationSerializer(serializers.Serializer):
     flow_ids = serializers.ListField(
         help_text=_("跳过的并行网关连线 ID 列表"),
-        child=serializers.CharField(),
+        child=StrictStringField(),
         required=True,
         allow_empty=False,
     )
-    converge_gateway_id = serializers.CharField(help_text=_("汇聚网关节点 ID"), required=True)
+    converge_gateway_id = StrictStringField(help_text=_("汇聚网关节点 ID"), required=True)
 
 
 class OpenPluginCallbackSerializer(serializers.Serializer):

@@ -21,12 +21,13 @@ import pytest
 from bamboo_engine.api import EngineAPIResult
 from bamboo_engine.exceptions import InvalidOperationError
 
-from bkflow.task.models import TaskInstance
+from bkflow.task.models import TaskInstance, TaskTreeInfo
 from bkflow.task.operations import OperationResult, TaskOperation
 from bkflow.utils.pipeline import build_default_pipeline_tree
 
 
 class TestTaskOperationTrace:
+    @pytest.mark.django_db(transaction=True)
     def test_start_method_passes_custom_span_attributes_to_execution_span(self, mocker, settings):
         """启动任务时会把 extra_info 中的自定义 Span 属性传给执行级 Span"""
         settings.ENABLE_OTEL_TRACE = True
@@ -177,6 +178,28 @@ class TestTaskOperation:
         assert result.error_code is None
         mock_pause.assert_not_called()
 
+    def test_stale_task_object_rechecks_database_terminal_flags(self, mocker):
+        """内存对象为运行中时，操作前仍按数据库最新结束/撤销标记拒绝。"""
+        from types import SimpleNamespace
+
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        TaskInstance.objects.filter(pk=task_instance.pk).update(is_started=True)
+        stale_task = TaskInstance.objects.get(pk=task_instance.pk)
+        runtime = mocker.patch("bkflow.task.operations.BambooDjangoRuntime").return_value
+        runtime.has_state.return_value = True
+        runtime.get_state.return_value = SimpleNamespace(name="RUNNING")
+        mock_pause = mocker.patch("bamboo_engine.api.pause_pipeline")
+
+        for flag_name in ("is_finished", "is_revoked"):
+            TaskInstance.objects.filter(pk=task_instance.pk).update(
+                is_started=True, is_finished=False, is_revoked=False
+            )
+            TaskInstance.objects.filter(pk=task_instance.pk).update(**{flag_name: True})
+            result = TaskOperation(stale_task).pause("test_operator")
+            assert result.result is False
+            assert result.error_code == "task_state_not_allowed"
+        mock_pause.assert_not_called()
+
     def test_pause_maps_invalid_operation_exception_to_state_business_error(self, mocker):
         """下游状态机拒绝时通过异常类型归类，不依赖异常文本猜测。"""
         task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
@@ -208,6 +231,48 @@ class TestTaskOperation:
 
         assert result.result is False
         assert result.error_code is None
+
+    def test_duplicate_start_does_not_calculate_or_create_tree_info(self, mocker):
+        """重复启动失败后不得计算任务树或写入树记录。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        TaskInstance.objects.filter(pk=task_instance.pk).update(is_started=True, tree_info_id=None)
+        tree_count_before = TaskTreeInfo.objects.count()
+        mock_run = mocker.patch("bamboo_engine.api.run_pipeline")
+
+        result = TaskOperation(task_instance).start("test_user")
+
+        assert result.result is False
+        assert result.error_code == "task_state_not_allowed"
+        task_instance.refresh_from_db()
+        assert task_instance.tree_info_id is None
+        assert TaskTreeInfo.objects.count() == tree_count_before
+        mock_run.assert_not_called()
+
+    def test_start_tree_calculation_failure_rolls_back_acquisition(self, mocker):
+        """首次启动树计算异常时回滚启动标记和树记录，保留可重试状态。"""
+        task_instance = TaskInstance.objects.create_instance(space_id=1, pipeline_tree=build_default_pipeline_tree())
+        tree_count_before = TaskTreeInfo.objects.count()
+
+        def failing_calculate_tree_info(self):
+            tree = TaskTreeInfo.objects.create(data={"node_id_set": []})
+            self.tree_info_id = tree.id
+            self.save(update_fields=["tree_info_id"])
+            raise RuntimeError("tree calc failed")
+
+        mocker.patch.object(TaskInstance, "calculate_tree_info", failing_calculate_tree_info)
+        mock_run = mocker.patch("bamboo_engine.api.run_pipeline")
+
+        result = TaskOperation(task_instance).start("test_user")
+
+        assert result.result is False
+        assert result.error_code is None
+        task_instance.refresh_from_db()
+        assert task_instance.is_started is False
+        assert task_instance.start_time is None
+        assert task_instance.executor == ""
+        assert task_instance.tree_info_id is None
+        assert TaskTreeInfo.objects.count() == tree_count_before
+        mock_run.assert_not_called()
 
     def test_start_method_raises_validation_error_if_task_already_started(self, mocker):
         space_id = 1

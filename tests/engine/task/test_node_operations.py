@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -490,6 +491,8 @@ class TestTaskNodeOperation:
 
         node_id = node_ids[0]
         node_operation = TaskNodeOperation(task_instance, node_id)
+        node_operation.runtime = mock.MagicMock()
+        node_operation.runtime.get_node.return_value = SimpleNamespace(targets={"flow_123": "target_1"})
         mocker.patch(
             "bamboo_engine.api.skip_exclusive_gateway",
             return_value=EngineAPIResult(result=True, message="success"),
@@ -498,6 +501,40 @@ class TestTaskNodeOperation:
         result = node_operation.skip_exg(operator="test_operator", flow_id="flow_123")
         assert isinstance(result, OperationResult)
         assert result.result is True
+
+    def test_skip_exg_rejects_unknown_or_non_string_flow_id(self, mocker):
+        task_instance = TaskInstance.objects.create_instance(
+            space_id=1, pipeline_tree=build_default_pipeline_tree()
+        )
+        node_operation = TaskNodeOperation(task_instance, "gateway_1")
+        node_operation.runtime = mock.MagicMock()
+        node_operation.runtime.get_node.return_value = SimpleNamespace(targets={"flow_1": "target_1"})
+        skip_api = mocker.patch("bamboo_engine.api.skip_exclusive_gateway")
+
+        for flow_id in ("flow_unknown", 7, "", " 7 "):
+            result = node_operation.skip_exg(operator="test_operator", flow_id=flow_id)
+            assert result.result is False
+            assert result.error_code == "node_flow_invalid"
+        skip_api.assert_not_called()
+
+    def test_skip_cpg_rejects_invalid_or_unknown_flow_ids(self, mocker):
+        task_instance = TaskInstance.objects.create_instance(
+            space_id=1, pipeline_tree=build_default_pipeline_tree()
+        )
+        node_operation = TaskNodeOperation(task_instance, "gateway_1")
+        node_operation.runtime = mock.MagicMock()
+        node_operation.runtime.get_node.return_value = SimpleNamespace(targets={"flow_1": "target_1"})
+        skip_api = mocker.patch("bamboo_engine.api.skip_conditional_parallel_gateway")
+
+        for flow_ids in (["flow_unknown"], [7], [], "flow_1", ["flow_1", " 7 "]):
+            result = node_operation.skip_cpg(
+                operator="test_operator",
+                flow_ids=flow_ids,
+                converge_gateway_id="join_1",
+            )
+            assert result.result is False
+            assert result.error_code == "node_flow_invalid"
+        skip_api.assert_not_called()
 
     def test_skip_cpg(self, mocker):
         """测试跳过条件并行网关"""
@@ -512,6 +549,10 @@ class TestTaskNodeOperation:
 
         node_id = node_ids[0]
         node_operation = TaskNodeOperation(task_instance, node_id)
+        node_operation.runtime = mock.MagicMock()
+        node_operation.runtime.get_node.return_value = SimpleNamespace(
+            targets={"flow_1": "target_1", "flow_2": "target_2"}
+        )
         mocker.patch(
             "bamboo_engine.api.skip_conditional_parallel_gateway",
             return_value=EngineAPIResult(result=True, message="success"),

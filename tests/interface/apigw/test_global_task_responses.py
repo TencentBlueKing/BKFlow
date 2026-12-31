@@ -537,6 +537,61 @@ class TestGlobalTaskResponses(TestCase):
                 self.assertIs(body["result"], True)
                 client.return_value.node_operate.assert_called_with("123", "n1", operation, payload)
 
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_skip_gateway_rejects_non_string_flow_ids(self, client):
+        """global 跳过网关动作拒绝非字符串类型的出线 ID，不下发 Engine。"""
+        cases = (
+            ("skip_exg", {"operator": "alice", "flow_id": 7}),
+            ("skip_cpg", {"operator": "alice", "flow_ids": [7], "converge_gateway_id": "gw_1"}),
+            ("skip_cpg", {"operator": "alice", "flow_ids": ["flow_1"], "converge_gateway_id": 7}),
+        )
+        for operation, payload in cases:
+            with self.subTest(operation=operation, payload=payload):
+                url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/{operation}/"
+                req = RequestFactory().post(url, payload, content_type="application/json")
+                body = json.loads(self._dispatch(req).content)
+                self.assertEqual(body["code"], 400)
+                self.assertIsNone(body["data"])
+        client.assert_not_called()
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_skip_gateway_forwards_normalized_flow_ids(self, client):
+        """字符串出线 ID 去除首尾空白后按规范化值转发。"""
+        client.return_value.node_operate.return_value = {"result": True, "data": None, "message": "success"}
+        cases = (
+            ("skip_exg", {"operator": "alice", "flow_id": " flow_1 "}, {"flow_id": "flow_1"}),
+            (
+                "skip_cpg",
+                {"operator": "alice", "flow_ids": [" flow_1 ", "flow_2"], "converge_gateway_id": " gw_1 "},
+                {"flow_ids": ["flow_1", "flow_2"], "converge_gateway_id": "gw_1"},
+            ),
+        )
+        for operation, payload, expected in cases:
+            with self.subTest(operation=operation):
+                url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/{operation}/"
+                req = RequestFactory().post(url, payload, content_type="application/json")
+                body = json.loads(self._dispatch(req).content)
+                self.assertIs(body["result"], True)
+                expected_payload = {**payload, **expected}
+                client.return_value.node_operate.assert_called_with("123", "n1", operation, expected_payload)
+
+    @patch("bkflow.apigw.views.operate_task_node.TaskComponentClient")
+    def test_unknown_node_flow_maps_to_business_error(self, client):
+        """节点出线不存在或不属于当前节点返回业务 400 与中性文案。"""
+        client.return_value.node_operate.return_value = {
+            "result": False,
+            "data": None,
+            "message": "invalid node flow",
+            "error_code": "node_flow_invalid",
+        }
+        url = f"/apigw/space/{self.space.pk}/task/123/node/n1/operate_node/skip_exg/"
+        req = RequestFactory().post(url, {"operator": "alice", "flow_id": "flow_x"}, content_type="application/json")
+        body = json.loads(self._dispatch(req).content)
+        self.assertEqual(body["code"], 400)
+        self.assertEqual(body["message"], "指定的节点出线不存在或不属于当前节点")
+        self.assertIsNone(body["data"])
+        self.assertNotIn("error_code", body)
+
     def test_generic_exception_is_sanitized_for_global(self):
         """global 请求的未识别异常不向调用方透传原始异常消息。"""
         url = f"/apigw/space/{self.space.pk}/task/123/operate_task/start/"

@@ -88,6 +88,7 @@ logger = logging.getLogger("root")
 
 TASK_STATE_NOT_ALLOWED_ERROR_CODE = "task_state_not_allowed"
 NODE_OPERATION_NOT_ALLOWED_ERROR_CODE = "node_operation_not_allowed"
+NODE_FLOW_INVALID_ERROR_CODE = "node_flow_invalid"
 
 
 class OperationResult(BaseModel):
@@ -395,18 +396,16 @@ class TaskOperation:
         return OperationResult(result=False, message=message, error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE)
 
     def _get_task_control_flags(self) -> tuple:
-        """读取任务启停控制标记；内存对象为旧值时以数据库当前值为准。"""
-        flags = (self.task_instance.is_started, self.task_instance.is_finished, self.task_instance.is_revoked)
-        if any(flags) or not self.task_instance.pk:
-            return flags
-        row = (
-            TaskInstance.objects.filter(pk=self.task_instance.pk)
-            .values("is_started", "is_finished", "is_revoked")
-            .first()
-        )
-        if not row:
-            return flags
-        return row["is_started"], row["is_finished"], row["is_revoked"]
+        """操作前读取数据库最新控制标记，避免旧内存对象绕过终态预检。"""
+        if self.task_instance.pk:
+            row = (
+                TaskInstance.objects.filter(pk=self.task_instance.pk)
+                .values("is_started", "is_finished", "is_revoked")
+                .first()
+            )
+            if row is not None:
+                return row["is_started"], row["is_finished"], row["is_revoked"]
+        return self.task_instance.is_started, self.task_instance.is_finished, self.task_instance.is_revoked
 
     def _task_state_rejects_operation(self, allowed_states: frozenset) -> bool:
         is_started, is_finished, is_revoked = self._get_task_control_flags()
@@ -499,6 +498,14 @@ class TaskOperation:
         if not result.get("result"):
             raise ValidationError(result.get("message") or "开放插件启动预检失败")
 
+    def _release_start_acquisition(self, start_time, executor: str) -> None:
+        TaskInstance.objects.filter(
+            id=self.task_instance.id,
+            is_started=True,
+            start_time=start_time,
+            executor=executor,
+        ).update(start_time=None, is_started=False, executor="")
+
     @trace_task_operation("start")
     @record_operation(RecordType.task.name, TaskOperationType.start.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
@@ -509,22 +516,24 @@ class TaskOperation:
             from bkflow.task.decision import check_ready
 
             check_ready(self.task_instance, routes)
-        # CAS
-        update_success = TaskInstance.objects.filter(id=self.task_instance.id, is_started=False).update(
-            start_time=timezone.now(), is_started=True, executor=operator
-        )
-        self.task_instance.calculate_tree_info()
-
-        if not update_success:
-            return OperationResult(
-                result=False,
-                message="task operation error: task already started",
-                exc="task already started",
-                error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE,
+        start_time = timezone.now()
+        with transaction.atomic():
+            update_success = TaskInstance.objects.filter(id=self.task_instance.id, is_started=False).update(
+                start_time=start_time, is_started=True, executor=operator
             )
+            if not update_success:
+                return OperationResult(
+                    result=False,
+                    message="task operation error: task already started",
+                    exc="task already started",
+                    error_code=TASK_STATE_NOT_ALLOWED_ERROR_CODE,
+                )
+            self.task_instance.calculate_tree_info()
+            self.task_instance.refresh_from_db()
+            acquired_start_time = self.task_instance.start_time
+            acquired_executor = self.task_instance.executor
 
         try:
-            self.task_instance.refresh_from_db()
             # convert web pipeline to pipeline
             pipeline = format_web_data_to_pipeline(self.task_instance.execution_data)
             root_pipeline_context = {}
@@ -579,19 +588,11 @@ class TaskOperation:
             )
         except Exception as e:
             logger.exception(f"run pipeline failed: {e}")
-            TaskInstance.objects.filter(id=self.task_instance.id, is_started=True).update(
-                start_time=None,
-                is_started=False,
-                executor="",
-            )
+            self._release_start_acquisition(acquired_start_time, acquired_executor)
             raise
 
         if not result.result:
-            TaskInstance.objects.filter(id=self.task_instance.id, is_started=True).update(
-                start_time=None,
-                is_started=False,
-                executor="",
-            )
+            self._release_start_acquisition(acquired_start_time, acquired_executor)
             logger.error("run_pipeline fail: {}, exception: {}".format(result.message, result.exc_trace))
         else:
             taskflow_started.send(sender=self.__class__, task_id=self.task_instance.id)
@@ -896,6 +897,17 @@ class TaskNodeOperation:
         routes = (self.task_instance.extra_info or {}).get(ROUTES, {})
         return self.node_id in routes or self.node_id in routes.values()
 
+    @staticmethod
+    def _invalid_node_flow_result() -> OperationResult:
+        return OperationResult(
+            result=False,
+            message="invalid node flow",
+            error_code=NODE_FLOW_INVALID_ERROR_CODE,
+        )
+
+    def _node_targets(self):
+        return self.runtime.get_node(self.node_id).targets
+
     @trace_task_operation("retry", operation_type="task_node")
     @record_operation(RecordType.task_node.name, TaskOperationType.retry.name, TaskOperationSource.app.name)
     @uniform_task_operation_result
@@ -1023,8 +1035,14 @@ class TaskNodeOperation:
     def skip_exg(self, operator: str, *args, **kwargs) -> OperationResult:
         if self._is_decision():
             return OperationResult(result=False, message="AI 决策不支持跳过")
+        flow_id = kwargs.get("flow_id")
+        if not isinstance(flow_id, str) or not flow_id:
+            return self._invalid_node_flow_result()
+        node_targets = self._node_targets()
+        if flow_id not in node_targets:
+            return self._invalid_node_flow_result()
         return bamboo_engine_api.skip_exclusive_gateway(
-            runtime=self.runtime, node_id=self.node_id, flow_id=kwargs["flow_id"]
+            runtime=self.runtime, node_id=self.node_id, flow_id=flow_id
         )
 
     @trace_task_operation("skip_cpg", operation_type="task_node")
@@ -1033,10 +1051,20 @@ class TaskNodeOperation:
     def skip_cpg(self, operator: str, *args, **kwargs) -> OperationResult:
         if self._is_decision():
             return OperationResult(result=False, message="AI 决策不支持跳过")
+        flow_ids = kwargs.get("flow_ids")
+        if (
+            not isinstance(flow_ids, list)
+            or not flow_ids
+            or not all(isinstance(flow_id, str) and flow_id for flow_id in flow_ids)
+        ):
+            return self._invalid_node_flow_result()
+        node_targets = self._node_targets()
+        if any(flow_id not in node_targets for flow_id in flow_ids):
+            return self._invalid_node_flow_result()
         return bamboo_engine_api.skip_conditional_parallel_gateway(
             runtime=self.runtime,
             node_id=self.node_id,
-            flow_ids=kwargs["flow_ids"],
+            flow_ids=flow_ids,
             converge_gateway_id=kwargs["converge_gateway_id"],
         )
 
