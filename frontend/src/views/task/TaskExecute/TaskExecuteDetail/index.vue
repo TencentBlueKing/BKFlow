@@ -55,12 +55,6 @@
           executeFlowTask: params => canvasEditorApi.executeFlowTask({ task_id: params.task_id, action: 'start' }),
           pauseFlowTask: params => canvasEditorApi.executeFlowTask({ task_id: params.task_id, action: 'pause' }),
           resumeFlowTask: params => canvasEditorApi.executeFlowTask({ task_id: params.task_id, action: 'resume' }),
-          // SDK 契约要求 [{ key, value }] 数组；宿主 render_current_constants 返回 { data: { key: value } } 字典，需转换
-          fetchTaskGlobalVariables: async (params) => {
-            const resp = await canvasEditorApi.fetchTaskGlobalVariables(params);
-            const constants = resp?.data ?? {};
-            return Object.keys(constants).map(key => ({ key, value: constants[key] }));
-          },
           // 循环体按次查看：编排统一在 SDK，宿主只提供底层批量接口
           getBatchTaskPipeline: params => canvasEditorApi.getBatchTaskPipeline({ ...params, space_id: Number(this.spaceId) }),
           getBatchTaskStates: params => canvasEditorApi.getBatchTaskStates({ ...params, space_id: Number(this.spaceId) }),
