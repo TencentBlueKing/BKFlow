@@ -25,6 +25,9 @@ import stageCanvas from './modules/stageCanvas';
 import label from './modules/label';
 Vue.use(Vuex);
 
+// 列表预加载与点击跳转共用请求。修改配置后丢弃上次请求的结果。
+const pendingCanvasModes = new Map();
+
 const getAppLang = () => {
   const result = window.getCookie('blueking_language') === 'en' ? 'en' : 'zh-cn';
   return result;
@@ -100,6 +103,7 @@ const store = new Vuex.Store({
     },
     isIframe: false,
     isMultiTenantMode: window.ENABLE_MULTI_TENANT_MODE === true,
+    canvasModeMap: {}, // 按空间缓存实际使用的画布版本（classic / new）
   },
   // 公共 getters
   getters: {
@@ -160,6 +164,13 @@ const store = new Vuex.Store({
     },
     setIframe(state, val) {
       state.isIframe = val;
+    },
+    setCanvasMode(state, { spaceId, value }) {
+      Vue.set(state.canvasModeMap, String(spaceId), value);
+    },
+    removeCanvasMode(state, spaceId) {
+      pendingCanvasModes.delete(String(spaceId));
+      Vue.delete(state.canvasModeMap, String(spaceId));
     },
   },
   actions: {
@@ -377,6 +388,32 @@ const store = new Vuex.Store({
     // 是否为【我的插件】管理员
     getBkPluginPermission() {
       return axios.get('api/bk_plugin/is_manager/').then(response => response.data.data);
+    },
+    loadCanvasMode({ state, commit, dispatch }, spaceId) {
+      if (!spaceId) return 'classic';
+      const key = String(spaceId);
+      if (state.canvasModeMap[key]) return state.canvasModeMap[key];
+      if (pendingCanvasModes.has(key)) return pendingCanvasModes.get(key);
+
+      const read = async (name) => {
+        const resp = await dispatch('spaceConfig/checkSpaceConfig', { id: spaceId, name });
+        if (resp?.result === false || resp?.data?.value === undefined) throw new Error(name);
+        return resp.data.value;
+      };
+      const request = read('enable_new_canvas')
+        .then(async enabled => enabled === 'true' && (await read('canvas_mode')) === 'horizontal')
+        .then((enabled) => {
+          if (pendingCanvasModes.get(key) !== request) return state.canvasModeMap[key] || 'classic';
+          const value = enabled ? 'new' : 'classic';
+          commit('setCanvasMode', { spaceId, value });
+          return value;
+        })
+        .catch(() => 'classic')
+        .finally(() => {
+          if (pendingCanvasModes.get(key) === request) pendingCanvasModes.delete(key);
+        });
+      pendingCanvasModes.set(key, request);
+      return request;
     },
   },
 });

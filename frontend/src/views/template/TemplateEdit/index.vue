@@ -536,7 +536,7 @@
     async mounted() {
       this.openSnapshootTimer();
       window.addEventListener('beforeunload', this.handleBeforeUnload, false);
-      window.addEventListener('unload', this.handleUnload.bind(this), false);
+      window.addEventListener('pagehide', this.handleUnload.bind(this), false);
       this.getSpaceRelatedConfig();
       if (this.type === 'edit') {
         const data = this.getTplTabData();
@@ -549,7 +549,7 @@
         tplTabCount.setTab(data, 'del');
       }
       window.removeEventListener('beforeunload', this.handleBeforeUnload, false);
-      window.removeEventListener('unload', this.handleUnload, false);
+      window.removeEventListener('pagehide', this.handleUnload, false);
       this.resetTemplateData();
       this.hideGuideTips();
     },
@@ -2069,17 +2069,18 @@
             }
           }
         }
-
-        this.$refs.processCanvas.onUpdateNodeInfo(id, {
-          ...data,
-          name,
-          stage_name: stageName,
-          group: displayGroup,
-          icon: displayIcon,
-          code: displayCode,
-          type: displayType,
-          mode: displayType === 'subflow' ? 'subflow' : (location.type || this.type),
-        });
+        if (this.$refs.processCanvas) {
+          this.$refs.processCanvas.onUpdateNodeInfo(id, {
+            ...data,
+            name,
+            stage_name: stageName,
+            group: displayGroup,
+            icon: displayIcon,
+            code: displayCode,
+            type: displayType,
+            mode: displayType === 'subflow' ? 'subflow' : (location.type || this.type),
+          });
+        }
       },
       async jumpToTemplateMock() {
         if (this.isTemplateDataChanged) {
@@ -2739,6 +2740,19 @@
         if (this.isEnableVersionManage) {
           await this.getDraftPipelineTree(true);
         }
+      },
+      goBackViewMode() {
+        this.isBackViewMode = true;
+        this.$bkInfo({
+          ...this.infoBasicConfig,
+          confirmFn: () => {
+            // 返回查看模式时初始化数据
+            this.isTemplateDataChanged = false;
+            this.isGlobalVariableUpdate = false;
+            this.$router.back();
+            this.initData();
+          },
+        });
       },
       // 关闭版本列表侧滑
       onCloseVersionListPanel() {

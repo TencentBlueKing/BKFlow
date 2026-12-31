@@ -54,19 +54,12 @@
           <div v-else-if="item.id === 'name'">
             <router-link
               class="task-name"
-              :to="{
-                name: 'taskExecute',
-                params: {
-                  spaceId: spaceId,
-                },
-                query: {
-                  instanceId: props.row.id,
-                  type:
-                    createMethod === 'MOCK'
-                      ? 'mock'
-                      : undefined,
-                },
-              }">
+              :to="getTaskExecuteRouteSync(props.row.id, spaceId, {
+                type:
+                  createMethod === 'MOCK'
+                    ? 'mock'
+                    : undefined,
+              })">
               {{ props.row.name }}
             </router-link>
           </div>
@@ -176,6 +169,7 @@ import LabelCascade from '../common/LabelCascade.vue';
 import LabelCell from '../Template/label-cell.vue';
 import tools from '@/utils/tools.js';
 import UserDisplayName from '@/components/common/Individualization/UserDisplayName.vue';
+import { getTaskExecuteRouteSync } from '@/utils/canvasRoute.js';
 
 const TABLE_FIELDS = [
     {
@@ -337,6 +331,7 @@ export default {
         }),
     },
     methods: {
+        getTaskExecuteRouteSync,
         ...mapActions('taskList/', [
             'loadTaskList',
             'deleteTask',
@@ -355,7 +350,10 @@ export default {
                 if (!this.spaceId) return;
                 this.listLoading = true;
                 const data = this.getQueryData();
-                const resp = await this.loadTaskList(data);
+                const [resp] = await Promise.all([
+                    this.loadTaskList(data),
+                    this.$store.dispatch('loadCanvasMode', this.spaceId),
+                ]);
                 const list = await this.setFillTaskField(resp.data.results);
                 // 设置level初始值
                 list.forEach((item) => {

@@ -20,14 +20,14 @@ export const SPACE_LIST = [
     icon: 'common-icon-flow-menu',
     id: 'template',
     disabled: false,
-    subRoutes: ['templatePanel', 'templateMock'],
+    subRoutes: ['templatePanel', 'templateMock', 'templateDetail'],
   },
   {
     name: i18n.t('任务'),
     icon: 'common-icon-task-menu',
     id: 'task',
     disabled: false,
-    subRoutes: ['taskExecute', 'EnginePanel'],
+    subRoutes: ['taskExecute', 'taskExecuteDetail', 'EnginePanel'],
   },
   {
     name: i18n.t('调试任务'),
