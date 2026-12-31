@@ -77,6 +77,7 @@ def _diff_pipeline(old_data, new_data, scope_prefix=""):
             new_data.get("flows", {}),
             lambda old_flow, new_flow: _diff_fields(old_flow, new_flow, FLOW_FIELDS) or None,
             f"{scope_prefix}flows",
+            added_deleted_value_builder=_flow_brief,
         ),
     }
 
@@ -209,8 +210,18 @@ def diff_gateway(old_gateway, new_gateway):
     return field_diff if field_diff else None
 
 
-def _diff_by_key(old_items, new_items, item_diff_handler, scope):
-    """按 key 比较两组数据：统计新增/删除 key，对共有 key 调用 item_diff_handler 计算详细差异"""
+def _flow_brief(flow):
+    """提取连线的起止点信息，新增/删除连线时保留 source/target 便于描述连线变化"""
+    flow = flow or {}
+    return {field: flow.get(field) for field in FLOW_FIELDS}
+
+
+def _diff_by_key(old_items, new_items, item_diff_handler, scope, added_deleted_value_builder=None):
+    """
+    按 key 比较两组数据：统计新增/删除 key，对共有 key 调用 item_diff_handler 计算详细差异。
+
+    传入 added_deleted_value_builder 时，新增/删除项输出为 {key: 详细值}，否则仅输出 key 列表。
+    """
     old_keys = set(old_items)
     new_keys = set(new_items)
     modified = {}
@@ -222,7 +233,16 @@ def _diff_by_key(old_items, new_items, item_diff_handler, scope):
             raise
         if diff:
             modified[key] = diff
-    return {"added": sorted(new_keys - old_keys), "deleted": sorted(old_keys - new_keys), "modified": modified}
+
+    added_keys = sorted(new_keys - old_keys)
+    deleted_keys = sorted(old_keys - new_keys)
+    if added_deleted_value_builder is None:
+        added = added_keys
+        deleted = deleted_keys
+    else:
+        added = {key: added_deleted_value_builder(new_items[key]) for key in added_keys}
+        deleted = {key: added_deleted_value_builder(old_items[key]) for key in deleted_keys}
+    return {"added": added, "deleted": deleted, "modified": modified}
 
 
 def _has_change(diff):

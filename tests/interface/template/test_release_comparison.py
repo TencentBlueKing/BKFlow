@@ -330,19 +330,24 @@ def test_compare_returns_gateway_conditions_and_default_condition_diff(gateway_t
 
 
 def test_compare_returns_flow_source_target_and_added_deleted_diff():
-    """连线返回 source/target 变化及 added/deleted 列表"""
+    """连线返回 source/target 变化，新增/删除连线附带起止点信息"""
     release_tree = _build_pipeline_tree()
-    release_tree["flows"] = {"flow_1": {"id": "flow_1", "source": "a", "target": "b"}}
+    release_tree["flows"] = {
+        "flow_1": {"id": "flow_1", "source": "a", "target": "b"},
+        "flow_3": {"id": "flow_3", "source": "x", "target": "y"},
+    }
     draft_tree = deepcopy(release_tree)
-    draft_tree["flows"] = {"flow_1": {"id": "flow_1", "source": "a", "target": "c"}}
-    draft_tree["flows"]["flow_2"] = {"id": "flow_2", "source": "c", "target": "d"}
+    draft_tree["flows"] = {
+        "flow_1": {"id": "flow_1", "source": "a", "target": "c"},
+        "flow_2": {"id": "flow_2", "source": "c", "target": "d"},
+    }
 
     result = release_comparison.compare_draft_and_release(draft_tree, release_tree)
 
     assert result["change_type"] == "changed"
     assert result["flows"]["modified"]["flow_1"] == {"target": {"old": "b", "new": "c"}}
-    assert result["flows"]["added"] == ["flow_2"]
-    assert result["flows"]["deleted"] == []
+    assert result["flows"]["added"] == {"flow_2": {"source": "c", "target": "d"}}
+    assert result["flows"]["deleted"] == {"flow_3": {"source": "x", "target": "y"}}
 
 
 def test_diff_fields_supports_dotted_path_and_missing_parent():

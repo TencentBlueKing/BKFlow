@@ -631,6 +631,7 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         labels = TemplateLabelRelation.objects.fetch_labels(instance.id)
         data = deepcopy(serializer.data)
         data["labels"] = labels
+        data["saved_snapshot_id"] = getattr(serializer, "saved_snapshot_id")
         return Response(data)
 
     @swagger_auto_schema(method="POST", operation_description="更新标签", request_body=TemplateUpdateLabelSerializer)
@@ -1070,8 +1071,8 @@ class TemplateViewSet(TenantScopeMixin, UserModelViewSet):
         )
         return Response({"detail": "webhook request failed"}, exception=True)
 
-    @swagger_auto_schema(method="POST", operation_description="比较流程的草稿和正式版本")
-    @action(methods=["POST"], detail=True, url_path="compute_release_diff")
+    @swagger_auto_schema(method="GET", operation_description="比较流程的草稿和正式版本")
+    @action(methods=["GET"], detail=True, url_path="compute_release_diff")
     def compute_release_diff(self, request, *args, **kwargs):
         """比较流程最新草稿版本与当前指向正式版本的发布差异"""
         template = self.get_object()
