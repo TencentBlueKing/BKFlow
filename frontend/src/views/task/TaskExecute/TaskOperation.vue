@@ -50,19 +50,13 @@
     </bk-alert>
     <div class="task-container">
       <div class="pipeline-nodes">
-        <FlowExecuteBridge
+        <TaskExecuteDetail
           v-if="useCanvasEditor"
-          :pipeline-tree="instanceFlow"
-          :node-states="canvasEditorNodeStates"
-          :api-config="canvasEditorApiConfig"
+          :key="iframeCanvasKey"
+          :space-id="spaceId"
+          :instance-id="instanceId"
           :show-header="false"
-          @node-click="onCanvasEditorNodeClick"
-          @retry="onRetryClick"
-          @skip="onSkipClick"
-          @forceFail="onForceFailClick"
-          @gatewaySkip="onGatewaySelectionClick"
-          @resume="onTaskNodeResumeClick"
-          @approve="onApprovalClick" />
+          @action-success="loadTaskStatus" />
         <component
           :is="templateComponentName"
           v-else-if="!nodeSwitching"
@@ -267,8 +261,8 @@
   import ProcessCanvas from '@/components/canvas/ProcessCanvas/index.vue';
   import StageCanvas from '@/components/canvas/StageCanvas/MainStageCanvas.vue';
   import { checkConditionLoop, findLoopTarget, findNearestGatewayByIncoming } from '@/utils/orderCanvasNodeToNodeTree.js';
-  import { FlowExecuteBridge } from '@blueking/bkflow-canvas-editor-vue2/flow-execute';
-  import '@blueking/bkflow-canvas-editor-vue2/style';
+
+  import { useIframeCanvas } from '@/utils/canvasRoute.js';
   import WebhookCallback from './WebhookCallback.vue';
 
   const { CancelToken } = axios;
@@ -320,7 +314,7 @@
       ProcessCanvas,
       VerticalCanvas,
       StageCanvas,
-      FlowExecuteBridge,
+      TaskExecuteDetail: () => import('./TaskExecuteDetail/index.vue'),
       WebhookCallback,
     },
     mixins: [permission, tplPerspective],
@@ -416,6 +410,7 @@
         selectedFlowPath: path, // 选择面包屑路径
         cacheStatus: undefined, // 总任务缓存状态信息；只有总任务完成、终止时才存在
         instanceStatus: {},
+        subCanvasChildrenStatus: {}, // 已收集的子画布子节点执行状态缓存
         taskParamsType: '',
         timer: null,
         isTaskOperationDestroyed: false,
@@ -491,6 +486,7 @@
         subflowInfo: {}, // 子流程根节点id和任务id
         webhookHistory: [],
         subcanvasPipelineChangeKey: '',
+        iframeCanvasKey: 0, // 旧头部操作成功后让 SDK 重新获取任务快照
       };
     },
     computed: {
@@ -513,10 +509,7 @@
         return this.completePipelineData.location.some(item => item.type === 'subflow');
       },
       useCanvasEditor() {
-        if (this.isIframe) {
-            return this.$route.query.useCanvasEditor === 'true';
-        }
-        return false;
+        return useIframeCanvas(this.isIframe, this.$route.query);
       },
       canvasData() {
         const { line, location } = { ... tools.deepClone(this.instanceFlow) };
@@ -592,24 +585,6 @@
             stage: 'StageCanvas',
           };
           return canvasModeToComponentMap[this.canvasMode] || canvasModeToComponentMap.horizontal;
-      },
-      canvasEditorNodeStates() {
-        const children = this.instanceStatus?.children;
-        if (!children) return {};
-        const result = {};
-        Object.keys(children).forEach((id) => {
-          result[id] = { status: children[id].state };
-        });
-        return result;
-      },
-      canvasEditorApiConfig() {
-        return {
-          baseURL: '/api',
-          scopeData: {
-            scope_type: 'space',
-            scope_value: this.spaceId,
-          },
-        };
       },
     },
     watch: {
@@ -756,6 +731,14 @@
           if (instanceStatus.result) {
             this.state = instanceStatus.data.state;
             this.instanceStatus = instanceStatus.data;
+            // 回填上一轮已收集的容器子节点状态
+            if (Object.keys(this.subCanvasChildrenStatus).length > 0) {
+              this.instanceStatus.children = Object.assign(
+                {},
+                this.instanceStatus.children || {},
+                this.subCanvasChildrenStatus,
+              );
+            }
             this.pollErrorTimes = 0;
             // 收集已执行 subcanvas_plugin 的子节点执行状态
             await this.collectSubCanvasChildrenStatus();
@@ -881,6 +864,12 @@
               }
             });
             if (Object.keys(mergedChildren).length > 0) {
+              // 缓存本轮收集结果：后续轮询instanceStatus被整体替换时用它回填，确保子节点被替换过程中状态不丢失
+              this.subCanvasChildrenStatus = Object.assign(
+                {},
+                this.subCanvasChildrenStatus,
+                mergedChildren,
+              );
               this.instanceStatus.children = Object.assign(
                 {},
                 this.instanceStatus.children || {},
@@ -1002,6 +991,7 @@
           });
           if (res.result) {
             this.state = 'RUNNING';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.setTaskStatusTimer();
             this.$bkMessage({
               message: i18n.t('任务开始执行'),
@@ -1031,6 +1021,7 @@
           }
           if (res.result) {
             this.state = 'SUSPENDED';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.$bkMessage({
               message: i18n.t('任务已暂停执行'),
               theme: 'success',
@@ -1059,6 +1050,7 @@
           }
           if (res.result) {
             this.state = 'RUNNING';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.setTaskStatusTimer();
             this.$bkMessage({
               message: i18n.t('任务已继续执行'),
@@ -1080,6 +1072,7 @@
           });
           if (res.result) {
             this.state = 'REVOKED';
+            if (this.useCanvasEditor) this.iframeCanvasKey += 1;
             this.$bkMessage({
               message: i18n.t('任务终止成功'),
               theme: 'success',
@@ -2135,13 +2128,6 @@
           window.parent.postMessage({ eventName: 'bk-flow-task-operation-click', actionType: action }, '*');
         }
         this[actionType]();
-      },
-      onCanvasEditorNodeClick(event) {
-        const { nodeId } = event || {};
-        if (!nodeId) return;
-        const location = this.instanceFlow.location?.find(item => item.id === nodeId);
-        const nodeType = location?.type;
-        this.onNodeClick(nodeId, nodeType);
       },
       // type表示第一个节点的类型
       async onNodeClick(id, type, conditionData) {
